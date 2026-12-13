@@ -11,8 +11,10 @@
 // The skinned models (program 0x280: the creatures and people) are native draws too, of a shader of their own
 // (draw_skinned).
 //
-// Nothing here is exact to the GS: no game logic reads what is drawn. Not drawn yet (counted, --stats): the effects
-// (program 0x700), the shadows (0x5A0), the reflection and its water, the screen passes,
+// The effects (program 0x700) and the creatures' shadows (0x5A0) are draws of program 0x000's shader (draw_native).
+//
+// Nothing here is exact to the GS: no game logic reads what is drawn. Not drawn yet (counted, --stats): the weapon's
+// trail, the reflection and its water, the screen passes,
 // draws into anything but the two frames shown, uploads into a frame, points and lines, mipmaps.
 //
 // One GXM scene is one of the game's frames: opened at the first draw into a frame's buffer, ended when a vblank
@@ -42,6 +44,7 @@
 #include <vector>
 
 #include "../../render/render_internal.hpp"
+#include "../../render/vu1_record.hpp"
 #include "../shared/known_uploads.h"
 #include "../shared/gsn_vram.h"
 #include "../shared/pcr_gif.h"
@@ -149,7 +152,8 @@ void patcher_free(void *, void *p) {
 // A native draw of program 0x000: port/render/shaders/vu1_000_maths.h in plain floats. aPos is the vertex's position
 // as VU1 memory has it; uM0-3 the rows of the vertex matrix taken on to the chip's clip space; the lights' dots, the
 // colours and the point lights as lit_colour's. The fog is made per pixel from w (vTex.z), which is right for a
-// triangle the chip cuts at the near plane too.
+// triangle the chip cuts at the near plane too. UCOL: program 0x700's (the effects: port/platform/vu1_hle_700.c), whose
+// vertices have no colour of their own: the lights' times the model's colour (VU1 0x64), its alpha the model's.
 const char *const mesh_vertex_source = R"(
 uniform float4 uM0;
 uniform float4 uM1;
@@ -170,12 +174,22 @@ uniform float4 uPC[4];
 #if WAVE
 uniform float4 uWave[16];
 #endif
+#if UCOL
+uniform float4 uCol;
+#endif
 void main(float4 aPos, float4 aNrm, float2 aSt, float4 aCol,
           out float4 vPos : POSITION, out float4 vCol : COLOR0, out float4 vTex : TEXCOORD0) {
     vPos = float4(dot(uM0, aPos), dot(uM1, aPos), dot(uM2, aPos), dot(uM3, aPos));
     float3 n = aNrm.xyz * 0.000244140625;
     float3 d = max(float3(dot(uL0.xyz, n), dot(uL1.xyz, n), dot(uL2.xyz, n)), 0.0);
-    float3 c = min((uC0.xyz * d.x + uC1.xyz * d.y + uC2.xyz * d.z + uAmb.xyz) * aCol.xyz, 255.0);
+    float3 lit = uC0.xyz * d.x + uC1.xyz * d.y + uC2.xyz * d.z + uAmb.xyz;
+#if UCOL
+    float3 c = min(lit * uCol.xyz, 255.0);
+    float a = min(uCol.w, 255.0);
+#else
+    float3 c = min(lit * aCol.xyz, 255.0);
+    float a = aCol.w;
+#endif
 #if PL
     for (int i = 0; i < 4; i++) {
         float3 dd = uPP[i].xyz - aPos.xyz;
@@ -183,7 +197,7 @@ void main(float4 aPos, float4 aNrm, float2 aSt, float4 aCol,
         c = min(c + max(uPC[i].xyz * att, 0.0), 255.0);
     }
 #endif
-    vCol = float4(c, aCol.w) * 0.00392156862745;
+    vCol = float4(c, a) * 0.00392156862745;
     float2 st = aSt;
 #if WAVE
     st = st + uWave[(int)aNrm.w].xy;
@@ -377,7 +391,7 @@ struct VertexProgram {
     const SceGxmProgram *gxp = nullptr;
     SceGxmVertexProgram *program = nullptr;
     const SceGxmProgramParameter *m[4] = {}, *l[3] = {}, *c[3] = {}, *amb = nullptr, *tex = nullptr, *pp = nullptr,
-                                 *pc = nullptr, *wave = nullptr;
+                                 *pc = nullptr, *wave = nullptr, *col = nullptr;
     // (the skinned models': the two sets' matrix rows and light rows, the tint, the sphere matrices' rows)
     const SceGxmProgramParameter *sets = nullptr, *set_lights = nullptr, *scale = nullptr, *bias = nullptr, *sphere = nullptr;
 };
@@ -436,6 +450,9 @@ struct Setup {
     float alpha[4] = {0, 1, 1, 0}, fogcol[4] = {0, 0, 0, 0};
     const Bound *texture = nullptr;
     float zmax = 65535.0f, ofx = 0, ofy = 0;
+    // The test of the frame's alpha (TEST's DATE), by the stencil: 0 none; 1 drawn where the stencil is 0, which
+    // the draw makes 1 (DATM 0 with FBA: each pixel once); 2 where it is 0; 3 where it is 1
+    uint8_t stencil = 0;
 };
 
 struct Screen {
@@ -468,10 +485,19 @@ struct Run {
     uint32_t first_index = 0, index_count = 0;
     // The box around its vertices in the mesh's own space, one for each matrix set its vertices use (sets' bits; a
     // mesh of program 0x000 has the first alone): least x, y, z then most while it is made, its middle then half
-    // its size once the mesh is finished (centred). Not cullable: a vertex whose w is not 1.
+    // its size once the mesh is finished (centred). w: its vertices' w (1 for the maps', 16 for the effects'). Not
+    // cullable: vertices whose w are not all the same.
     float box[2][6] = {{0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
+    float w = 0.0f;
     uint8_t sets = 0;
     bool cullable = true;
+
+    void add_w(float vw) {
+        if (w == 0.0f) {
+            w = vw;
+        }
+        cullable = cullable && vw == w && vw > 0.0f;
+    }
 
     void add(int set, float x, float y, float z) {
         float *b = box[set];
@@ -507,10 +533,10 @@ struct ViewPlanes {
     float n[5][4], a[5][3];
     uint64_t offsets[2] = {~uint64_t(0), ~uint64_t(0)}; // the XYOFFSETs the window was made from
 
-    // a box (middle, half size) wholly outside one of the planes: nothing of it is in the view
-    bool outside(const float box[6]) const {
+    // a box (middle, half size) of points whose w is w, wholly outside one of the planes: nothing of it is in the view
+    bool outside(const float box[6], float w) const {
         for (int k = 0; k < 5; k++) {
-            if (n[k][0] * box[0] + n[k][1] * box[1] + n[k][2] * box[2] + n[k][3] + a[k][0] * box[3] + a[k][1] * box[4] +
+            if (n[k][0] * box[0] + n[k][1] * box[1] + n[k][2] * box[2] + n[k][3] * w + a[k][0] * box[3] + a[k][1] * box[4] +
                     a[k][2] * box[5] < 0.0f) {
                 return true;
             }
@@ -529,6 +555,7 @@ struct GpuMesh {
     // palette load depends on the ones before it) but a repeat of the one before, then the last value of each other
     // register. fogcol: a run writes the draw's FOGCOL first.
     float box[2][6] = {{0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
+    float w = 0.0f;
     uint8_t sets = 0;
     bool cullable = true, fogcol = false;
     std::vector<uint64_t> net;
@@ -567,7 +594,10 @@ struct GpuMesh {
                 }
                 write(gs_reg::prim, (b.tag2[0] >> 47) & 0x7FF);
             }
-            cullable = cullable && run.cullable;
+            if (w == 0.0f) {
+                w = run.w;
+            }
+            cullable = cullable && run.cullable && run.w == w;
             for (int set = 0; set < 2; set++) {
                 if (!(run.sets & (1 << set))) {
                     continue;
@@ -605,6 +635,7 @@ struct Counts {
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
     uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
+    uint64_t effects = 0, shadows = 0, stencil_clears = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
     uint64_t us_native = 0, us_prims = 0, us_scene = 0, us_uploads = 0, us_setup = 0;
     std::map<uint32_t, uint64_t> programs_left, targets_left;
@@ -705,13 +736,16 @@ public:
                     "sceGxmColorSurfaceInit");
             checked(sceGxmSyncObjectCreate(&s.sync), "sceGxmSyncObjectCreate");
         }
-        // (one depth buffer for every frame, as the GS's: kept from scene to scene)
+        // (one depth buffer for every frame, as the GS's: kept from scene to scene; and a stencil, which stands for
+        // the top bit of the frame's alpha where the game tests it: make_setup's DATE)
         void *depth = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * SCREEN_W * SCREEN_H, rw);
-        if (!depth) {
+        void *stencil = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCREEN_W * SCREEN_H, rw);
+        if (!depth || !stencil) {
             return false;
         }
-        checked(sceGxmDepthStencilSurfaceInit(&depth_, SCE_GXM_DEPTH_STENCIL_FORMAT_DF32,
-                                              SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, SCREEN_W, depth, nullptr),
+        memset(stencil, 0, SCREEN_W * SCREEN_H);
+        checked(sceGxmDepthStencilSurfaceInit(&depth_, SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8,
+                                              SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, SCREEN_W, depth, stencil),
                 "sceGxmDepthStencilSurfaceInit");
         sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
         sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
@@ -916,6 +950,8 @@ public:
                 "whose Q is not 1 (drawn as 1)\n",
                 (unsigned long long)c.skinned, (unsigned long long)c.skinned_tinted, (unsigned long long)c.skinned_sphere,
                 (unsigned long long)c.skinned_odd);
+        fprintf(out, "[stats] vita gs effects: %llu draws; shadows: %llu draws, the stencil cleared for them %llu times\n",
+                (unsigned long long)c.effects, (unsigned long long)c.shadows, (unsigned long long)c.stencil_clears);
         for (const auto &[program, n] : c.programs_left) {
             fprintf(out, "[stats] vita gs not drawn yet: program 0x%x, %llu draws\n", program, (unsigned long long)n);
         }
@@ -958,7 +994,7 @@ public:
         case gs_reg::clamp_2: case gs_reg::xyoffset_1: case gs_reg::xyoffset_2: case gs_reg::alpha_1:
         case gs_reg::alpha_2: case gs_reg::test_1: case gs_reg::test_2: case gs_reg::frame_1: case gs_reg::frame_2:
         case gs_reg::zbuf_1: case gs_reg::zbuf_2: case gs_reg::fogcol: case gs_reg::texa: case gs_reg::prmodecont:
-        case gs_reg::prmode: case gs_reg::scissor_1: case gs_reg::scissor_2:
+        case gs_reg::prmode: case gs_reg::scissor_1: case gs_reg::scissor_2: case gs_reg::fba_1: case gs_reg::fba_2:
             state_changed();
             break;
         default:
@@ -1498,6 +1534,7 @@ private:
         v.pp = sceGxmProgramFindParameterByName(v.gxp, "uPP");
         v.pc = sceGxmProgramFindParameterByName(v.gxp, "uPC");
         v.wave = sceGxmProgramFindParameterByName(v.gxp, "uWave");
+        v.col = sceGxmProgramFindParameterByName(v.gxp, "uCol");
         v.sets = sceGxmProgramFindParameterByName(v.gxp, "uM");
         v.set_lights = sceGxmProgramFindParameterByName(v.gxp, "uL");
         v.scale = sceGxmProgramFindParameterByName(v.gxp, "uScale");
@@ -1516,9 +1553,10 @@ private:
                                                       {0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, 0},
                                                       {0, 28, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 0}};
         static const char *const prim_names[3] = {"aPos", "aTex", "aCol"};
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) { // (the fifth: the effects')
             std::string source = std::string("#define PL ") + ((i & 1) ? "1" : "0") + "\n#define WAVE " +
-                                 ((i & 2) ? "1" : "0") + "\n" + mesh_vertex_source;
+                                 ((i & 2) ? "1" : "0") + "\n#define UCOL " + ((i & 4) ? "1" : "0") + "\n" +
+                                 mesh_vertex_source;
             if (!make_vertex_program(mesh_programs_[i], source, mesh, mesh_names, 4, MESH_VERTEX)) {
                 return false;
             }
@@ -1633,6 +1671,7 @@ private:
         last_fragment_ = nullptr;
         texture_set_ = false;
         last_z_ = 0xFFFFFFFFu;
+        last_stencil_ = 0xFF;
         last_stream_ = nullptr;
         fragment_uniforms_ = false;
         counts_.scenes++;
@@ -1748,6 +1787,39 @@ private:
         stream(v - 12 * PRIM_VERTEX);
         checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, count),
                 "sceGxmDraw (the bars)");
+    }
+
+    // The stencil to 0 over the whole frame, in the scene that is open: a rectangle that writes nothing else
+    void clear_stencil() {
+        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        FragmentProgram *f = fragment_program(0, blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE,
+                                                          SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_NONE), 0);
+        if (!v || !f) {
+            return;
+        }
+        const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+        for (int i = 0; i < 6; i++) {
+            float q[7] = {corner[i][0] ? 2.0f : -2.0f, corner[i][1] ? 1.0f : -1.0f, 0.0f, 1.0f, 0, 0, 1};
+            memcpy(v + i * PRIM_VERTEX, q, sizeof(q));
+            memset(v + i * PRIM_VERTEX + 28, 0, 4);
+        }
+        sceGxmSetVertexProgram(context_, prim_program_.program);
+        sceGxmSetFragmentProgram(context_, f->program);
+        sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_ZERO, SCE_GXM_STENCIL_OP_ZERO,
+                                  SCE_GXM_STENCIL_OP_ZERO, 0xFF, 0xFF);
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+        stream(v);
+        checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
+                "sceGxmDraw (the stencil's clear)");
+        // (the scene's state is no longer what the last draw set)
+        last_vertex_ = nullptr;
+        last_fragment_ = nullptr;
+        last_z_ = 0xFFFFFFFFu;
+        last_stencil_ = 0xFF;
+        fragment_uniforms_ = false;
+        vertex_uniforms_ = false;
+        counts_.stencil_clears++;
     }
 
     // ---- From the registers to a draw's state -----------------------------------------------------------
@@ -1938,6 +2010,12 @@ private:
         }
         s.zfunc = ztst == 1 ? SCE_GXM_DEPTH_FUNC_ALWAYS : ztst == 2 ? SCE_GXM_DEPTH_FUNC_GREATER_EQUAL : SCE_GXM_DEPTH_FUNC_GREATER;
         s.zwrite = !zmsk;
+        // DATE: the game tests the frame's alpha only for the creatures' shadows (Entity_DrawPoolModels: the frame's
+        // alpha cleared, then each shadow drawn where its top bit is 0 and setting it, FBA, so that a pixel is
+        // darkened once). The stencil stands for that bit: cleared when a run of such draws starts (apply).
+        if (bits(test, 14, 1)) {
+            s.stencil = bits(test, 15, 1) ? 3 : (r.reg[gs_reg::fba_1 + c] & 1) ? 1 : 2;
+        }
         uint32_t fbmsk = uint32_t(frame >> 32);
         uint32_t mask = ((fbmsk & 0xFF) == 0xFF ? 0 : SCE_GXM_COLOR_MASK_R) | ((fbmsk & 0xFF00) == 0xFF00 ? 0 : SCE_GXM_COLOR_MASK_G) |
                         ((fbmsk & 0xFF0000) == 0xFF0000 ? 0 : SCE_GXM_COLOR_MASK_B) |
@@ -2053,6 +2131,9 @@ private:
             }
             begin_scene(s.screen);
         }
+        if (s.stencil && !date_run_) {
+            clear_stencil(); // (the first of a run of draws that test the frame's alpha: the game cleared it)
+        }
         if (last_vertex_ != vertex.program) {
             sceGxmSetVertexProgram(context_, vertex.program);
             last_vertex_ = vertex.program;
@@ -2087,6 +2168,18 @@ private:
             last_texture_ = s.texture->texture;
             texture_set_ = true;
         }
+        if (last_stencil_ != s.stencil) {
+            if (s.stencil == 0) {
+                sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                                          SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
+            } else {
+                sceGxmSetFrontStencilRef(context_, s.stencil == 3 ? 1 : 0);
+                sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                                          s.stencil == 1 ? SCE_GXM_STENCIL_OP_INCR : SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
+            }
+            last_stencil_ = s.stencil;
+        }
+        date_run_ = s.stencil != 0;
         uint32_t z = uint32_t(s.zfunc) | uint32_t(s.zwrite);
         if (last_z_ != z) {
             sceGxmSetFrontDepthFunc(context_, s.zfunc);
@@ -2335,7 +2428,7 @@ private:
             for (uint32_t k = 0; k < b.count; k++) {
                 const int32_t *v = &m.vertices[size_t(b.first + k) * 16];
                 run.add(0, float(v[0]), float(v[1]), float(v[2]));
-                run.cullable = run.cullable && v[3] == 1;
+                run.add_w(float(v[3]));
             }
             for (uint8_t t : b.triangles) {
                 index[at++] = uint16_t(b.first + t);
@@ -2379,12 +2472,18 @@ private:
             draw_skinned(d, cam, at);
             return;
         }
-        if (d.program != 0) {
+        // (program 0x700, the effects: 0x000's maths with the model's colour for the vertices' and no point lights,
+        // its flipbook's TEX0 put in; 0x5A0, the shadows: 0x000's maths from the silhouette meshes, whose colours are
+        // 0, with no lights)
+        const bool effect = d.program == 0x700, shadow = d.program == 0x5A0;
+        if (d.program != 0 && !effect && !shadow) {
             counts_.programs_left[d.program]++;
             fetched_.clear();
             return;
         }
         counts_.draws++;
+        counts_.effects += effect;
+        counts_.shadows += shadow;
         // VU1's set-up in plain floats (vu1_record.cpp's record_000_maths): the vertex matrix, the light directions
         // in the part's space, the point lights in the part's space
         float vm[16];
@@ -2395,8 +2494,8 @@ private:
                 vm[col * 4 + row] = ws[row] * v[0] + ws[4 + row] * v[1] + ws[8 + row] * v[2] + ws[12 + row] * v[3];
             }
         }
-        int points = std::max(0, std::min(4, int(int16_t(d.point_count))));
-        bool wave = (d.flags & RD_DRAW_WAVE_UVS) != 0;
+        int points = effect || shadow ? 0 : std::max(0, std::min(4, int(int16_t(d.point_count))));
+        bool wave = d.program == 0 && (d.flags & RD_DRAW_WAVE_UVS) != 0;
         MeshUniforms u;
         bool lights_made = false;
         // (the lights' part of the set-up, made when the draw's first run in view needs it: most draws have none)
@@ -2409,13 +2508,15 @@ private:
                 }
             }
             memset(&u, 0, sizeof(u));
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 3 && !shadow; i++) {
                 u.l[i][0] = ld[i];
                 u.l[i][1] = ld[4 + i];
                 u.l[i][2] = ld[8 + i];
                 memcpy(u.c[i], d.light_col[i], 12);
             }
-            memcpy(u.amb, d.light_col[3], 12);
+            if (!shadow) {
+                memcpy(u.amb, d.light_col[3], 12);
+            }
             for (int l = 0; l < points; l++) {
                 float p[3] = {d.point_pos[l][0] - model[12], d.point_pos[l][1] - model[13], d.point_pos[l][2] - model[14]};
                 u.pp[l * 4 + 0] = model[0] * p[0] - model[4] * p[1] - model[8] * p[2];
@@ -2434,7 +2535,7 @@ private:
             lights_made = true;
         };
         ViewPlanes planes;
-        const VertexProgram &program = mesh_programs_[(points ? 1 : 0) | (wave ? 2 : 0)];
+        const VertexProgram &program = mesh_programs_[effect ? 4 : (points ? 1 : 0) | (wave ? 2 : 0)];
         // the fog: F = fog.z + fog.w / w, of 255
         fog_ab_[0] = d.fog[2] / 255.0f;
         fog_ab_[1] = d.fog[3] / 255.0f;
@@ -2443,7 +2544,7 @@ private:
         bool uniforms_set = false;
         lap(at, 0);
         for (const auto &mesh : fetched_) {
-            if (mesh->format != RD_VF_PACKED16) {
+            if (mesh->format != uint32_t(shadow ? RD_VF_SILHOUETTE : RD_VF_PACKED16)) {
                 counts_.meshes_refused++;
                 continue;
             }
@@ -2452,9 +2553,9 @@ private:
             if (!g.ok) {
                 continue;
             }
-            if (cull_ && g.cullable) {
+            if (cull_ && g.cullable && !effect) { // (an effect's registers are not the mesh's own: its flipbook)
                 view_planes(vm, front_.registers(), planes);
-                if (planes.outside(g.box[0])) {
+                if (planes.outside(g.box[0], g.w)) {
                     leave_out(g, d);
                     lap(at, 3);
                     continue;
@@ -2466,8 +2567,15 @@ private:
                 if (b.start != RD_PROGRAM_CONTINUE) {
                     front_.write(gs_reg::fogcol, d.fogcol);
                 }
-                for (size_t i = 0; i + 1 < b.ad.size(); i += 2) {
-                    front_.write(uint32_t(b.ad[i]), b.ad[i + 1]);
+                if (effect) {
+                    std::vector<uint64_t> ad = vu1_ad_700(b, d);
+                    for (size_t i = 0; i + 1 < ad.size(); i += 2) {
+                        front_.write(uint32_t(ad[i]), ad[i + 1]);
+                    }
+                } else {
+                    for (size_t i = 0; i + 1 < b.ad.size(); i += 2) {
+                        front_.write(uint32_t(b.ad[i]), b.ad[i + 1]);
+                    }
                 }
                 counts_.ad_writes += b.ad.size() / 2;
                 lap(at, 7);
@@ -2482,7 +2590,7 @@ private:
                 // (out of view: its registers are written as if it were drawn, the rest is saved)
                 if (cull_ && run.cullable && g.runs.size() > 1) { // (a mesh of one run: the mesh's test was this one)
                     view_planes(vm, front_.registers(), planes);
-                    if (planes.outside(run.box[0])) {
+                    if (planes.outside(run.box[0], run.w)) {
                         counts_.runs_culled++;
                         lap(at, 3);
                         continue;
@@ -2510,7 +2618,7 @@ private:
                         float x = vm[col * 4], y = vm[col * 4 + 1], z = vm[col * 4 + 2], w = vm[col * 4 + 3];
                         u.m[0][col] = x * (2.0f / GS_W) + w * ax;
                         u.m[1][col] = -(y * (2.0f / lines_) + w * ay);
-                        u.m[2][col] = (d.flags & RD_DRAW_FAR_Z) ? -w : z * (2.0f / s.zmax) - w;
+                        u.m[2][col] = d.program == 0 && (d.flags & RD_DRAW_FAR_Z) ? -w : z * (2.0f / s.zmax) - w;
                         u.m[3][col] = w;
                     }
                     u.tex[0] = sx;
@@ -2529,6 +2637,7 @@ private:
                     set(buffer, program.pp, 16, u.pp);
                     set(buffer, program.pc, 16, u.pc);
                     set(buffer, program.wave, 64, u.wave);
+                    set(buffer, program.col, 4, d.colour[0]);
                     placed[0] = s.zmax;
                     placed[1] = s.ofx;
                     placed[2] = s.ofy;
@@ -2627,7 +2736,7 @@ private:
             for (uint32_t k = 0; k < b.count; k++) {
                 const float *o = out + size_t(b.first + k) * 16;
                 run.add(o[15] >= 2.0f ? 1 : 0, o[0], o[1], o[2]);
-                run.cullable = run.cullable && o[3] == 1.0f;
+                run.add_w(o[3]);
             }
             for (uint8_t t : b.triangles) {
                 index[at++] = uint16_t(b.first + t);
@@ -2781,7 +2890,7 @@ private:
             if (cull_ && g.cullable) {
                 view_planes(vm[0], front_.registers(), planes[0]);
                 view_planes(vm[1], front_.registers(), planes[1]);
-                if ((!(g.sets & 1) || planes[0].outside(g.box[0])) && (!(g.sets & 2) || planes[1].outside(g.box[1]))) {
+                if ((!(g.sets & 1) || planes[0].outside(g.box[0], g.w)) && (!(g.sets & 2) || planes[1].outside(g.box[1], g.w))) {
                     leave_out(g, d);
                     lap(at, 11);
                     continue;
@@ -2809,8 +2918,8 @@ private:
                     if (cull_ && run.cullable && g.runs.size() > 1) { // (a mesh of one run: the mesh's test was this one)
                         view_planes(vm[0], front_.registers(), planes[0]);
                         view_planes(vm[1], front_.registers(), planes[1]);
-                        if ((!(run.sets & 1) || planes[0].outside(run.box[0])) &&
-                            (!(run.sets & 2) || planes[1].outside(run.box[1]))) {
+                        if ((!(run.sets & 1) || planes[0].outside(run.box[0], run.w)) &&
+                            (!(run.sets & 2) || planes[1].outside(run.box[1], run.w))) {
                             counts_.skinned_culled++;
                             lap(at, 11);
                             continue;
@@ -2884,7 +2993,7 @@ private:
     volatile unsigned int *notify_ = nullptr;
     uint32_t notify_want_[PRIM_ARENAS] = {};
     uint16_t *prim_indices_ = nullptr;
-    VertexProgram mesh_programs_[4], skin_programs_[3], prim_program_;
+    VertexProgram mesh_programs_[5], skin_programs_[3], prim_program_;
     // (KF4_VITA_GS_CULL=0: every run drawn, in view or not)
     const bool cull_ = !getenv("KF4_VITA_GS_CULL") || atoi(getenv("KF4_VITA_GS_CULL")) != 0;
     std::unordered_map<uint32_t, FragmentShader> fragment_shaders_;
@@ -2940,6 +3049,8 @@ private:
     bool texture_set_ = false;
     const void *last_stream_ = nullptr;
     uint32_t last_z_ = 0xFFFFFFFFu;
+    uint8_t last_stencil_ = 0xFF;
+    bool date_run_ = false; // the last draw tested the frame's alpha (the stencil)
     bool fragment_uniforms_ = false, vertex_uniforms_ = false;
     float last_alpha_[4] = {}, last_fogcol_[4] = {}, fog_ab_[4] = {}, last_fog_ab_[4] = {};
     Counts counts_;

@@ -670,7 +670,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
@@ -810,6 +810,11 @@ public:
         hold_.base = static_cast<uint8_t *>(malloc(PRIM_BYTES));
         hold_.size = hold_.base ? PRIM_BYTES : 0;
         notify_ = sceGxmGetNotificationRegion();
+        vis_base_ = static_cast<uint32_t *>(gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, (SCREENS + 1) * VIS_BYTES,
+                                                      SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE));
+        if (vis_base_) {
+            memset(vis_base_, 0, (SCREENS + 1) * VIS_BYTES);
+        }
         for (int i = 0; i < PRIM_ARENAS; i++) {
             prims_[i].base = static_cast<uint8_t *>(
                 gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, PRIM_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
@@ -1018,10 +1023,12 @@ public:
         fprintf(out, "[stats] vita gs effects: %llu draws; shadows: %llu draws, the stencil cleared for them %llu times; "
                      "%llu screen passes; %llu draws of the reflection's water, %llu of the weapon's trail; %llu meshes of the "
                      "reflection's world left out while its water was not on the screen, %llu draws of the mirror image cut "
-                     "at its water\n",
+                     "at its water; the chip asked after the water: seen in %llu frames, behind something in %llu, out of "
+                     "the frame in %llu, no answer in %llu\n",
                 (unsigned long long)c.effects, (unsigned long long)c.shadows, (unsigned long long)c.stencil_clears,
                 (unsigned long long)c.passes, (unsigned long long)c.ripples, (unsigned long long)c.gs_strips,
-                (unsigned long long)c.reflection_skipped, (unsigned long long)c.mirror_cuts);
+                (unsigned long long)c.reflection_skipped, (unsigned long long)c.mirror_cuts, (unsigned long long)c.vis_passed,
+                (unsigned long long)c.vis_hidden, (unsigned long long)c.vis_out, (unsigned long long)c.vis_none);
         fprintf(out, "[stats] vita gs buffers read as textures: %llu draws read one, %llu copies of a frame, %llu of them for "
                      "draws that read the frame they are drawn into; %llu batches kept for a scene not open\n",
                 (unsigned long long)c.surface_reads, (unsigned long long)c.surface_copies, (unsigned long long)c.snapshots,
@@ -2053,6 +2060,7 @@ private:
                                                                               : SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
             sc.depth_kept = true;
         }
+        vis_begin(slot);
         checked(sceGxmBeginScene(context_, sc.target ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0, sc.target ? sc.target : target_,
                                  nullptr, nullptr, sc.sync, &sc.surface, sc.depth ? sc.depth : &depth_),
                 "sceGxmBeginScene");
@@ -2201,12 +2209,28 @@ private:
     void end_scene(int next = -1) {
         uint64_t t0 = now_us();
         if (open_ < SCREENS) {
+            vis_draw();
+            // (the bars are always in the picture: the proof, for the answer, that the chip counts)
+            const bool proof = vis_[open_].asked;
+            if (proof) {
+                sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_ENABLED);
+                sceGxmSetFrontVisibilityTestIndex(context_, 3);
+            }
             bars();
+            if (proof) {
+                sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED);
+            }
         }
         scene_serial_++;
         notify_want_[prim_arena_] = uint32_t(scene_serial_);
         SceGxmNotification n = {&notify_[prim_arena_], uint32_t(scene_serial_)};
         checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene");
+        if (open_ < SCREENS && vis_[open_].asked) {
+            vis_[open_].asked = false;
+            vis_[open_].pending = true;
+            vis_[open_].arena = prim_arena_;
+            vis_[open_].want = uint32_t(scene_serial_);
+        }
         // (KF4_VITA_GS_LOG_SCENES=N: what each of 60 scenes from the Nth drew)
         static const uint64_t log_from = getenv("KF4_VITA_GS_LOG_SCENES") ? strtoull(getenv("KF4_VITA_GS_LOG_SCENES"), nullptr, 0) : 0;
         if (log_from && counts_.scenes >= log_from && counts_.scenes < log_from + 60) {
@@ -2913,6 +2937,9 @@ private:
         stream(first);
         checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, count),
                 "sceGxmDraw (primitives)");
+        if (water_now_ && open_ < SCREENS && water_batches_.size() < 8) {
+            water_batches_.push_back({first, count, prim_setup_});
+        }
         static const uint64_t log_from = getenv("KF4_VITA_GS_LOG") ? strtoull(getenv("KF4_VITA_GS_LOG"), nullptr, 0) : 0;
         static int logged;
         if (log_from && counts_.scenes >= log_from && logged < 60) { // (KF4_VITA_GS_LOG=N: the batches from scene N on)
@@ -3325,12 +3352,138 @@ private:
     }
 
     // The world drawn again for the water's reflection (FRAME_1 the 256 x 256 buffer at 0x2BC0, game_loop.c's case
-    // 2), while no frame of the last few had any of the water on the screen (draw_ripple): the game draws it
-    // whenever the map has the water, a second world each frame. Left out then; when the water comes into view its
-    // first frame reads the reflection as it was last drawn.
-    bool reflection_unseen() const {
+    // 2), while no frame of the last few had any of the water on the screen (draw_ripple's boxes; the chip's own
+    // word, below): the game draws it whenever the map has the water, a second world each frame. Left out then; the
+    // water's first frames in view have the reflection's buffer as the game cleared it.
+    bool reflection_unseen() {
         uint64_t frame = front_.registers().reg[gs_reg::frame_1];
-        return skip_reflection_ && bits(frame, 0, 9) == 350 && bits(frame, 16, 6) == 4 && counts_.shown > water_seen_ + 3;
+        if (!skip_reflection_ || bits(frame, 0, 9) != 350 || bits(frame, 16, 6) != 4) {
+            return false;
+        }
+        if (counts_.shown > water_seen_ + 3) {
+            return true;
+        }
+        // (the chip's word on the frames just drawn: the water was in the frame and every pixel of it behind something)
+        if (vis_polled_ != counts_.shown) {
+            vis_polled_ = counts_.shown;
+            vis_poll();
+        }
+        return vis_tested_ != 0 && counts_.shown <= vis_tested_ + 4 && vis_tested_ > vis_passed_ + 2;
+    }
+
+    // ---- Is the reflection's water behind something? ----------------------------------------------------
+    // The chip can say whether a draw had a pixel that passed the depth test (GXM's visibility test: a count for each
+    // of its cores in a buffer of ours, there once the scene is drawn). At the end of a screen's scene the water's
+    // strips are drawn twice more, writing nothing: once against the scene's depth (did any of it show?), once with
+    // no depth test (was any of it in the frame at all?). The bars beside the frame, always drawn, are counted too:
+    // the proof that the chip counts, without which the answer is not used (an emulator may count nothing). The
+    // answer is read a frame or two later, when that scene is done; until the water shows again the mirrored world
+    // is left out, and the water's first frames in view have no reflection.
+    static constexpr uint32_t VIS_BYTES = 4096, VIS_STRIDE = 256;
+    struct Vis {
+        bool asked = false, pending = false;
+        int arena = 0;
+        uint32_t want = 0;
+        uint64_t frame = 0;
+    };
+    struct WaterBatch {
+        const uint8_t *first;
+        uint32_t count;
+        Setup setup;
+    };
+
+    uint32_t *vis_buffer(int slot) { return vis_base_ + size_t(slot) * (VIS_BYTES / 4); }
+
+    void vis_begin(int slot) {
+        water_batches_.clear();
+        vis_scene_ = false;
+        if (!vis_base_ || !vis_on_) {
+            return;
+        }
+        int buffer = SCREENS; // (the scenes that ask nothing: a buffer nothing reads)
+        if (slot < SCREENS && skip_reflection_) {
+            vis_poll();
+            if (!vis_[slot].pending) {
+                memset(vis_buffer(slot), 0, VIS_BYTES);
+                buffer = slot;
+                vis_scene_ = true;
+            }
+        }
+        if (vis_set_ != buffer) {
+            int err = sceGxmSetVisibilityBuffer(context_, vis_buffer(buffer), VIS_STRIDE);
+            if (err < 0) {
+                fprintf(stderr, "[vita gs] sceGxmSetVisibilityBuffer: 0x%08x; the reflection's water is not asked after\n", unsigned(err));
+                vis_on_ = false;
+                vis_scene_ = false;
+                return;
+            }
+            vis_set_ = buffer;
+        }
+    }
+
+    // The two draws that ask, for the scene that is open
+    void vis_draw() {
+        if (!vis_scene_ || water_batches_.empty()) {
+            water_batches_.clear();
+            return;
+        }
+        sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_ENABLED);
+        sceGxmSetFrontVisibilityTestOp(context_, SCE_GXM_VISIBILITY_TEST_OP_INCREMENT);
+        for (int pass = 0; pass < 2; pass++) {
+            sceGxmSetFrontVisibilityTestIndex(context_, pass ? 2 : 1);
+            for (const WaterBatch &b : water_batches_) {
+                Setup s = b.setup;
+                s.variant = 0;
+                s.texture = nullptr;
+                s.stencil = 0;
+                s.zwrite = false;
+                if (pass) {
+                    s.zfunc = SCE_GXM_DEPTH_FUNC_ALWAYS;
+                }
+                s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_NONE);
+                if (!apply(s, prim_program_, 0)) {
+                    continue;
+                }
+                stream(b.first);
+                checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, b.count),
+                        "sceGxmDraw (is the water seen?)");
+                vis_[open_].asked = true;
+            }
+        }
+        sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED);
+        vis_[open_].frame = counts_.shown;
+        water_batches_.clear();
+    }
+
+    // The answers of the scenes that are done
+    void vis_poll() {
+        for (int slot = 0; slot < SCREENS; slot++) {
+            Vis &v = vis_[slot];
+            if (!v.pending || int32_t(notify_[v.arena] - v.want) < 0) {
+                continue;
+            }
+            v.pending = false;
+            // (a count for each core, a stride apart: every place a core's could be is added up)
+            uint32_t passed = 0, in_frame = 0, proof = 0;
+            const uint32_t *words = vis_buffer(slot);
+            for (uint32_t at = 0; at < VIS_BYTES / 4; at += VIS_STRIDE / 4) {
+                passed += words[at + 1];
+                in_frame += words[at + 2];
+                proof += words[at + 3];
+            }
+            if (proof == 0) {
+                counts_.vis_none++;
+                continue;
+            }
+            vis_tested_ = std::max(vis_tested_, v.frame);
+            if (passed && in_frame) {
+                vis_passed_ = std::max(vis_passed_, v.frame);
+                counts_.vis_passed++;
+            } else {
+                counts_.vis_hidden += in_frame != 0;
+                counts_.vis_out += in_frame == 0;
+            }
+        }
     }
 
     // The reflection's rippled water (RD_PROGRAM_RIPPLE: port/render/ripple.hpp says what the game's
@@ -3343,6 +3496,7 @@ private:
         counts_.ripples++;
         RippleRecord k = ripple_record(d, cam);
         state_changed();
+        water_now_ = true;
         if (log_targets_) {
             const GsRegisterFile &r = front_.registers();
             note_once(mix(r.reg[gs_reg::rgbaq], r.reg[gs_reg::tex0_1]),
@@ -3394,6 +3548,7 @@ private:
             }
         }
         state_changed();
+        water_now_ = false;
     }
 
     // The weapon's trail (RD_PROGRAM_GS_STRIP: the game's own strip of colours and places, as it sends it to the
@@ -3781,6 +3936,12 @@ private:
     bool surfaces_failed_ = false, snapshot_valid_ = false;
     Counts scene_from_;
     std::vector<uint8_t> ripple_adc_;
+    uint32_t *vis_base_ = nullptr;
+    Vis vis_[SCREENS];
+    std::vector<WaterBatch> water_batches_;
+    bool vis_on_ = true, vis_scene_ = false, water_now_ = false;
+    int vis_set_ = -1;
+    uint64_t vis_tested_ = 0, vis_passed_ = 0, vis_polled_ = ~0ull;
     uint64_t water_seen_ = 0; // the last frame (of those shown) with some of the reflection's water on the screen
     const bool skip_reflection_ = !getenv("KF4_VITA_GS_REFLECTION") || atoi(getenv("KF4_VITA_GS_REFLECTION")) == 0;
     Arena hold_; // the vertices of the batches kept (plain memory)

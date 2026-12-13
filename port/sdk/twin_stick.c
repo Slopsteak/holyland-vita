@@ -18,7 +18,12 @@
 #define DROVE_TURN 1
 #define DROVE_LOOK 2
 
+/* (the Vita: on unless settings.json says otherwise. It has no L2 and R2 to look up and down with) */
+#ifdef __vita__
+static int setting = 1;
+#else
 static int setting = 0;
+#endif
 static int view_speed_percent = PORT_TWIN_STICK_VIEW_SPEED_MIN; /* Stick Turn Speed: the right stick's top speeds */
 static int replayed = -1; /* a recording's ts= at this vblank (port_twin_stick_replayed); -1 none */
 static unsigned char drove; /* DROVE_: what the right stick drove last call */

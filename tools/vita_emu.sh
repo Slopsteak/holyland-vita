@@ -22,9 +22,9 @@ if [ ! -f "$data/kf4.iso" ]; then
 fi
 cp "$root"/tests/*.pad "$data/"
 : > "$data/log.txt"
-: > "$data/args.txt"
+: > "$data/run.txt" # (this start's options only: the app removes it; args.txt is the player's)
 for option in "$@"; do
-    echo "$option" >> "$data/args.txt"
+    echo "$option" >> "$data/run.txt"
 done
 "$vita3k" --frontend sdl -r HOLY00001 > "$root/out/vita3k.log" 2>&1 &
 pid=$!

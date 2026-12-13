@@ -34,6 +34,9 @@ void port_pad_record_event(const char *name, int slot); /* (recording) a PC key 
 void port_pad_record_note(const char *note);        /* (recording) a comment at this vblank */
 
 void port_controls_init(void);
+/* (a build without SDL that reads a pad of its own: the Vita's, port/sdk/libpad.c) libpad's buttons held on it now:
+   the action button among them runs, as port_controls_run_held says */
+void port_controls_pad_held(unsigned int buttons);
 
 /* What the player used last, for the buttons the menus show with --glyphs auto (main thread): the keyboard or mouse
    until a controller is used, or one is plugged in before anything is pressed */

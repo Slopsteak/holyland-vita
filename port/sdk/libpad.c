@@ -38,6 +38,10 @@
 #ifdef KF4_HAVE_SDL
 #include <SDL3/SDL.h>
 #endif
+#ifdef __vita__
+#include <psp2/ctrl.h>
+#include <psp2/touch.h>
+#endif
 
 #include "libpad.h"
 #include "port/menu_pointer.h"
@@ -528,6 +532,66 @@ static void sdl_open_first(void) {
 
 static int use_sdl;
 
+/* ---- The Vita's own buttons, sticks and front screen --------------------------------------------- */
+#ifdef __vita__
+/* The Vita has every button of the PS2's pad but L2, R2, L3 and R3: those are the corners of the front screen
+   (L2 top left, R2 top right, L3 bottom left, R3 bottom right), each a third of its width and two fifths of its
+   height. With a controller that has them (a PlayStation TV's), its own count too. The buttons' bits are the PS2
+   pad's own (the system's "2" reads give L and R as L1 and R1). KF4_VITA_TOUCH=0: the screen is not read. */
+static int vita_touch = 1;
+
+static void vita_pad_start(void) {
+    const char *touch = getenv("KF4_VITA_TOUCH");
+
+    sceCtrlSetSamplingModeExt(SCE_CTRL_MODE_ANALOG_WIDE);
+    vita_touch = touch == NULL || atoi(touch) != 0;
+    if (vita_touch) {
+        sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+    }
+}
+
+static void vita_read(void) {
+    SceCtrlData data;
+    int i;
+
+    memset(&live, 0, sizeof(live));
+    live.axis[0] = live.axis[1] = live.axis[2] = live.axis[3] = 0x80;
+    live.twin = live.run = -1;
+    memset(&data, 0, sizeof(data));
+    if (sceCtrlPeekBufferPositiveExt2(0, &data, 1) < 1) {
+        port_controls_pad_held(0);
+        return;
+    }
+    live.buttons = data.buttons & 0xFFFF;
+    live.axis[0] = data.rx;
+    live.axis[1] = data.ry;
+    live.axis[2] = data.lx;
+    live.axis[3] = data.ly;
+    if (port_right_stick_invert_x()) {
+        live.axis[0] = stick_byte_inverted((unsigned char)live.axis[0]);
+    }
+    if (port_right_stick_invert_y()) {
+        live.axis[1] = stick_byte_inverted((unsigned char)live.axis[1]);
+    }
+    if (vita_touch) {
+        SceTouchData touch;
+
+        memset(&touch, 0, sizeof(touch));
+        if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) >= 1) {
+            for (i = 0; i < (int)touch.reportNum && i < SCE_TOUCH_MAX_REPORT; i++) {
+                /* (the panel's own units: 1920 by 1088) */
+                int x = touch.report[i].x, y = touch.report[i].y;
+                int left = x < 640, right = x >= 1280, top = y < 435, bottom = y >= 653;
+
+                live.buttons |= (left && top ? BUTTON_L2 : 0) | (right && top ? BUTTON_R2 : 0) |
+                                (left && bottom ? BUTTON_L3 : 0) | (right && bottom ? BUTTON_R3 : 0);
+            }
+        }
+    }
+    port_controls_pad_held(live.buttons);
+}
+#endif
+
 /* (--record-input) at each poll: what the game reads until the next */
 static void record_poll(void) {
     if (record_file != NULL) {
@@ -569,6 +633,11 @@ void port_pad_init(void) {
         if (!port_options.input) {
             sdl_open_first();
         }
+    }
+#endif
+#ifdef __vita__
+    if (!port_options.input) {
+        vita_pad_start();
     }
 #endif
 }
@@ -654,6 +723,11 @@ void port_pad_poll(void) {
     }
     if (!port_options.input) {
         sdl_read();
+    }
+#endif
+#ifdef __vita__
+    if (!port_options.input) {
+        vita_read();
     }
 #endif
     record_poll();

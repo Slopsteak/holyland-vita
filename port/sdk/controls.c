@@ -638,6 +638,10 @@ static void set_captured(int captured) {
     (void)captured;
 }
 
+void port_controls_pad_held(unsigned int buttons) {
+    pc.pad_buttons = buttons;
+}
+
 void port_controls_binding_label(int binding, char *out, size_t size) {
     (void)binding;
     snprintf(out, size, "-");

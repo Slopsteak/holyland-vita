@@ -393,7 +393,8 @@ endif()
 # the Vita (port/include/port/vita.h, docs/port/VITA.md)
 if(KF4_VITA)
     target_sources(kf4_port PRIVATE port/platform/vita.c)
-    target_link_libraries(kf4_port PUBLIC SceSysmem_stub SceKernelModulemgr_stub ScePower_stub SceAudio_stub)
+    target_link_libraries(kf4_port PUBLIC SceSysmem_stub SceKernelModulemgr_stub ScePower_stub SceAudio_stub SceCtrl_stub
+                          SceTouch_stub)
     # The Vita's renderer (port/gs/vita/vita_gs.cpp): the GS's input drawn through GXM, with the GIF front end, the
     # texture store and the native draws' records the PC renderer uses (none of which needs Vulkan). Its shaders are
     # compiled on the Vita by the system's own compiler module through vitaShaRK.

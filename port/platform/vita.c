@@ -1,8 +1,10 @@
 /* What a PS Vita program needs before and around the host's main (port/include/port/vita.h; docs/port/VITA.md).
 
    There is no command line on a Vita: the options come from args.txt in the data folder, one or more to a line
-   ("--teleport 1900:9:0"), and NAME=value lines set the environment variables the port reads. What the program prints
-   goes to log.txt there. */
+   ("--teleport 1900:9:0"), and NAME=value lines set the environment variables the port reads. args.txt is the
+   player's and stays; run.txt, in the same form, is one start's (tools/vita_run.sh's tests): it is read in place of
+   args.txt and removed, so the next start by hand is the player's again. What the program prints goes to log.txt
+   there. */
 #include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,18 +36,25 @@ static void profile_print(void);
 static char arg_text[4096];
 static char *args[MAX_ARGS + 1];
 
-/* args.txt's words, split in place; a line NAME=value (a capital first) is an environment variable, # a comment */
+/* run.txt's words, or else args.txt's, split in place; a line NAME=value (a capital first) is an environment variable,
+   # a comment */
 static int read_args(void) {
-    FILE *file = fopen(PORT_VITA_DATA "/args.txt", "r");
-    int count = 0;
+    FILE *file = fopen(PORT_VITA_DATA "/run.txt", "r");
+    int count = 0, once = file != NULL;
     char *line, *next;
 
     args[count++] = "kf4";
+    if (file == NULL) {
+        file = fopen(PORT_VITA_DATA "/args.txt", "r");
+    }
     if (file == NULL) {
         return count;
     }
     arg_text[fread(arg_text, 1, sizeof(arg_text) - 1, file)] = 0;
     fclose(file);
+    if (once) {
+        remove(PORT_VITA_DATA "/run.txt");
+    }
     for (line = arg_text; line != NULL && *line; line = next) {
         char *word, *equals;
 

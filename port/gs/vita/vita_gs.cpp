@@ -670,7 +670,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
@@ -1123,6 +1123,10 @@ public:
         if (!sig) { // (pixels no upload here names: the store's load, now)
             uint64_t t0 = times_every_ ? now_us() : 0;
             counts_.clut_unnamed++;
+            if (log_targets_) {
+                note_once(mix(0x0C10, tex0 >> 37), "a palette of pixels with no name: CBP 0x%x CPSM %u CSM %u CSA %u, PSM 0x%x", cbp,
+                          bits(tex0, 51, 4), bits(tex0, 55, 1), bits(tex0, 56, 5), psm);
+            }
             clut_pending_ = false;
             flush_uploads();
             if (store_.load_clut(tex0, texclut)) {
@@ -1253,7 +1257,20 @@ public:
         case RD_ND_DRAW: {
             uint64_t t0 = now_us();
             flush_prims();
-            draw_native(value);
+            {
+                // (KF4_VITA_GS_SLOW=us: a native draw that took longer, said once for each program and mesh)
+                static const uint64_t slow = getenv("KF4_VITA_GS_SLOW") ? strtoull(getenv("KF4_VITA_GS_SLOW"), nullptr, 0) : 0;
+                uint64_t t0 = slow ? now_us() : 0;
+                slow_program_ = slow_mesh_ = slow_meshes_ = slow_batches_ = slow_ad_ = 0;
+                draw_native(value);
+                if (slow && now_us() - t0 >= slow) {
+                    // (once more for each 256 vblanks: what is slow every frame, not only when first met)
+                    note_once(mix(0x510 + (vblanks_ >> 8), mix(slow_program_, slow_mesh_)),
+                              "a native draw of %llu us: program 0x%x, %u meshes (the first %llx), %u batches, %u A+D writes in them",
+                              (unsigned long long)(now_us() - t0), unsigned(slow_program_), unsigned(slow_meshes_),
+                              (unsigned long long)slow_mesh_, unsigned(slow_batches_), unsigned(slow_ad_));
+                }
+            }
             counts_.us_native += now_us() - t0;
             break;
         }
@@ -1320,12 +1337,17 @@ private:
     }
 
     // What the blocks hold, by the uploads that own them: 0 when one of them is not known that way
-    uint64_t signature(const Blocks &blocks) const {
+    // What the blocks hold, by their tokens. A block the store was given with no name (token 0) takes a name of
+    // its own here, which stands for whatever that was until the block is written again: so nothing read twice is
+    // unknown the second time. (Without it every texture and palette of map 9 that the game uploads from memory of
+    // its own, with no known block, was looked up in the store at each use: 17 ms a vblank there.)
+    uint64_t signature(const Blocks &blocks) {
         uint32_t a = 0x9E3779B9u, b = uint32_t(blocks.at.size());
         for (uint16_t at : blocks.at) {
             uint32_t token = token_[at];
             if (token == 0) {
-                return 0;
+                token = token_[at] = 0xC0000000u | (++fresh_serial_ & 0x3FFFFFFFu);
+                counts_.fresh_tokens++;
             }
             a = (a ^ token) * 0x85EBCA6Bu;
             b = (b + token) * 0xC2B2AE35u;
@@ -1555,10 +1577,18 @@ private:
         }
         // (over parts of blocks, a 16-colour palette's 8 by 2 pixels: named when what the blocks hold is known, each
         // then holding that with this written into it)
-        bool named = !blocks.at.empty() && (block != 0xFFFFFFFFu || bytes.size() <= 4096) &&
-                     (blocks.whole || signature(blocks) != 0);
+        // (an upload of no known block is named by its bytes, whatever its size: a picture of 1 MB takes 2 ms to
+        // hash, and the same one sent again is then not sent to the store, which takes far longer)
+        bool named = !blocks.at.empty() && (blocks.whole || signature(blocks) != 0);
         if (!named) { // (the store's at once; what its blocks hold is not known here)
             counts_.uploads_unnamed++;
+            if (log_targets_) {
+                note_once(mix(0x0BAD, mix(mix(t.bitbltbuf >> 32, t.trxpos >> 32), t.trxreg)),
+                          "an upload with no name: DBP 0x%x DBW %u PSM 0x%x at %u,%u %ux%u, %u bytes, block %d, %u blocks%s, their "
+                          "signature %s", dbp, bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11),
+                          bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12), unsigned(bytes.size()), int(block),
+                          unsigned(blocks.at.size()), blocks.whole ? " (whole)" : " (parts)", signature(blocks) ? "known" : "not known");
+            }
             state_changed();
             flush_clut();
             flush_uploads();
@@ -3071,6 +3101,15 @@ private:
             counts_.lost++;
             return;
         }
+        slow_program_ = d.program;
+        slow_meshes_ = fetched_.size();
+        for (const auto &mesh : fetched_) {
+            slow_mesh_ = slow_mesh_ ? slow_mesh_ : mesh->id;
+            slow_batches_ += mesh->batches.size();
+            for (const RdBatch &b : mesh->batches) {
+                slow_ad_ += b.ad.size() / 2;
+            }
+        }
         if (d.program == 0x280) {
             draw_skinned(d, cam, at);
             return;
@@ -3093,6 +3132,12 @@ private:
         // its flipbook's TEX0 put in; 0x5A0, the shadows: 0x000's maths from the silhouette meshes, whose colours are
         // 0, with no lights)
         const bool effect = d.program == 0x700, shadow = d.program == 0x5A0;
+        // (KF4_VITA_GS_LEAVE=bits: 1 the effects, 2 the shadows left out, to time the rest)
+        static const int leave = getenv("KF4_VITA_GS_LEAVE") ? atoi(getenv("KF4_VITA_GS_LEAVE")) : 0;
+        if ((effect && (leave & 1)) || (shadow && (leave & 2))) {
+            fetched_.clear();
+            return;
+        }
         if (d.program != 0 && !effect && !shadow) {
             counts_.programs_left[d.program]++;
             fetched_.clear();
@@ -3508,17 +3553,56 @@ private:
                       (unsigned long long)r.reg[gs_reg::clamp_1], (unsigned long long)r.reg[gs_reg::tex1_1],
                       (unsigned long long)r.reg[gs_reg::texa], (unsigned long long)r.reg[gs_reg::fogcol]);
         }
+        ViewPlanes planes;
         for (const auto &mesh : fetched_) {
             uint32_t n = uint32_t(mesh->vertices.size() / 16);
             if (mesh->format != RD_VF_PACKED16 || n == 0) {
                 continue;
             }
-            ripple_adc(mesh->vertices.data(), n, k, ripple_adc_);
+            // (a block wholly out of view makes no vertex: each is three places in the EE's arithmetic, and a map's
+            // water is some thirty blocks, 12 ms a frame at map 9 with none of it in the frame)
+            if (cull_) {
+                auto box = ripple_boxes_.find(mesh->id);
+                if (box == ripple_boxes_.end()) {
+                    float lo[3], hi[3];
+                    for (uint32_t v = 0; v < n; v++) {
+                        const int32_t *q = &mesh->vertices[size_t(v) * 16];
+                        for (int i = 0; i < 3; i++) {
+                            lo[i] = v ? std::min(lo[i], float(q[i])) : float(q[i]);
+                            hi[i] = v ? std::max(hi[i], float(q[i])) : float(q[i]);
+                        }
+                    }
+                    if (ripple_boxes_.size() > 4096) {
+                        ripple_boxes_.clear();
+                    }
+                    box = ripple_boxes_.emplace(mesh->id, std::array<float, 6>{(lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f,
+                                                                               (lo[2] + hi[2]) * 0.5f, (hi[0] - lo[0]) * 0.5f + 1.0f,
+                                                                               (hi[1] - lo[1]) * 0.5f + 1.0f,
+                                                                               (hi[2] - lo[2]) * 0.5f + 1.0f}).first;
+                }
+                view_planes(k.vertex, front_.registers(), planes);
+                if (planes.outside(box->second.data(), 1.0f)) {
+                    counts_.ripples_culled++;
+                    continue;
+                }
+            }
+            // (each vertex's place once: its ADC is ripple_adc's, a place of its own or of the two before out of bounds)
+            ripple_places_.resize(n);
+            ripple_adc_.resize(n);
+            uint32_t window = 0;
+            for (uint32_t v = 0; v < n; v++) {
+                const int32_t *q = &mesh->vertices[size_t(v) * 16];
+                RipplePlace at = ripple_place(k, float(q[0]), float(q[1]), float(q[2]));
+                ripple_places_[v] = at;
+                window |= uint32_t(at.z) > 0xFFFF0u || ((at.x | at.y) & int32_t(0xFFFF0000u)) != 0;
+                ripple_adc_[v] = window != 0 || (uint32_t(q[7]) & 0x8000u) != 0;
+                window = (window << 1) & 7;
+            }
             front_.write_packed_tag(0x54);
             int32_t was[2][2] = {};
             for (uint32_t v = 0; v < n; v++) {
                 const int32_t *q = &mesh->vertices[size_t(v) * 16];
-                RipplePlace at = ripple_place(k, float(q[0]), float(q[1]), float(q[2]));
+                RipplePlace at = ripple_places_[v];
                 if (!ripple_adc_[v] && v >= 2) {
                     // (a triangle kicked: on the screen when its box reaches the frame, 640 by 448 from 0x6C00, 0x7200)
                     int32_t x0 = std::min(at.x, std::min(was[0][0], was[1][0])), x1 = std::max(at.x, std::max(was[0][0], was[1][0]));
@@ -3936,6 +4020,9 @@ private:
     bool surfaces_failed_ = false, snapshot_valid_ = false;
     Counts scene_from_;
     std::vector<uint8_t> ripple_adc_;
+    std::unordered_map<uint64_t, std::array<float, 6>> ripple_boxes_; // the water's blocks' boxes (draw_ripple)
+    std::vector<RipplePlace> ripple_places_;
+    uint64_t slow_program_ = 0, slow_mesh_ = 0, slow_meshes_ = 0, slow_batches_ = 0, slow_ad_ = 0;
     uint32_t *vis_base_ = nullptr;
     Vis vis_[SCREENS];
     std::vector<WaterBatch> water_batches_;
@@ -3975,7 +4062,7 @@ private:
     uint32_t cbp_[2] = {0xFFFFFFFFu, 0xFFFFFFFFu}; // CBP0 and CBP1 (texture_written)
     std::unordered_map<uint64_t, Blocks> rect_blocks_;
     std::map<uint32_t, Sent> sent_; // the uploads that own blocks, in their order
-    uint32_t sent_serial_ = 0, unapplied_ = 0, copies_waiting_ = 0;
+    uint32_t sent_serial_ = 0, unapplied_ = 0, copies_waiting_ = 0, fresh_serial_ = 0;
     std::array<uint32_t, GS_BLOCKS> owner_{}; // each block's upload in sent_, 0 none
     std::array<uint32_t, GS_BLOCKS> token_ = filled_tokens(); // and its token: 0 not known, 1 never written
     // (the place of the upload that last wrote a part of the block, 0 when none has since a whole write; and the

@@ -2,7 +2,8 @@
 # Puts out/vita/kf4.vpk on a Vita that runs vitacompanion, runs it with the options given and prints its log
 # (docs/port/VITA.md).
 #   VITA_IP=<address> tools/vita_run.sh [--limit SECONDS] --fast --headless --frames 600 ...
-# An option NAME=value is an environment variable for the game. The disc image has to be on the Vita already, at
+# An option NAME=value is an environment variable for the game. With no options at all the app starts as it does by
+# hand, but for the player's own args.txt, which a run leaves unread. The disc image has to be on the Vita already, at
 # ux0:data/holyland/kf4.iso. KEEP_APP=1 runs the app already there, without sending it again. VITA_BUILD=out/<folder>
 # sends another build. After the run the app is started again to wait on a black screen (see the end); "--quit" alone
 # closes it.
@@ -50,12 +51,12 @@ else
         send "$pad" "data/holyland/$(basename "$pad")"
     done
 fi
-: > "$work/args.txt"
+: > "$work/run.txt"
 for option in "$@"; do
-    echo "$option" >> "$work/args.txt"
+    echo "$option" >> "$work/run.txt"
 done
 echo "[vita] not started" > "$work/log.txt"
-send "$work/args.txt" data/holyland/args.txt
+send "$work/run.txt" data/holyland/run.txt # (this start's options only: the app removes it; args.txt is the player's)
 send "$work/log.txt" data/holyland/log.txt
 say "screen on"
 say "launch $title"
@@ -77,6 +78,6 @@ if [ -z "${VITA_LEAVE:-}" ]; then
     say "quit $title" || true
     sleep 3
     echo "KF4_VITA_WAIT=1" > "$work/wait.txt"
-    send "$work/wait.txt" data/holyland/args.txt
+    send "$work/wait.txt" data/holyland/run.txt
     say "launch $title"
 fi

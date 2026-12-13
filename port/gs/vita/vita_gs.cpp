@@ -45,6 +45,7 @@
 
 #include "../../render/render_internal.hpp"
 #include "../../render/vu1_record.hpp"
+#include "../../render/pass_draw.hpp"
 #include "../shared/known_uploads.h"
 #include "../shared/gsn_vram.h"
 #include "../shared/pcr_gif.h"
@@ -530,7 +531,7 @@ inline void centred(float box[6]) {
 // (Renderer::view_planes): a point p of the mesh is inside plane k when n[k].xyz . p + n[k].w is 0 or more. The
 // four sides of the window, then the eye's own plane (w above 0). a: the planes' normals without their signs.
 struct ViewPlanes {
-    float n[5][4], a[5][3];
+    float n[5][4] = {}, a[5][3] = {};
     uint64_t offsets[2] = {~uint64_t(0), ~uint64_t(0)}; // the XYOFFSETs the window was made from
 
     // a box (middle, half size) of points whose w is w, wholly outside one of the planes: nothing of it is in the view
@@ -635,7 +636,7 @@ struct Counts {
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
     uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
-    uint64_t effects = 0, shadows = 0, stencil_clears = 0;
+    uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
     uint64_t us_native = 0, us_prims = 0, us_scene = 0, us_uploads = 0, us_setup = 0;
     std::map<uint32_t, uint64_t> programs_left, targets_left;
@@ -950,8 +951,10 @@ public:
                 "whose Q is not 1 (drawn as 1)\n",
                 (unsigned long long)c.skinned, (unsigned long long)c.skinned_tinted, (unsigned long long)c.skinned_sphere,
                 (unsigned long long)c.skinned_odd);
-        fprintf(out, "[stats] vita gs effects: %llu draws; shadows: %llu draws, the stencil cleared for them %llu times\n",
-                (unsigned long long)c.effects, (unsigned long long)c.shadows, (unsigned long long)c.stencil_clears);
+        fprintf(out, "[stats] vita gs effects: %llu draws; shadows: %llu draws, the stencil cleared for them %llu times; "
+                     "%llu screen passes\n",
+                (unsigned long long)c.effects, (unsigned long long)c.shadows, (unsigned long long)c.stencil_clears,
+                (unsigned long long)c.passes);
         for (const auto &[program, n] : c.programs_left) {
             fprintf(out, "[stats] vita gs not drawn yet: program 0x%x, %llu draws\n", program, (unsigned long long)n);
         }
@@ -2195,10 +2198,16 @@ private:
             counts_.points_lines++;
             return;
         }
+        if (pass_skip_) {
+            return;
+        }
         const GsRegisterFile &r = front_.registers();
-        uint32_t c = bits(p.prim, 9, 1);
+        // (the brightness and the tint, draw_pass: the frame times the sprite's colour over 128, with no texture read)
+        const bool product = pass_ == RD_PASS_SCALE;
+        const uint32_t prim = product ? p.prim & ~0x10u : p.prim;
+        uint32_t c = bits(prim, 9, 1);
         uint32_t cols = 0, rows = 0;
-        bool textured = bits(p.prim, 4, 1) != 0, fst = bits(p.prim, 8, 1) != 0;
+        bool textured = bits(prim, 4, 1) != 0, fst = bits(prim, 8, 1) != 0;
         if (textured && fst) {
             // (the texels a primitive with UVs reads: for a texture of which only part was uploaded)
             for (uint32_t i = 0; i < p.vertex_count; i++) {
@@ -2206,7 +2215,7 @@ private:
                 rows = std::max(rows, (uint32_t(p.vertices[i].v) + 15u) >> 4);
             }
         }
-        if (prim_state_ && (p.prim & 0x7F8) != prim_bits_) {
+        if (prim_state_ && (prim & 0x7F8) != prim_bits_) {
             state_changed();
         }
         if (prim_state_ && textured && fst && (cols > prim_cols_ || rows > prim_rows_)) {
@@ -2214,15 +2223,20 @@ private:
         }
         if (!prim_state_) {
             uint64_t tex0 = r.reg[gs_reg::tex0_1 + c];
-            prim_bits_ = p.prim & 0x7F8;
+            prim_bits_ = prim & 0x7F8;
             // (a part read: rounded up, so that the next primitives of a sheet of pictures fit the same texture)
             prim_cols_ = fst ? std::min((cols + 63u) & ~63u, 1u << std::min(bits(tex0, 26, 4), 10u)) : 0;
             prim_rows_ = fst ? std::min((rows + 63u) & ~63u, 1u << std::min(bits(tex0, 30, 4), 10u)) : 0;
-            make_setup(r, p.prim, false, 0, 0, prim_setup_);
+            make_setup(r, prim, false, 0, 0, prim_setup_);
             if (!prim_setup_.draw && textured && fst && prim_setup_.screen >= 0 && !prim_setup_.texture) {
-                make_setup(r, p.prim, false, prim_cols_, prim_rows_, prim_setup_);
+                make_setup(r, prim, false, prim_cols_, prim_rows_, prim_setup_);
             } else {
                 prim_cols_ = prim_rows_ = 0xFFFFFFFFu;
+            }
+            if (product && prim_setup_.draw) { // (2 Cs Cd: the frame times the colour over 127.5)
+                prim_setup_.blend = blend_of(SCE_GXM_BLEND_FUNC_ADD, SCE_GXM_BLEND_FACTOR_DST_COLOR, SCE_GXM_BLEND_FACTOR_SRC_COLOR,
+                                             SCE_GXM_COLOR_MASK_R | SCE_GXM_COLOR_MASK_G | SCE_GXM_COLOR_MASK_B);
+                prim_setup_.variant = 0;
             }
             prim_state_ = true;
             prim_first_ = nullptr;
@@ -2253,7 +2267,7 @@ private:
         if (!prim_first_) {
             prim_first_ = v;
         }
-        bool smooth = bits(p.prim, 3, 1) != 0 && p.shape == PrimitiveShape::triangle;
+        bool smooth = bits(prim, 3, 1) != 0 && p.shape == PrimitiveShape::triangle;
         const GifVertex &last = p.vertices[p.vertex_count - 1];
         auto put = [&](const GifVertex &g, float xg, float yg, float tu, float tv) {
             float f[7];
@@ -2472,6 +2486,11 @@ private:
             draw_skinned(d, cam, at);
             return;
         }
+        if (d.program == RD_PROGRAM_PASS) {
+            draw_pass(d);
+            fetched_.clear();
+            return;
+        }
         // (program 0x700, the effects: 0x000's maths with the model's colour for the vertices' and no point lights,
         // its flipbook's TEX0 put in; 0x5A0, the shadows: 0x000's maths from the silhouette meshes, whose colours are
         // 0, with no lights)
@@ -2660,6 +2679,42 @@ private:
         // (the next draw's uniforms are its own, whatever the scene's state)
         vertex_uniforms_ = false;
         fetched_.clear();
+    }
+
+    // ---- The screen passes ----------------------------------------------------------------------------------
+    // A screen pass (RD_PROGRAM_PASS: the brightness, a tint, a fill, the fade ...): the packets the PS2 path's would
+    // have been (pass_draw.hpp), given to the packet reader, so the registers are left as the game leaves them and
+    // the sprites come back as primitives. The brightness and the tint are the frame times a colour, which the game
+    // draws as sprites that read the frame they are drawn into; here they are flat sprites blended as a product
+    // (add_primitive), and nothing at all when the colour is 128: the frame as it is.
+    void draw_pass(const RdDraw &d) {
+        RdPass p;
+        rd_pass_of(d, p);
+        counts_.passes++;
+        pass_stream_.q.clear();
+        pass_stream(p, PassMove(), pass_stream_);
+        state_changed();
+        pass_ = p.pass;
+        pass_skip_ = p.pass == RD_PASS_SCALE && p.arg[0] == 0x80 && p.arg[1] == 0x80 && p.arg[2] == 0x80;
+        const std::vector<uint64_t> &q = pass_stream_.q;
+        size_t n = q.size() / 2;
+        for (size_t i = 0; i < n;) {
+            uint64_t tag = q[i * 2], regs = q[i * 2 + 1];
+            i++;
+            uint32_t nloop = uint32_t(tag & 0x7FFF), nreg = uint32_t(tag >> 60);
+            nreg = nreg ? nreg : 16;
+            if ((tag >> 46) & 1) {
+                front_.write_packed_tag((tag >> 47) & 0x7FF);
+            } else {
+                front_.write_packed_tag_no_pre();
+            }
+            for (uint32_t k = 0; k < nloop * nreg && i < n; k++, i++) {
+                front_.write_packed_qword(uint32_t(regs >> ((k % nreg) * 4)) & 0xF, q[i * 2], q[i * 2 + 1]);
+            }
+        }
+        state_changed();
+        pass_ = 0;
+        pass_skip_ = false;
     }
 
     // ---- The skinned models (program 0x280) ---------------------------------------------------------------
@@ -3051,6 +3106,9 @@ private:
     uint32_t last_z_ = 0xFFFFFFFFu;
     uint8_t last_stencil_ = 0xFF;
     bool date_run_ = false; // the last draw tested the frame's alpha (the stencil)
+    PassStream pass_stream_;
+    uint32_t pass_ = 0;      // the screen pass whose packets are being read (draw_pass), 0 none
+    bool pass_skip_ = false; // ... and its sprites change nothing
     bool fragment_uniforms_ = false, vertex_uniforms_ = false;
     float last_alpha_[4] = {}, last_fogcol_[4] = {}, fog_ab_[4] = {}, last_fog_ab_[4] = {};
     Counts counts_;

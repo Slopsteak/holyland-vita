@@ -31,6 +31,7 @@
 #include <new>
 #include <vitashark.h>
 
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -41,11 +42,13 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "../../render/render_internal.hpp"
 #include "../../render/vu1_record.hpp"
 #include "../../render/pass_draw.hpp"
+#include "../../render/ripple.hpp"
 #include "../shared/known_uploads.h"
 #include "../shared/gsn_vram.h"
 #include "../shared/pcr_gif.h"
@@ -63,6 +66,9 @@ constexpr uint32_t SCREEN_W = VITA_GS_WIDTH, SCREEN_H = VITA_GS_HEIGHT, SCREEN_S
 constexpr float GS_W = 640.0f, GS_H = 448.0f; // the game's frame
 constexpr float VIEW_W = 726.0f;              // the frame's 4:3 on a screen 544 down
 constexpr int SCREENS = 3;
+// (the buffers drawn into: the screens, then those the game draws into to read as textures, the last a copy of a
+// frame for a draw that reads the frame it is drawn into)
+constexpr int SURFACES = SCREENS + 9, SNAPSHOT = SURFACES - 1;
 constexpr uint32_t GS_BLOCKS = 16384; // the GS's memory, in 256-byte blocks
 constexpr uint32_t FRAME_BLOCKS = 640 * 448 * 4 / 256; // a frame's 256-byte blocks of the GS's memory
 constexpr uint32_t MESH_BYTES = 24u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES = 1u << 20;
@@ -284,6 +290,9 @@ float4 main(float4 vCol : COLOR0, float4 vTex : TEXCOORD0) : COLOR {
     float4 c = vCol;
 #if TME
     float4 t = tex2D(uTexture, vTex.xy);
+#if SURF
+    t.w = t.w * 0.50196078;
+#endif
 #if TFX == 0
     c.xyz = t.xyz * vCol.xyz * 1.9921875;
 #if TCC
@@ -392,7 +401,7 @@ struct VertexProgram {
     const SceGxmProgram *gxp = nullptr;
     SceGxmVertexProgram *program = nullptr;
     const SceGxmProgramParameter *m[4] = {}, *l[3] = {}, *c[3] = {}, *amb = nullptr, *tex = nullptr, *pp = nullptr,
-                                 *pc = nullptr, *wave = nullptr, *col = nullptr;
+                                 *pc = nullptr, *wave = nullptr, *col = nullptr, *cut = nullptr;
     // (the skinned models': the two sets' matrix rows and light rows, the tint, the sphere matrices' rows)
     const SceGxmProgramParameter *sets = nullptr, *set_lights = nullptr, *scale = nullptr, *bias = nullptr, *sphere = nullptr;
 };
@@ -410,7 +419,8 @@ struct FragmentProgram {
 };
 
 // Fragment shader variants (the bits of a variant's number)
-enum : uint32_t { F_TME = 1, F_TFX = 2 /* two bits */, F_TCC = 8, F_AT = 16, F_FOG = 32 /* two bits */, F_AFIX = 128 };
+// (F_SURF: the texture is a buffer drawn into here, whose alpha is kept as twice the GS's)
+enum : uint32_t { F_TME = 1, F_TFX = 2 /* two bits */, F_TCC = 8, F_AT = 16, F_FOG = 32 /* two bits */, F_AFIX = 128, F_SURF = 256 };
 
 // ---- What a draw needs of the GS's registers ----------------------------------------------------------
 struct Bound {
@@ -419,6 +429,8 @@ struct Bound {
     SceGxmTexture texture;
     float sx = 1.0f, sy = 1.0f; // (a texture coordinate of the GS's, 0 to 1 over TW and TH, to the kept texture's)
     float w = 1.0f, h = 1.0f;   // the kept texture's size
+    float ux = 1.0f, uy = 1.0f; // (a texel of the GS's to the kept texture's coordinates)
+    float ox = 0.0f, oy = 0.0f; // where the GS's texel 0, 0 is in them (a buffer the game drew into: Screen)
 };
 
 // The blocks of the GS's memory a rectangle of pixels is in, and whether it is whole blocks
@@ -454,6 +466,7 @@ struct Setup {
     // The test of the frame's alpha (TEST's DATE), by the stencil: 0 none; 1 drawn where the stencil is 0, which
     // the draw makes 1 (DATM 0 with FBA: each pixel once); 2 where it is 0; 3 where it is 1
     uint8_t stencil = 0;
+    float gw = GS_W, gh = GS_H; // the size, in the GS's pixels, of the buffer drawn into
 };
 
 struct Screen {
@@ -463,6 +476,28 @@ struct Screen {
     uint32_t fbp = 0xFFFFFFFFu;
     bool drawn = false; // a scene ended on it since it was last put on the screen
     uint64_t used = 0;
+    // The rest is for a buffer read as a texture as well: a screen, or one of the others the game draws into
+    // (Renderer::surface_of: a scrolling texture's, the water's reflection, a frame's copy)
+    SceGxmRenderTarget *target = nullptr;       // its own, when it is not a screen's size
+    SceGxmDepthStencilSurface *depth = nullptr; // its own; null: the frames'
+    SceGxmTexture texture;                      // its pixels as a texture
+    uint32_t w = SCREEN_W, h = SCREEN_H, stride = SCREEN_STRIDE; // in the chip's pixels
+    uint32_t fbw = 10;
+    float gw = 640.0f, gh = 448.0f;                     // in the GS's
+    float vx = (float(SCREEN_W) - 726.0f) / 2.0f, vw = 726.0f; // where the GS's pixels are across it
+    uint32_t blocks = 640 * 448 * 4 / 256;      // of the GS's memory
+    bool live = false;       // its pixels are what the GS's memory holds there: no upload over them since a draw
+    bool depth_kept = false; // a scene drew into it since the last vblank: its depth is that scene's
+    uint64_t scenes = 0, reads = 0;
+};
+
+// A batch of primitives kept for a buffer whose scene is not open (Renderer::add_primitive)
+struct Held {
+    int slot;
+    Setup setup;
+    Bound bound; // (the setup's texture, which may be let go before the batch is drawn)
+    bool textured;
+    uint32_t at, count; // its vertices, in the memory for kept batches
 };
 
 struct DisplayData {
@@ -533,6 +568,7 @@ inline void centred(float box[6]) {
 struct ViewPlanes {
     float n[5][4] = {}, a[5][3] = {};
     uint64_t offsets[2] = {~uint64_t(0), ~uint64_t(0)}; // the XYOFFSETs the window was made from
+    float sizes[4] = {};                                // and the two contexts' buffers' sizes
 
     // a box (middle, half size) of points whose w is w, wholly outside one of the planes: nothing of it is in the view
     bool outside(const float box[6], float w) const {
@@ -634,7 +670,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
@@ -724,17 +760,11 @@ public:
             fprintf(stderr, "[vita gs] sceGxmCreateRenderTarget: 0x%08x\n", unsigned(err));
             return false;
         }
-        for (Screen &s : screens_) {
-            s.pixels = static_cast<uint8_t *>(
-                gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 4 * SCREEN_STRIDE * SCREEN_H, rw));
-            if (!s.pixels) {
+        for (int i = 0; i < SCREENS; i++) {
+            Screen &s = screens_[i];
+            if (!make_screen_pixels(s)) {
                 return false;
             }
-            memset(s.pixels, 0, 4 * SCREEN_STRIDE * SCREEN_H);
-            checked(sceGxmColorSurfaceInit(&s.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
-                                           SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCREEN_W,
-                                           SCREEN_H, SCREEN_STRIDE, s.pixels),
-                    "sceGxmColorSurfaceInit");
             checked(sceGxmSyncObjectCreate(&s.sync), "sceGxmSyncObjectCreate");
         }
         // (one depth buffer for every frame, as the GS's: kept from scene to scene; and a stencil, which stands for
@@ -777,6 +807,8 @@ public:
         if (!meshes_arena_.base || !textures_arena_.base) {
             return false;
         }
+        hold_.base = static_cast<uint8_t *>(malloc(PRIM_BYTES));
+        hold_.size = hold_.base ? PRIM_BYTES : 0;
         notify_ = sceGxmGetNotificationRegion();
         for (int i = 0; i < PRIM_ARENAS; i++) {
             prims_[i].base = static_cast<uint8_t *>(
@@ -854,6 +886,13 @@ public:
 
     void vsync(const uint64_t *privileged) {
         uint64_t pmode = privileged[0];
+        vblanks_++;
+        if (log_targets_) {
+            uint64_t d1 = privileged[0x70 / 8], d2 = privileged[0x90 / 8];
+            note_once(mix(mix(pmode, d1), d2), "shown: PMODE 0x%llx, DISPFB1 FBP %u FBW %u PSM 0x%x, DISPFB2 FBP %u FBW %u PSM 0x%x, "
+                      "SMODE2 0x%llx", (unsigned long long)pmode, bits(d1, 0, 9), bits(d1, 9, 6), bits(d1, 15, 5), bits(d2, 0, 9),
+                      bits(d2, 9, 6), bits(d2, 15, 5), (unsigned long long)privileged[0x20 / 8]);
+        }
         if (!(pmode & 3)) {
             return; // (neither circuit on: the screen stays as it is)
         }
@@ -872,6 +911,12 @@ public:
         int slot = screen_of(fbp, true);
         uint64_t t0 = now_us();
         flush_prims();
+        if (open_ != slot && has_held(slot)) { // (a frame of nothing but kept batches)
+            if (open_ >= 0) {
+                end_scene();
+            }
+            begin_scene(slot);
+        }
         if (open_ == slot) {
             end_scene();
         }
@@ -884,12 +929,15 @@ public:
         }
         screens_[slot].drawn = false;
         screens_[slot].used = ++clock_;
+        for (int i = SCREENS; i < SURFACES; i++) {
+            screens_[i].depth_kept = false;
+        }
         if (bound_.size() > 4096 || by_content_.size() > 8192) { // (the old ones are not asked for again)
             state_changed();
             bound_.clear();
             by_content_.clear();
         }
-        if (reset_wanted_ && open_ < 0) {
+        if (reset_wanted_ && open_ < 0 && held_.empty()) {
             // (the meshes' or textures' memory is full: all let go between two scenes, each kept again as it is next
             // drawn; no draw's state is held here)
             sceGxmFinish(context_);
@@ -915,6 +963,22 @@ public:
         sceGxmFinish(context_);
         for (uint32_t y = 0; y < SCREEN_H; y++) {
             memcpy(rgba + size_t(y) * SCREEN_W, screens_[shown_].pixels + size_t(y) * SCREEN_STRIDE * 4, SCREEN_W * 4);
+        }
+        // (KF4_VITA_GS_DUMP_BUFFERS=1: with a picture of the screen, the small buffers the game draws into, as raw
+        // files of 4 bytes a pixel)
+        static const bool buffers = getenv("KF4_VITA_GS_DUMP_BUFFERS") != nullptr;
+        for (int i = SCREENS; buffers && i < SNAPSHOT; i++) {
+            const Screen &sc = screens_[i];
+            if (!small_target(i)) {
+                continue;
+            }
+            char path[128];
+            snprintf(path, sizeof(path), "ux0:data/holyland/buffer_%u_%ux%u_%llu.raw", sc.fbp, sc.w, sc.h,
+                     (unsigned long long)vblanks_);
+            if (FILE *f = fopen(path, "wb")) {
+                fwrite(sc.pixels, 4, size_t(sc.w) * sc.h, f);
+                fclose(f);
+            }
         }
         for (size_t i = 0; i < size_t(SCREEN_W) * SCREEN_H; i++) {
             rgba[i] |= 0xFF000000u;
@@ -952,9 +1016,25 @@ public:
                 (unsigned long long)c.skinned, (unsigned long long)c.skinned_tinted, (unsigned long long)c.skinned_sphere,
                 (unsigned long long)c.skinned_odd);
         fprintf(out, "[stats] vita gs effects: %llu draws; shadows: %llu draws, the stencil cleared for them %llu times; "
-                     "%llu screen passes\n",
+                     "%llu screen passes; %llu draws of the reflection's water, %llu of the weapon's trail; %llu meshes of the "
+                     "reflection's world left out while its water was not on the screen, %llu draws of the mirror image cut "
+                     "at its water\n",
                 (unsigned long long)c.effects, (unsigned long long)c.shadows, (unsigned long long)c.stencil_clears,
-                (unsigned long long)c.passes);
+                (unsigned long long)c.passes, (unsigned long long)c.ripples, (unsigned long long)c.gs_strips,
+                (unsigned long long)c.reflection_skipped, (unsigned long long)c.mirror_cuts);
+        fprintf(out, "[stats] vita gs buffers read as textures: %llu draws read one, %llu copies of a frame, %llu of them for "
+                     "draws that read the frame they are drawn into; %llu batches kept for a scene not open\n",
+                (unsigned long long)c.surface_reads, (unsigned long long)c.surface_copies, (unsigned long long)c.snapshots,
+                (unsigned long long)c.held);
+        for (int i = 0; i < SURFACES; i++) {
+            const Screen &sc = screens_[i];
+            if (sc.pixels && sc.scenes) {
+                fprintf(out, "[stats] vita gs buffer %d%s: FBP %u (blocks 0x%x), %.0fx%.0f in %ux%u: %llu scenes, read by %llu draws\n", i,
+                        i < SCREENS ? " (a screen)" : i == SNAPSHOT ? " (a frame's copy for a draw into that frame)" : "",
+                        sc.fbp == 0xFFFFFFFFu ? 0 : sc.fbp, sc.fbp == 0xFFFFFFFFu ? 0 : sc.fbp * 32, sc.gw, sc.gh, sc.w, sc.h,
+                        (unsigned long long)sc.scenes, (unsigned long long)sc.reads);
+            }
+        }
         for (const auto &[program, n] : c.programs_left) {
             fprintf(out, "[stats] vita gs not drawn yet: program 0x%x, %llu draws\n", program, (unsigned long long)n);
         }
@@ -1113,6 +1193,39 @@ public:
                         (unsigned long long)signature(dst), unsigned(unapplied_));
             }
         }
+        if (log_targets_) {
+            note_once(mix(mix(t.bitbltbuf, t.trxpos), t.trxreg),
+                      "copy: 0x%x (bw %u, psm 0x%x) at %u,%u to 0x%x (bw %u, psm 0x%x) at %u,%u, %ux%u", bits(t.bitbltbuf, 0, 14),
+                      bits(t.bitbltbuf, 16, 6), bits(t.bitbltbuf, 24, 6), bits(t.trxpos, 0, 11), bits(t.trxpos, 16, 11),
+                      bits(t.bitbltbuf, 32, 14), bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11),
+                      bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12));
+        }
+        {
+            // A frame copied whole to somewhere else in the GS's memory (GsDraw_CopyFrame: under water, the MP drain, a
+            // map change's fade): the buffer the frame was drawn in copied to one for there, by the chip
+            uint32_t sbp = bits(t.bitbltbuf, 0, 14), sbw = bits(t.bitbltbuf, 16, 6), dbp = bits(t.bitbltbuf, 32, 14);
+            uint32_t dbw = bits(t.bitbltbuf, 48, 6), down = 0;
+            if (sbw == 10 && dbw == 10 && bits(t.trxreg, 0, 12) == 640 && bits(t.trxreg, 32, 12) >= 224 && t.trxpos == 0 &&
+                dbp % 32 == 0) {
+                int from = source_surface(sbp, sbw, down);
+                if (from >= 0 && down == 0) {
+                    state_changed();
+                    int to = screen_frame(dbp / 32, 10) ? screen_of(dbp / 32, true) : other_surface(dbp / 32, 10, 4, 640, 448);
+                    if (to >= 0 && to != from) {
+                        screens_[to].gh = screens_[from].gh;
+                        copy_surface(from, to);
+                        feed_parts_[0] += times_every_ ? now_us() - t0 : 0;
+                        return;
+                    }
+                }
+            }
+            const Blocks &dst = rect_blocks(dbp, dbw, bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11),
+                                            bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12));
+            if (!dst.at.empty()) {
+                auto ends = std::minmax_element(dst.at.begin(), dst.at.end());
+                written_over(*ends.first, *ends.second);
+            }
+        }
         local_copied(t);
         feed_parts_[0] += times_every_ ? now_us() - t0 : 0;
     }
@@ -1152,6 +1265,21 @@ public:
     void kick_numbered(const GifVertex &, uint32_t) override {}
 
 private:
+    // (KF4_VITA_GS_LOG_TARGETS=1: each kind of draw into another buffer, read of a frame, upload into a wide buffer
+    // and copy, once, with the scene and the vblank it was first met at)
+    __attribute__((format(printf, 3, 4))) void note_once(uint64_t key, const char *format, ...) {
+        if (noted_.size() >= 600 || !noted_.insert(key).second) {
+            return;
+        }
+        char text[512];
+        va_list args;
+        va_start(args, format);
+        vsnprintf(text, sizeof(text), format, args);
+        va_end(args);
+        fprintf(stderr, "[vita gs] vblank %llu scene %llu: %s\n", (unsigned long long)vblanks_,
+                (unsigned long long)counts_.scenes, text);
+    }
+
     void state_changed() {
         flush_prims();
         prim_state_ = false;
@@ -1408,6 +1536,16 @@ private:
         if (screen_of(dbp / 32, false) >= 0 && dbp % 32 == 0) {
             counts_.frame_uploads++;
         }
+        if (!blocks.at.empty()) {
+            auto ends = std::minmax_element(blocks.at.begin(), blocks.at.end());
+            written_over(*ends.first, *ends.second);
+        }
+        if (log_targets_ && (bits(t.bitbltbuf, 48, 6) >= 8 || dbp >= 0x2BC0)) {
+            note_once(mix(mix(t.bitbltbuf >> 32, t.trxpos >> 32), t.trxreg),
+                      "upload: DBP 0x%x DBW %u PSM 0x%x at %u,%u %ux%u, %u bytes", dbp, bits(t.bitbltbuf, 48, 6),
+                      bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12),
+                      bits(t.trxreg, 32, 12), unsigned(bytes.size()));
+        }
         // (over parts of blocks, a 16-colour palette's 8 by 2 pixels: named when what the blocks hold is known, each
         // then holding that with this written into it)
         bool named = !blocks.at.empty() && (block != 0xFFFFFFFFu || bytes.size() <= 4096) &&
@@ -1538,6 +1676,7 @@ private:
         v.pc = sceGxmProgramFindParameterByName(v.gxp, "uPC");
         v.wave = sceGxmProgramFindParameterByName(v.gxp, "uWave");
         v.col = sceGxmProgramFindParameterByName(v.gxp, "uCol");
+        v.cut = sceGxmProgramFindParameterByName(v.gxp, "uCut");
         v.sets = sceGxmProgramFindParameterByName(v.gxp, "uM");
         v.set_lights = sceGxmProgramFindParameterByName(v.gxp, "uL");
         v.scale = sceGxmProgramFindParameterByName(v.gxp, "uScale");
@@ -1556,12 +1695,29 @@ private:
                                                       {0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, 0},
                                                       {0, 28, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 0}};
         static const char *const prim_names[3] = {"aPos", "aTex", "aCol"};
+        // (each once more for the mirror image, cut at its water: the distance from the water, a row by the place
+        // as the matrix's rows are, given to the chip as a clip distance. The other sources stay as they were kept)
+        auto cut_source = [](std::string source, const char *row) {
+            const std::string tail = "out float4 vTex : TEXCOORD0) {\n";
+            size_t at = source.find(tail);
+            if (at == std::string::npos) {
+                return std::string();
+            }
+            source.replace(at, tail.size(), std::string("out float4 vTex : TEXCOORD0, out float vCut : CLP0) {\n    vCut = dot(") +
+                                                row + ", aPos);\n");
+            return source;
+        };
         for (int i = 0; i < 5; i++) { // (the fifth: the effects')
             std::string source = std::string("#define PL ") + ((i & 1) ? "1" : "0") + "\n#define WAVE " +
                                  ((i & 2) ? "1" : "0") + "\n#define UCOL " + ((i & 4) ? "1" : "0") + "\n" +
                                  mesh_vertex_source;
             if (!make_vertex_program(mesh_programs_[i], source, mesh, mesh_names, 4, MESH_VERTEX)) {
                 return false;
+            }
+            std::string cut = cut_source("uniform float4 uCut;\n" + source, "uCut");
+            if (cut.empty() || !make_vertex_program(mesh_programs_[5 + i], cut, mesh, mesh_names, 4, MESH_VERTEX)) {
+                fprintf(stderr, "[vita gs] no vertex program with the mirror image's cut: drawn whole\n");
+                cut_ok_ = false;
             }
         }
         // (the skinned models': lit without and with point lights, and the sphere pass)
@@ -1575,8 +1731,227 @@ private:
             if (!make_vertex_program(skin_programs_[i], source, skin, mesh_names, 4, SKIN_VERTEX)) {
                 return false;
             }
+            std::string cut = cut_source("uniform float4 uCut[2];\n" + source, "uCut[(int)floor(aCol.w * 0.5 + 0.25)]");
+            if (cut.empty() || !make_vertex_program(skin_programs_[3 + i], cut, skin, mesh_names, 4, SKIN_VERTEX)) {
+                fprintf(stderr, "[vita gs] no vertex program with the mirror image's cut: drawn whole\n");
+                cut_ok_ = false;
+            }
         }
         return make_vertex_program(prim_program_, prim_vertex_source, prim, prim_names, 3, PRIM_VERTEX);
+    }
+
+    // A buffer of a screen's size: its pixels, its surface to draw into and its texture to read
+    bool make_screen_pixels(Screen &s) {
+        const uint32_t rw = SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE;
+        s.pixels = static_cast<uint8_t *>(gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 4 * SCREEN_STRIDE * SCREEN_H, rw));
+        if (!s.pixels) {
+            return false;
+        }
+        memset(s.pixels, 0, 4 * SCREEN_STRIDE * SCREEN_H);
+        checked(sceGxmColorSurfaceInit(&s.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                                       SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCREEN_W, SCREEN_H,
+                                       SCREEN_STRIDE, s.pixels),
+                "sceGxmColorSurfaceInit");
+        checked(sceGxmTextureInitLinear(&s.texture, s.pixels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, SCREEN_STRIDE, SCREEN_H, 1),
+                "sceGxmTextureInitLinear (a screen)");
+        return true;
+    }
+
+    static bool screen_frame(uint32_t fbp, uint32_t fbw) { return fbw == 10 && (fbp == 0 || fbp == 70 || fbp == 140); }
+
+    // The buffer context c's FRAME names: a screen's, or one of the others the game draws into, made when first
+    // drawn into, of the size its scissor then says (the scrolling textures' 128 x 128, the reflection's 256 x 256:
+    // each a render target of that size with a depth buffer of its own; one of a frame's width: a screen's size,
+    // with the frames' depth). -1: none
+    int surface_of(const GsRegisterFile &r, uint32_t c) {
+        uint64_t frame = r.reg[gs_reg::frame_1 + c], sc = r.reg[gs_reg::scissor_1 + c];
+        uint32_t fbp = bits(frame, 0, 9), fbw = bits(frame, 16, 6);
+        if (screen_frame(fbp, fbw)) {
+            return screen_of(fbp, true);
+        }
+        uint32_t psm = bits(frame, 24, 6);
+        return other_surface(fbp, fbw, psm == 0x02 || psm == 0x0A ? 2 : 4, std::min(bits(sc, 16, 11) + 1, fbw * 64),
+                             bits(sc, 48, 11) + 1);
+    }
+
+    int other_surface(uint32_t fbp, uint32_t fbw, uint32_t bytes, uint32_t gw, uint32_t gh) {
+        int free_slot = -1;
+        for (int i = SCREENS; i < SNAPSHOT; i++) {
+            if (screens_[i].pixels && screens_[i].fbp == fbp && screens_[i].fbw == fbw) {
+                return i;
+            }
+            if (!screens_[i].pixels && free_slot < 0) {
+                free_slot = i;
+            }
+        }
+        if (free_slot < 0 || surfaces_failed_ || gw < 16 || gh < 16 || gw > 640 || gh > 512 || fbw == 0) {
+            return -1;
+        }
+        Screen &s = screens_[free_slot];
+        if (gw > 256) {
+            if (!make_screen_pixels(s)) {
+                surfaces_failed_ = true;
+                return -1;
+            }
+            s.gw = GS_W;
+            s.gh = GS_H;
+        } else {
+            const uint32_t rw = SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE;
+            uint32_t w = (gw + 31u) & ~31u, h = (gh + 31u) & ~31u;
+            s.pixels = static_cast<uint8_t *>(gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 4 * w * h, rw));
+            void *depth = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * w * h, rw);
+            void *stencil = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, w * h, rw);
+            SceGxmRenderTargetParams tp;
+            memset(&tp, 0, sizeof(tp));
+            tp.width = uint16_t(w);
+            tp.height = uint16_t(h);
+            tp.scenesPerFrame = 1;
+            tp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+            tp.driverMemBlock = -1;
+            int err = -1;
+            if (!s.pixels || !depth || !stencil || (err = sceGxmCreateRenderTarget(&tp, &s.target)) < 0) {
+                fprintf(stderr, "[vita gs] no buffer of %ux%u for the game to draw into (0x%08x)\n", w, h, unsigned(err));
+                s.pixels = nullptr;
+                s.target = nullptr;
+                surfaces_failed_ = true;
+                return -1;
+            }
+            memset(s.pixels, 0, 4 * w * h);
+            memset(stencil, 0, w * h);
+            s.depth = new SceGxmDepthStencilSurface;
+            checked(sceGxmColorSurfaceInit(&s.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                                           SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, w, h, w, s.pixels),
+                    "sceGxmColorSurfaceInit (a buffer)");
+            checked(sceGxmDepthStencilSurfaceInit(s.depth, SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8,
+                                                  SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, w, depth, stencil),
+                    "sceGxmDepthStencilSurfaceInit (a buffer)");
+            sceGxmDepthStencilSurfaceSetForceStoreMode(s.depth, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+            sceGxmDepthStencilSurfaceSetBackgroundDepth(s.depth, 0.0f);
+            checked(sceGxmTextureInitLinear(&s.texture, s.pixels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 1),
+                    "sceGxmTextureInitLinear (a buffer)");
+            s.w = s.stride = w;
+            s.h = h;
+            s.gw = float(w);
+            s.gh = float(h);
+            s.vx = 0.0f;
+            s.vw = float(w);
+        }
+        s.fbp = fbp;
+        s.fbw = fbw;
+        s.blocks = fbw * 64 * uint32_t(s.gh) * bytes / 256;
+        fprintf(stderr, "[vita gs] a buffer the game draws into: FBP %u (blocks 0x%x), %u wide, %.0fx%.0f, %u bytes a pixel\n", fbp,
+                fbp * 32, fbw * 64, s.gw, s.gh, bytes);
+        return free_slot;
+    }
+
+    // The buffer a texture at tbp, tbw wide, is read from, when the game drew what the GS's memory holds there;
+    // rows: how far down it the texture starts. -1: the memory is uploads'
+    int source_surface(uint32_t tbp, uint32_t tbw, uint32_t &rows) const {
+        int best = -1;
+        for (int i = 0; i < SNAPSHOT; i++) {
+            const Screen &s = screens_[i];
+            if (!s.pixels || !s.live || s.fbp == 0xFFFFFFFFu || s.fbw != tbw || tbp < s.fbp * 32 || tbp >= s.fbp * 32 + s.blocks ||
+                (tbp - s.fbp * 32) % (tbw * 32) != 0) {
+                continue;
+            }
+            if (best < 0 || s.used > screens_[best].used) {
+                best = i;
+                rows = (tbp - s.fbp * 32) / (tbw * 32) * 32;
+            }
+        }
+        return best;
+    }
+
+    // A buffer the game drew into, as the texture TEX0 and its registers read it
+    const Bound *surface_bind(int slot, const GsRegisterFile &r, uint32_t c, uint32_t rows) {
+        Screen &sc = screens_[slot];
+        uint64_t tex0 = r.reg[gs_reg::tex0_1 + c], tex1 = r.reg[gs_reg::tex1_1 + c], clamp = r.reg[gs_reg::clamp_1 + c];
+        uint32_t tw = 1u << std::min(bits(tex0, 26, 4), 10u), th = 1u << std::min(bits(tex0, 30, 4), 10u);
+        uint32_t wms = bits(clamp, 0, 2), wmt = bits(clamp, 2, 2);
+        uint64_t key = mix(mix(uint64_t(slot) | uint64_t(rows) << 8 | uint64_t(tw) << 24 | uint64_t(th) << 40, tex1 & 0x1E0),
+                           uint64_t(wms | wmt << 2) | uint64_t(uint32_t(sc.gh)) << 8);
+        Bound &b = surface_bound_[key];
+        sc.reads++;
+        if (b.ok) {
+            return &b;
+        }
+        b.texture = sc.texture;
+        bool mag = bits(tex1, 5, 1) != 0;
+        uint32_t mmin = bits(tex1, 6, 3);
+        bool min = mmin == 1 || mmin >= 4;
+        sceGxmTextureSetMagFilter(&b.texture, mag ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetMinFilter(&b.texture, min ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT);
+        // (repeated only when the texture is the whole of a buffer of its own size)
+        bool whole = sc.target && float(tw) == sc.gw && float(th) == sc.gh && rows == 0 && sc.w == tw && sc.h == th;
+        sceGxmTextureSetUAddrMode(&b.texture, (wms == 0 || wms == 3) && whole ? SCE_GXM_TEXTURE_ADDR_REPEAT
+                                                                             : SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&b.texture, (wmt == 0 || wmt == 3) && whole ? SCE_GXM_TEXTURE_ADDR_REPEAT
+                                                                             : SCE_GXM_TEXTURE_ADDR_CLAMP);
+        b.ux = sc.vw / sc.gw / float(sc.stride);
+        b.uy = 1.0f / sc.gh;
+        b.ox = sc.vx / float(sc.stride);
+        b.oy = float(rows) * b.uy;
+        b.sx = float(tw) * b.ux;
+        b.sy = float(th) * b.uy;
+        b.w = float(sc.stride);
+        b.h = float(sc.h);
+        b.ok = true;
+        return &b;
+    }
+
+    // One buffer's pixels drawn over the whole of another of the same size (a frame's copy: GsDraw_CopyFrame's,
+    // and the one a draw reads when its texture is the frame it is drawn into). Ends the scene.
+    void copy_surface(int from, int to) {
+        if (open_ != from && has_held(from)) { // (what is kept for the source is part of it)
+            if (open_ >= 0) {
+                end_scene();
+            }
+            begin_scene(from);
+        }
+        if (open_ >= 0) {
+            end_scene();
+        }
+        begin_scene(to);
+        Setup s;
+        s.draw = true;
+        s.screen = to;
+        s.variant = F_TME | 1 * F_TFX | F_TCC | F_SURF;
+        s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
+        Bound b;
+        const Screen &f = screens_[from], &t = screens_[to];
+        b.texture = f.texture;
+        sceGxmTextureSetMagFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetMinFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetUAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        s.texture = &b;
+        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        if (v && apply(s, prim_program_, 0)) {
+            const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+            const float edge = float(t.w) / t.vw; // (the whole buffer: the view is the middle of it)
+            for (int i = 0; i < 6; i++) {
+                float q[7] = {corner[i][0] ? edge : -edge, corner[i][1] ? -1.0f : 1.0f, 0.0f, 1.0f,
+                              corner[i][0] ? float(f.w) / float(f.stride) : 0.0f, corner[i][1] ? 1.0f : 0.0f, 1.0f};
+                memcpy(v + i * PRIM_VERTEX, q, sizeof(q));
+                memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
+            }
+            stream(v);
+            checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
+                    "sceGxmDraw (a buffer's copy)");
+        }
+        texture_set_ = false; // (b is gone)
+        end_scene();
+        counts_.surface_copies++;
+    }
+
+    // An upload or a copy over blocks lo to hi of the GS's memory: the buffers drawn there no longer hold it
+    void written_over(uint32_t lo, uint32_t hi) {
+        for (int i = 0; i < SNAPSHOT; i++) {
+            Screen &s = screens_[i];
+            if (s.live && s.fbp != 0xFFFFFFFFu && hi >= s.fbp * 32 && lo < s.fbp * 32 + s.blocks) {
+                s.live = false;
+            }
+        }
     }
 
     FragmentShader *fragment_shader(uint32_t variant) {
@@ -1585,11 +1960,14 @@ private:
             return it->second.failed ? nullptr : &it->second;
         }
         FragmentShader &s = fragment_shaders_[variant];
-        char defines[160];
+        char defines[200];
         snprintf(defines, sizeof(defines), "#define TME %u\n#define TFX %u\n#define TCC %u\n#define AT %u\n#define FOG %u\n"
                                            "#define AFIX %u\n",
                  variant & 1, (variant >> 1) & 3, (variant >> 3) & 1, (variant >> 4) & 1, (variant >> 5) & 3,
                  (variant >> 7) & 1);
+        if (variant & F_SURF) { // (the others' sources stay as they were compiled and kept)
+            strcat(defines, "#define SURF 1\n");
+        }
         s.gxp = compile(std::string(defines) + fragment_source, SHARK_FRAGMENT_SHADER);
         if (!s.gxp || sceGxmShaderPatcherRegisterProgram(patcher_, s.gxp, &s.id) < 0) {
             s.failed = true;
@@ -1657,19 +2035,37 @@ private:
     }
 
     void begin_scene(int slot) {
-        prim_arena_ = int(scene_serial_ % PRIM_ARENAS);
-        if (notify_[prim_arena_] != notify_want_[prim_arena_]) {
-            SceGxmNotification n = {&notify_[prim_arena_], notify_want_[prim_arena_]};
-            sceGxmNotificationWait(&n); // (the scene that last read this memory is still being drawn)
+        Screen &sc = screens_[slot];
+        // (a screen's scene takes the next of the primitives' memories; another buffer's goes on in the one in use,
+        // after what is there, while that is under half full)
+        if (slot < SCREENS || prims_[prim_arena_].used > prims_[prim_arena_].size / 2) {
+            prim_arena_ = int(++arena_serial_ % PRIM_ARENAS);
+            if (notify_[prim_arena_] != notify_want_[prim_arena_]) {
+                SceGxmNotification n = {&notify_[prim_arena_], notify_want_[prim_arena_]};
+                sceGxmNotificationWait(&n); // (the scene that last read this memory is still being drawn)
+            }
+            prims_[prim_arena_].used = 0;
         }
-        prims_[prim_arena_].used = 0;
-        checked(sceGxmBeginScene(context_, 0, target_, nullptr, nullptr, screens_[slot].sync, &screens_[slot].surface,
-                                 &depth_),
+        if (sc.depth) {
+            // (its depth starts at 0, the farthest, each frame: the GS's is in the frames' depth buffer, which the game
+            // cleared)
+            sceGxmDepthStencilSurfaceSetForceLoadMode(sc.depth, sc.depth_kept ? SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED
+                                                                              : SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
+            sc.depth_kept = true;
+        }
+        checked(sceGxmBeginScene(context_, sc.target ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0, sc.target ? sc.target : target_,
+                                 nullptr, nullptr, sc.sync, &sc.surface, sc.depth ? sc.depth : &depth_),
                 "sceGxmBeginScene");
-        // the game's frame, 4:3 in the middle of the screen
-        sceGxmSetViewport(context_, SCREEN_W / 2.0f, VIEW_W / 2.0f, SCREEN_H / 2.0f, -(SCREEN_H / 2.0f), 0.5f, 0.5f);
+        // the game's frame: 4:3 in the middle of a screen, the whole of another buffer
+        sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+        if (!ending_) {
+            drawn_into(slot);
+        }
+        sc.scenes++;
         open_ = slot;
+        scene_from_ = counts_;
+        begin_scene_rest();
         last_vertex_ = nullptr;
         last_fragment_ = nullptr;
         texture_set_ = false;
@@ -1677,6 +2073,68 @@ private:
         last_stencil_ = 0xFF;
         last_stream_ = nullptr;
         fragment_uniforms_ = false;
+        draw_held(slot);
+    }
+
+    // A draw into a buffer met (now, or kept for its scene): the GS's memory there is the buffer's
+    void drawn_into(int slot) {
+        Screen &sc = screens_[slot];
+        if (slot < SCREENS) {
+            sc.gh = lines_;
+            sc.blocks = uint32_t(lines_) * 640 * 4 / 256;
+        }
+        if (slot != SNAPSHOT) {
+            sc.live = true;
+            sc.used = ++clock_;
+        }
+    }
+
+    bool small_target(int slot) const { return slot >= SCREENS && slot < SNAPSHOT && screens_[slot].target != nullptr; }
+
+    bool has_held(int slot) const {
+        for (const Held &h : held_) {
+            if (h.slot == slot) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The batches kept for the buffer whose scene has just begun, drawn in their order
+    void draw_held(int slot) {
+        if (held_.empty()) {
+            return;
+        }
+        size_t kept = 0;
+        for (size_t i = 0; i < held_.size(); i++) {
+            Held &h = held_[i];
+            if (h.slot != slot) {
+                if (kept != i) {
+                    held_[kept] = h;
+                }
+                kept++;
+                continue;
+            }
+            uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(h.count * PRIM_VERTEX, 4));
+            h.setup.texture = h.textured ? &h.bound : nullptr;
+            if (!v || !apply(h.setup, prim_program_, 0)) {
+                continue;
+            }
+            memcpy(v, hold_.base + h.at, size_t(h.count) * PRIM_VERTEX);
+            stream(v);
+            checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, h.count),
+                    "sceGxmDraw (primitives kept)");
+            counts_.prim_batches++;
+        }
+        held_.resize(kept);
+        texture_set_ = false; // (a kept batch's texture is gone with it)
+        if (held_.empty()) {
+            hold_.used = 0;
+        }
+    }
+
+    // (a scene begun: counted, and the developers' lines about the scenes so far)
+    void begin_scene_rest() {
         counts_.scenes++;
         static const uint64_t memory_every = getenv("KF4_VITA_GS_MEMORY") ? strtoull(getenv("KF4_VITA_GS_MEMORY"), nullptr, 0) : 0;
         if (memory_every && counts_.scenes % memory_every == 0) {
@@ -1739,15 +2197,41 @@ private:
         }
     }
 
-    void end_scene() {
+    // (next: the buffer whose scene begins at once, which draws its own kept batches)
+    void end_scene(int next = -1) {
         uint64_t t0 = now_us();
-        bars();
+        if (open_ < SCREENS) {
+            bars();
+        }
         scene_serial_++;
         notify_want_[prim_arena_] = uint32_t(scene_serial_);
         SceGxmNotification n = {&notify_[prim_arena_], uint32_t(scene_serial_)};
         checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene");
+        // (KF4_VITA_GS_LOG_SCENES=N: what each of 60 scenes from the Nth drew)
+        static const uint64_t log_from = getenv("KF4_VITA_GS_LOG_SCENES") ? strtoull(getenv("KF4_VITA_GS_LOG_SCENES"), nullptr, 0) : 0;
+        if (log_from && counts_.scenes >= log_from && counts_.scenes < log_from + 60) {
+            fprintf(stderr, "[vita gs] vblank %llu scene %llu on buffer %d (FBP %u): %llu primitives in %llu batches, %llu native draws, "
+                            "%llu reads of buffers\n",
+                    (unsigned long long)vblanks_, (unsigned long long)counts_.scenes, open_, screens_[open_].fbp,
+                    (unsigned long long)(counts_.prims - scene_from_.prims),
+                    (unsigned long long)(counts_.prim_batches - scene_from_.prim_batches),
+                    (unsigned long long)(counts_.draws - scene_from_.draws),
+                    (unsigned long long)(counts_.surface_reads - scene_from_.surface_reads));
+        }
         screens_[open_].drawn = true;
+        int ended = open_;
         open_ = -1;
+        if (!held_.empty() && !small_target(ended) && !ending_) {
+            // (what the game drew into its small buffers while this scene was open)
+            ending_ = true;
+            for (int i = SCREENS; i < SNAPSHOT; i++) {
+                if (i != next && small_target(i) && has_held(i)) {
+                    begin_scene(i);
+                    end_scene();
+                }
+            }
+            ending_ = false;
+        }
         counts_.us_scene += now_us() - t0;
     }
 
@@ -1979,6 +2463,8 @@ private:
                                                                              : SCE_GXM_TEXTURE_ADDR_CLAMP);
         b.w = float(it->second.w);
         b.h = float(it->second.h);
+        b.ux = 1.0f / b.w;
+        b.uy = 1.0f / b.h;
         b.sx = float(tw) / b.w;
         b.sy = float(th) / b.h;
         b.ok = true;
@@ -1992,11 +2478,27 @@ private:
     void make_setup(const GsRegisterFile &r, uint32_t prim, bool fog_w, uint32_t cols, uint32_t rows, Setup &s) {
         uint32_t c = bits(prim, 9, 1);
         uint64_t frame = r.reg[gs_reg::frame_1 + c], zbuf = r.reg[gs_reg::zbuf_1 + c], test = r.reg[gs_reg::test_1 + c];
+        bool self_read = false;
         s = Setup();
-        s.screen = screen_of(bits(frame, 0, 9), false);
+        s.screen = surface_of(r, c);
+        if (s.screen >= 0) {
+            s.gw = screens_[s.screen].gw;
+            s.gh = s.screen < SCREENS ? lines_ : screens_[s.screen].gh;
+        }
         if (s.screen < 0) {
             counts_.other_target++;
             counts_.targets_left[bits(frame, 0, 9)]++;
+            if (log_targets_) {
+                uint64_t sc = r.reg[gs_reg::scissor_1 + c], tex0 = r.reg[gs_reg::tex0_1 + c];
+                note_once(mix(mix(mix(frame, sc), bits(prim, 4, 1) ? tex0 & 0xFFFFFFFFFull : 0), prim & 0x7F8),
+                          "draw into FBP %u (blocks 0x%x) FBW %u PSM 0x%x FBMSK %08x, scissor %u-%u x %u-%u, ZBP %u ZPSM %u ZMSK %u, "
+                          "TEST 0x%x, PRIM 0x%x, TBP 0x%x TBW %u PSM 0x%x %ux%u, ALPHA 0x%llx",
+                          bits(frame, 0, 9), bits(frame, 0, 9) * 32, bits(frame, 16, 6), bits(frame, 24, 6),
+                          unsigned(frame >> 32), bits(sc, 0, 11), bits(sc, 16, 11), bits(sc, 32, 11), bits(sc, 48, 11),
+                          bits(zbuf, 0, 9), bits(zbuf, 24, 4), bits(zbuf, 32, 1), unsigned(test), prim, bits(tex0, 0, 14),
+                          bits(tex0, 14, 6), bits(tex0, 20, 6), 1u << bits(tex0, 26, 4), 1u << bits(tex0, 30, 4),
+                          (unsigned long long)r.reg[gs_reg::alpha_1 + c]);
+            }
             return;
         }
         uint32_t zpsm = bits(zbuf, 24, 4);
@@ -2074,16 +2576,36 @@ private:
         }
         if (bits(prim, 4, 1)) {
             uint64_t tex0 = r.reg[gs_reg::tex0_1 + c];
-            // (a picture the game drew, read as a texture: the screen passes, the brightness setting's among them.
-            // Not drawn yet: nothing here has the frame's pixels as a texture)
-            uint32_t tbp = bits(tex0, 0, 14);
-            for (const Screen &screen : screens_) {
-                if (screen.fbp != 0xFFFFFFFFu && tbp >= screen.fbp * 32 && tbp < screen.fbp * 32 + FRAME_BLOCKS) {
-                    counts_.frame_source++;
-                    return;
+            // (a buffer the game drew into, read as a texture: a scrolling texture's, the reflection, a frame's copy,
+            // a frame. One read by a draw into itself: a copy of it, made when the first such draw of a row is met)
+            uint32_t down = 0;
+            int from = source_surface(bits(tex0, 0, 14), bits(tex0, 14, 6), down);
+            if (from >= 0 && from == s.screen) {
+                if (!(snapshot_valid_ && snapshot_of_ == from)) {
+                    if (!screens_[SNAPSHOT].pixels && (surfaces_failed_ || !make_screen_pixels(screens_[SNAPSHOT]))) {
+                        surfaces_failed_ = true;
+                        counts_.frame_source++;
+                        return;
+                    }
+                    Screen &snap = screens_[SNAPSHOT];
+                    snap.gw = screens_[from].gw;
+                    snap.gh = screens_[from].gh;
+                    copy_surface(from, SNAPSHOT);
+                    snapshot_valid_ = true;
+                    snapshot_of_ = from;
+                    counts_.snapshots++;
                 }
+                screens_[SNAPSHOT].gh = screens_[from].gh;
+                from = SNAPSHOT;
+                self_read = true;
             }
-            s.texture = bind(r, c, cols, rows);
+            if (from >= 0) {
+                s.texture = surface_bind(from, r, c, down);
+                s.variant |= F_SURF;
+                counts_.surface_reads++;
+            } else {
+                s.texture = bind(r, c, cols, rows);
+            }
             if (!s.texture) {
                 counts_.no_texture++;
                 return;
@@ -2091,6 +2613,9 @@ private:
             s.variant |= F_TME | bits(tex0, 35, 2) * F_TFX | bits(tex0, 34, 1) * F_TCC;
         }
         s.draw = true;
+        if (snapshot_valid_ && snapshot_of_ == s.screen && !self_read) {
+            snapshot_valid_ = false; // (the frame is no longer what its copy holds)
+        }
         // (KF4_VITA_GS_FORCE, to find what hides a draw: 1 no blend, 2 no texture, 4 no depth test, 8 no alpha test)
         static const int force = getenv("KF4_VITA_GS_FORCE") ? atoi(getenv("KF4_VITA_GS_FORCE")) : 0;
         if (force & 1) {
@@ -2130,7 +2655,7 @@ private:
         }
         if (open_ != s.screen) {
             if (open_ >= 0) {
-                end_scene();
+                end_scene(s.screen);
             }
             begin_scene(s.screen);
         }
@@ -2246,18 +2771,45 @@ private:
         if (!s.draw) {
             return;
         }
-        if (open_ != s.screen) {
-            // (the scene first: its memory for the primitives' vertices is the scene's)
-            if (open_ >= 0) {
-                end_scene();
-            }
-            begin_scene(s.screen);
-        }
         uint32_t n = p.shape == PrimitiveShape::sprite ? 6 : 3;
         if (prim_count_ + n > 32760) {
             flush_prims();
         }
-        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(n * PRIM_VERTEX, 4));
+        if (!prim_first_) {
+            // A batch's first primitive. The chip draws one scene at a time, and a scene left and taken up again costs
+            // a whole frame's load and store. So a batch for a buffer whose scene is not open is kept when drawing it
+            // now would cut a frame's scene in two: one for a small buffer of the game's (a scrolling texture's, which
+            // the game draws in the middle of the world's draws) while a frame's scene is open, drawn when that
+            // scene ends, so that the frame's draws after it read what it held a frame before; and one for a frame
+            // while no scene is open (the clear a frame starts with, before the game draws those small buffers),
+            // drawn when the frame's scene begins.
+            prim_held_ = false;
+            if (open_ != s.screen) {
+                if (small_target(s.screen) ? open_ >= 0 && !small_target(open_) : open_ < 0) {
+                    prim_held_ = hold_.base != nullptr;
+                }
+                if (prim_held_) {
+                    drawn_into(s.screen);
+                }
+                if (!prim_held_) {
+                    if (open_ >= 0) {
+                        end_scene();
+                    }
+                    begin_scene(s.screen); // (the scene first: its memory for the primitives' vertices is the scene's)
+                }
+            }
+        }
+        uint8_t *v = static_cast<uint8_t *>((prim_held_ ? hold_ : prims_[prim_arena_]).take(n * PRIM_VERTEX, 4));
+        if (!v && prim_held_) {
+            // (the memory for kept batches is full: this buffer's drawn now)
+            flush_prims();
+            if (open_ >= 0) {
+                end_scene();
+            }
+            begin_scene(s.screen);
+            prim_held_ = false;
+            v = static_cast<uint8_t *>(prims_[prim_arena_].take(n * PRIM_VERTEX, 4));
+        }
         if (!v || (prim_first_ && v != prim_first_ + size_t(prim_count_) * PRIM_VERTEX)) {
             flush_prims();
             if (!v) {
@@ -2276,8 +2828,8 @@ private:
                 w = 1.0f / g.q;
             }
             float z = std::min(float(p.shape == PrimitiveShape::sprite ? last.z : g.z), s.zmax);
-            f[0] = ((xg - s.ofx + 0.5f) * (2.0f / GS_W) - 1.0f) * w;
-            f[1] = (1.0f - (yg - s.ofy + 0.5f) * (2.0f / lines_)) * w;
+            f[0] = ((xg - s.ofx + 0.5f) * (2.0f / s.gw) - 1.0f) * w;
+            f[1] = (1.0f - (yg - s.ofy + 0.5f) * (2.0f / s.gh)) * w;
             f[2] = (z / s.zmax * 2.0f - 1.0f) * w;
             f[3] = w;
             f[4] = tu;
@@ -2294,12 +2846,12 @@ private:
                 return;
             }
             if (fst) {
-                tu = float(g.u) / 16.0f / s.texture->w;
-                tv = float(g.v) / 16.0f / s.texture->h;
+                tu = float(g.u) / 16.0f * s.texture->ux + s.texture->ox;
+                tv = float(g.v) / 16.0f * s.texture->uy + s.texture->oy;
             } else {
                 float q = g.q != 0.0f && std::isfinite(g.q) ? g.q : 1.0f;
-                tu = g.s / q * s.texture->sx;
-                tv = g.t / q * s.texture->sy;
+                tu = g.s / q * s.texture->sx + s.texture->ox;
+                tv = g.t / q * s.texture->sy + s.texture->oy;
             }
         };
         if (p.shape == PrimitiveShape::triangle) {
@@ -2316,8 +2868,8 @@ private:
             tex(b, u1, v1);
             if (!fst && textured && s.texture) { // (a sprite's S and T go by the second corner's Q)
                 float q = b.q != 0.0f && std::isfinite(b.q) ? b.q : 1.0f;
-                u0 = a.s / q * s.texture->sx;
-                v0 = a.t / q * s.texture->sy;
+                u0 = a.s / q * s.texture->sx + s.texture->ox;
+                v0 = a.t / q * s.texture->sy + s.texture->oy;
             }
             put(b, x0, y0, u0, v0);
             put(b, x1, y0, u1, v0);
@@ -2345,6 +2897,16 @@ private:
             bool on;
             ~Timed() { into += on ? now_us() - t0 : 0; }
         } timed{feed_parts_[1], times_every_ ? now_us() : 0, times_every_ != 0};
+        if (prim_held_) {
+            Held h = {prim_setup_.screen, prim_setup_, Bound(), prim_setup_.texture != nullptr, uint32_t(first - hold_.base), count};
+            if (h.textured) {
+                h.bound = *prim_setup_.texture;
+            }
+            h.setup.texture = nullptr;
+            held_.push_back(h);
+            counts_.held++;
+            return;
+        }
         if (open_ != prim_setup_.screen || !apply(prim_setup_, prim_program_, 0)) {
             return;
         }
@@ -2491,6 +3053,15 @@ private:
             fetched_.clear();
             return;
         }
+        if (d.program == RD_PROGRAM_RIPPLE || d.program == RD_PROGRAM_GS_STRIP) {
+            if (d.program == RD_PROGRAM_RIPPLE) {
+                draw_ripple(d, cam);
+            } else {
+                draw_gs_strip();
+            }
+            fetched_.clear();
+            return;
+        }
         // (program 0x700, the effects: 0x000's maths with the model's colour for the vertices' and no point lights,
         // its flipbook's TEX0 put in; 0x5A0, the shadows: 0x000's maths from the silhouette meshes, whose colours are
         // 0, with no lights)
@@ -2515,6 +3086,7 @@ private:
         }
         int points = effect || shadow ? 0 : std::max(0, std::min(4, int(int16_t(d.point_count))));
         bool wave = d.program == 0 && (d.flags & RD_DRAW_WAVE_UVS) != 0;
+        const bool unseen = reflection_unseen();
         MeshUniforms u;
         bool lights_made = false;
         // (the lights' part of the set-up, made when the draw's first run in view needs it: most draws have none)
@@ -2554,7 +3126,9 @@ private:
             lights_made = true;
         };
         ViewPlanes planes;
-        const VertexProgram &program = mesh_programs_[effect ? 4 : (points ? 1 : 0) | (wave ? 2 : 0)];
+        float cut[2][4];
+        const bool mirror = mirror_cut(cam, vm, nullptr, cut);
+        const VertexProgram &program = mesh_programs_[(mirror ? 5 : 0) + (effect ? 4 : (points ? 1 : 0) | (wave ? 2 : 0))];
         // the fog: F = fog.z + fog.w / w, of 255
         fog_ab_[0] = d.fog[2] / 255.0f;
         fog_ab_[1] = d.fog[3] / 255.0f;
@@ -2573,6 +3147,11 @@ private:
                 continue;
             }
             if (cull_ && g.cullable && !effect) { // (an effect's registers are not the mesh's own: its flipbook)
+                if (unseen) {
+                    leave_out(g, d);
+                    counts_.reflection_skipped++;
+                    continue;
+                }
                 view_planes(vm, front_.registers(), planes);
                 if (planes.outside(g.box[0], g.w)) {
                     leave_out(g, d);
@@ -2632,11 +3211,11 @@ private:
                     if (!lights_made) {
                         make_lights();
                     }
-                    const float ax = -(s.ofx - 0.5f) * (2.0f / GS_W) - 1.0f, ay = -(s.ofy - 0.5f) * (2.0f / lines_) - 1.0f;
+                    const float ax = -(s.ofx - 0.5f) * (2.0f / s.gw) - 1.0f, ay = -(s.ofy - 0.5f) * (2.0f / s.gh) - 1.0f;
                     for (int col = 0; col < 4; col++) {
                         float x = vm[col * 4], y = vm[col * 4 + 1], z = vm[col * 4 + 2], w = vm[col * 4 + 3];
-                        u.m[0][col] = x * (2.0f / GS_W) + w * ax;
-                        u.m[1][col] = -(y * (2.0f / lines_) + w * ay);
+                        u.m[0][col] = x * (2.0f / s.gw) + w * ax;
+                        u.m[1][col] = -(y * (2.0f / s.gh) + w * ay);
                         u.m[2][col] = d.program == 0 && (d.flags & RD_DRAW_FAR_Z) ? -w : z * (2.0f / s.zmax) - w;
                         u.m[3][col] = w;
                     }
@@ -2657,6 +3236,7 @@ private:
                     set(buffer, program.pc, 16, u.pc);
                     set(buffer, program.wave, 64, u.wave);
                     set(buffer, program.col, 4, d.colour[0]);
+                    set(buffer, program.cut, 4, cut[0]);
                     placed[0] = s.zmax;
                     placed[1] = s.ofx;
                     placed[2] = s.ofy;
@@ -2715,6 +3295,129 @@ private:
         state_changed();
         pass_ = 0;
         pass_skip_ = false;
+    }
+
+    // The mirror image (the reflection of maps 008, 009 and 014, map 041's mirror) cut at its water, as the PC
+    // renderers cut it (vu1_record.hpp's vu1_mirror_plane, port_reflection_clip()): the game mirrors the whole scene and
+    // cuts nothing, so what is under the water shows over it. cut: for each vertex matrix, the row whose product with
+    // a vertex's place is its distance from the water, more than 0 on the eye's side. False: nothing to cut.
+    bool mirror_cut(const RdCamera &cam, const float *vm0, const float *vm1, float cut[2][4]) {
+        if (cam.mode != 1 || !cut_ok_) {
+            return false;
+        }
+        if (!cut_known_ || memcmp(&cam, &cut_camera_, sizeof(cam)) != 0) {
+            cut_camera_ = cam;
+            cut_known_ = true;
+            cut_on_ = port_reflection_clip() && vu1_mirror_plane(cam, cut_plane_);
+        }
+        if (!cut_on_) {
+            return false;
+        }
+        const float *vms[2] = {vm0, vm1 ? vm1 : vm0};
+        for (int k = 0; k < 2; k++) {
+            for (int col = 0; col < 4; col++) {
+                const float *v = &vms[k][col * 4];
+                cut[k][col] = cut_plane_[0] * v[0] + cut_plane_[1] * v[1] + cut_plane_[2] * v[2] + cut_plane_[3] * v[3];
+            }
+        }
+        counts_.mirror_cuts++;
+        return true;
+    }
+
+    // The world drawn again for the water's reflection (FRAME_1 the 256 x 256 buffer at 0x2BC0, game_loop.c's case
+    // 2), while no frame of the last few had any of the water on the screen (draw_ripple): the game draws it
+    // whenever the map has the water, a second world each frame. Left out then; when the water comes into view its
+    // first frame reads the reflection as it was last drawn.
+    bool reflection_unseen() const {
+        uint64_t frame = front_.registers().reg[gs_reg::frame_1];
+        return skip_reflection_ && bits(frame, 0, 9) == 350 && bits(frame, 16, 6) == 4 && counts_.shown > water_seen_ + 3;
+    }
+
+    // The reflection's rippled water (RD_PROGRAM_RIPPLE: port/render/ripple.hpp says what the game's
+    // Wobble_DrawRippledModel does): each block of the part a strip as the EE sends it, its vertices made here, on
+    // the CPU, in the EE's arithmetic for the places and plain floats for S and T, and given to the packet reader:
+    // PRIM 0x54, then S, T and Q, and XYZ2 with its ADC, a vertex. The strip reads the reflection's buffer by where
+    // on the screen the water's point, lifted by the frame's sine, is.
+    void draw_ripple(const RdDraw &d, const RdCamera &cam) {
+        counts_.draws++;
+        counts_.ripples++;
+        RippleRecord k = ripple_record(d, cam);
+        state_changed();
+        if (log_targets_) {
+            const GsRegisterFile &r = front_.registers();
+            note_once(mix(r.reg[gs_reg::rgbaq], r.reg[gs_reg::tex0_1]),
+                      "the reflection's water: RGBAQ 0x%llx, TEX0_1 0x%llx, ALPHA_1 0x%llx, TEST_1 0x%llx, FRAME_1 0x%llx, ZBUF_1 0x%llx, "
+                      "CLAMP_1 0x%llx, TEX1_1 0x%llx, TEXA 0x%llx, FOGCOL 0x%llx",
+                      (unsigned long long)r.reg[gs_reg::rgbaq], (unsigned long long)r.reg[gs_reg::tex0_1],
+                      (unsigned long long)r.reg[gs_reg::alpha_1], (unsigned long long)r.reg[gs_reg::test_1],
+                      (unsigned long long)r.reg[gs_reg::frame_1], (unsigned long long)r.reg[gs_reg::zbuf_1],
+                      (unsigned long long)r.reg[gs_reg::clamp_1], (unsigned long long)r.reg[gs_reg::tex1_1],
+                      (unsigned long long)r.reg[gs_reg::texa], (unsigned long long)r.reg[gs_reg::fogcol]);
+        }
+        for (const auto &mesh : fetched_) {
+            uint32_t n = uint32_t(mesh->vertices.size() / 16);
+            if (mesh->format != RD_VF_PACKED16 || n == 0) {
+                continue;
+            }
+            ripple_adc(mesh->vertices.data(), n, k, ripple_adc_);
+            front_.write_packed_tag(0x54);
+            int32_t was[2][2] = {};
+            for (uint32_t v = 0; v < n; v++) {
+                const int32_t *q = &mesh->vertices[size_t(v) * 16];
+                RipplePlace at = ripple_place(k, float(q[0]), float(q[1]), float(q[2]));
+                if (!ripple_adc_[v] && v >= 2) {
+                    // (a triangle kicked: on the screen when its box reaches the frame, 640 by 448 from 0x6C00, 0x7200)
+                    int32_t x0 = std::min(at.x, std::min(was[0][0], was[1][0])), x1 = std::max(at.x, std::max(was[0][0], was[1][0]));
+                    int32_t y0 = std::min(at.y, std::min(was[0][1], was[1][1])), y1 = std::max(at.y, std::max(was[0][1], was[1][1]));
+                    if (x1 >= 0x6C00 && x0 <= 0x6C00 + 640 * 16 && y1 >= 0x7200 && y0 <= 0x7200 + 448 * 16) {
+                        water_seen_ = counts_.shown;
+                    }
+                }
+                was[0][0] = was[1][0];
+                was[0][1] = was[1][1];
+                was[1][0] = at.x;
+                was[1][1] = at.y;
+                int32_t i = int32_t(uint32_t(q[0]) + uint32_t(q[2]));
+                uint32_t cube = uint32_t(i) * uint32_t(i) * uint32_t(i);
+                uint32_t sine = (int32_t(cube) < 0 ? 0u - cube : cube) & 31u;
+                RipplePlace lifted = ripple_place(k, float(q[0]), float(q[1]) + k.sines[sine] * 5.0f, float(q[2]));
+                float st[2] = {float(lifted.x - 0x6C00) / 10240.0f, float(lifted.y - 0x7200) / 7168.0f};
+                uint32_t sb, tb;
+                memcpy(&sb, &st[0], 4);
+                memcpy(&tb, &st[1], 4);
+                front_.write_packed_qword(0x2, sb | uint64_t(tb) << 32, 0x3F800000u);
+                // (Z a little less: the map draws its water's colour after this, a mesh in the same plane, which on the GS
+                // has the same whole Z and passes its test of at least as near. Here that mesh's Z is the chip's own
+                // sum, a few units to either side, and it lost to this strip in patches)
+                front_.write_packed_qword(0x5, uint32_t(at.x) | uint64_t(uint32_t(at.y)) << 32,
+                                          uint32_t(std::max(at.z - 16, 0)) | uint64_t(ripple_adc_[v] ? 0x8000u : 0u) << 32);
+            }
+        }
+        state_changed();
+    }
+
+    // The weapon's trail (RD_PROGRAM_GS_STRIP: the game's own strip of colours and places, as it sends it to the
+    // GS): each batch's tag's PRIM, then RGBAQ and XYZ2 a vertex, given to the packet reader
+    void draw_gs_strip() {
+        counts_.draws++;
+        counts_.gs_strips++;
+        state_changed();
+        for (const auto &mesh : fetched_) {
+            if (mesh->format != RD_VF_GS_STRIP) {
+                continue;
+            }
+            for (const RdBatch &b : mesh->batches) {
+                front_.write_packed_tag((b.tag[0] >> 47) & 0x7FF);
+                for (uint32_t k = 0; k < b.count; k++) {
+                    const int32_t *v = &mesh->vertices[size_t(b.first + k) * 8];
+                    front_.write_packed_qword(0x1, uint32_t(v[0]) | uint64_t(uint32_t(v[1])) << 32,
+                                              uint32_t(v[2]) | uint64_t(uint32_t(v[3])) << 32);
+                    front_.write_packed_qword(0x5, uint32_t(v[4]) | uint64_t(uint32_t(v[5])) << 32,
+                                              uint32_t(v[6]) | uint64_t(uint32_t(v[7])) << 32);
+                }
+            }
+        }
+        state_changed();
     }
 
     // ---- The skinned models (program 0x280) ---------------------------------------------------------------
@@ -2842,21 +3545,45 @@ private:
         }
     }
 
+    // The size, in the GS's pixels, of the buffer context c draws into
+    void frame_size(const GsRegisterFile &r, uint32_t c, float &gw, float &gh) const {
+        uint64_t frame = r.reg[gs_reg::frame_1 + c], sc = r.reg[gs_reg::scissor_1 + c];
+        uint32_t fbp = bits(frame, 0, 9), fbw = bits(frame, 16, 6);
+        gw = GS_W;
+        gh = lines_;
+        if (screen_frame(fbp, fbw)) {
+            return;
+        }
+        for (int i = SCREENS; i < SNAPSHOT; i++) {
+            if (screens_[i].pixels && screens_[i].fbp == fbp && screens_[i].fbw == fbw) {
+                gw = screens_[i].gw;
+                gh = screens_[i].gh;
+                return;
+            }
+        }
+        gw = float(std::max(16u, std::min(bits(sc, 16, 11) + 1, fbw * 64)));
+        gh = float(std::max(16u, bits(sc, 48, 11) + 1));
+    }
+
     // The view's planes for a vertex matrix vm (ViewPlanes), made again when an XYOFFSET changed: the window is the
     // frame's by either context's XYOFFSET, with two pixels more on each side; the far and near planes are left to the
     // chip. A box wholly outside one of them has no pixel in the frame: each is a straight inequality in the GS's x, y
     // and w, which are straight in the mesh's place.
     void view_planes(const float vm[16], const GsRegisterFile &r, ViewPlanes &v) const {
         uint64_t o1 = r.reg[gs_reg::xyoffset_1], o2 = r.reg[gs_reg::xyoffset_2];
-        if (v.offsets[0] == o1 && v.offsets[1] == o2) {
+        float sizes[4];
+        frame_size(r, 0, sizes[0], sizes[1]);
+        frame_size(r, 1, sizes[2], sizes[3]);
+        if (v.offsets[0] == o1 && v.offsets[1] == o2 && memcmp(sizes, v.sizes, sizeof(sizes)) == 0) {
             return;
         }
         v.offsets[0] = o1;
         v.offsets[1] = o2;
+        memcpy(v.sizes, sizes, sizeof(sizes));
         const float x1 = float(bits(o1, 0, 16)) / 16.0f, x2 = float(bits(o2, 0, 16)) / 16.0f;
         const float y1 = float(bits(o1, 32, 16)) / 16.0f, y2 = float(bits(o2, 32, 16)) / 16.0f;
         const float left = std::min(x1, x2) - 2.0f, top = std::min(y1, y2) - 2.0f;
-        const float right = std::max(x1, x2) + GS_W + 2.0f, bottom = std::max(y1, y2) + lines_ + 2.0f;
+        const float right = std::max(x1 + sizes[0], x2 + sizes[2]) + 2.0f, bottom = std::max(y1 + sizes[1], y2 + sizes[3]) + 2.0f;
         for (int i = 0; i < 4; i++) {
             float x = vm[i * 4], y = vm[i * 4 + 1], w = vm[i * 4 + 3];
             v.n[0][i] = x - left * w;
@@ -2886,11 +3613,11 @@ private:
 
     // A vertex matrix's rows taken on to clip space, as a mesh's (draw_native)
     void clip_rows(const float vm[16], const Setup &s, float rows[4][4]) const {
-        const float ax = -(s.ofx - 0.5f) * (2.0f / GS_W) - 1.0f, ay = -(s.ofy - 0.5f) * (2.0f / lines_) - 1.0f;
+        const float ax = -(s.ofx - 0.5f) * (2.0f / s.gw) - 1.0f, ay = -(s.ofy - 0.5f) * (2.0f / s.gh) - 1.0f;
         for (int col = 0; col < 4; col++) {
             float x = vm[col * 4], y = vm[col * 4 + 1], z = vm[col * 4 + 2], w = vm[col * 4 + 3];
-            rows[0][col] = x * (2.0f / GS_W) + w * ax;
-            rows[1][col] = -(y * (2.0f / lines_) + w * ay);
+            rows[0][col] = x * (2.0f / s.gw) + w * ax;
+            rows[1][col] = -(y * (2.0f / s.gh) + w * ay);
             rows[2][col] = z * (2.0f / s.zmax) - w;
             rows[3][col] = w;
         }
@@ -2902,6 +3629,7 @@ private:
     void draw_skinned(const RdDraw &d, const RdCamera &cam, uint64_t at) {
         counts_.draws++;
         counts_.skinned++;
+        const bool unseen = reflection_unseen();
         int points = std::max(0, std::min(4, int(int16_t(d.point_count))));
         float vm[2][16], lights[6][4], pp[32], pc[16], sphere[4][4];
         vertex_matrix(cam, &d.model[0][0], vm[0]);
@@ -2928,7 +3656,9 @@ private:
         ViewPlanes planes[2];
         const float *scale = d.colour[0], *bias = d.colour[1];
         counts_.skinned_tinted += scale[0] != 0.0f || scale[1] != 0.0f || scale[2] != 0.0f;
-        const VertexProgram &lit = skin_programs_[points ? 1 : 0], &shine = skin_programs_[2];
+        float cut[2][4];
+        const bool mirror = mirror_cut(cam, vm[0], vm[1], cut);
+        const VertexProgram &lit = skin_programs_[(mirror ? 3 : 0) + (points ? 1 : 0)], &shine = skin_programs_[(mirror ? 3 : 0) + 2];
         fog_ab_[0] = d.fog[2] / 255.0f;
         fog_ab_[1] = d.fog[3] / 255.0f;
         lap(at, 8);
@@ -2943,6 +3673,11 @@ private:
                 continue;
             }
             if (cull_ && g.cullable) {
+                if (unseen) {
+                    leave_out(g, d);
+                    counts_.reflection_skipped++;
+                    continue;
+                }
                 view_planes(vm[0], front_.registers(), planes[0]);
                 view_planes(vm[1], front_.registers(), planes[1]);
                 if ((!(g.sets & 1) || planes[0].outside(g.box[0], g.w)) && (!(g.sets & 2) || planes[1].outside(g.box[1], g.w))) {
@@ -3010,6 +3745,7 @@ private:
                     set(buffer, program.sphere, 16, &sphere[0][0]);
                     set(buffer, program.pp, 32, pp);
                     set(buffer, program.pc, 16, pc);
+                    set(buffer, program.cut, 8, &cut[0][0]);
                     counts_.vertex_uniforms++;
                     stream(g.vertices);
                     checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
@@ -3040,7 +3776,18 @@ private:
     SceGxmRenderTarget *target_ = nullptr;
     SceGxmShaderPatcher *patcher_ = nullptr;
     SceGxmDepthStencilSurface depth_;
-    Screen screens_[SCREENS];
+    Screen screens_[SURFACES];
+    std::unordered_map<uint64_t, Bound> surface_bound_;
+    bool surfaces_failed_ = false, snapshot_valid_ = false;
+    Counts scene_from_;
+    std::vector<uint8_t> ripple_adc_;
+    uint64_t water_seen_ = 0; // the last frame (of those shown) with some of the reflection's water on the screen
+    const bool skip_reflection_ = !getenv("KF4_VITA_GS_REFLECTION") || atoi(getenv("KF4_VITA_GS_REFLECTION")) == 0;
+    Arena hold_; // the vertices of the batches kept (plain memory)
+    std::vector<Held> held_;
+    bool prim_held_ = false, ending_ = false;
+    int snapshot_of_ = -1;
+    uint64_t arena_serial_ = 0;
     int open_ = -1, shown_ = 0;
     uint64_t clock_ = 0, scene_serial_ = 0;
     Arena meshes_arena_, textures_arena_, prims_[PRIM_ARENAS];
@@ -3048,7 +3795,11 @@ private:
     volatile unsigned int *notify_ = nullptr;
     uint32_t notify_want_[PRIM_ARENAS] = {};
     uint16_t *prim_indices_ = nullptr;
-    VertexProgram mesh_programs_[5], skin_programs_[3], prim_program_;
+    VertexProgram mesh_programs_[10], skin_programs_[6], prim_program_; // (the second halves: with the mirror's cut)
+    bool cut_ok_ = true;
+    RdCamera cut_camera_;
+    float cut_plane_[4] = {};
+    bool cut_known_ = false, cut_on_ = false;
     // (KF4_VITA_GS_CULL=0: every run drawn, in view or not)
     const bool cull_ = !getenv("KF4_VITA_GS_CULL") || atoi(getenv("KF4_VITA_GS_CULL")) != 0;
     std::unordered_map<uint32_t, FragmentShader> fragment_shaders_;
@@ -3106,6 +3857,9 @@ private:
     uint32_t last_z_ = 0xFFFFFFFFu;
     uint8_t last_stencil_ = 0xFF;
     bool date_run_ = false; // the last draw tested the frame's alpha (the stencil)
+    const bool log_targets_ = getenv("KF4_VITA_GS_LOG_TARGETS") != nullptr;
+    std::unordered_set<uint64_t> noted_;
+    uint64_t vblanks_ = 0;
     PassStream pass_stream_;
     uint32_t pass_ = 0;      // the screen pass whose packets are being read (draw_pass), 0 none
     bool pass_skip_ = false; // ... and its sprites change nothing

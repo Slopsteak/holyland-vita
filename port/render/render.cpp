@@ -1,5 +1,8 @@
 // The renderer core of native draw (port/include/port/render.h): meshes parsed from PS2 data blocks and
 // cached, and the per-frame side buffer of draws.
+#if defined(__arm__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -524,6 +527,49 @@ bool parse_block(const uint8_t *bytes, uint32_t qwords, RdMeshData &mesh, RdVert
     return true;
 }
 
+#if defined(__arm__) && defined(__ARM_NEON)
+// A 32-bit ARM (the PS Vita): the hash below multiplies two 64-bit numbers for every 8 bytes, which such a CPU does in
+// several steps, and a full map's models are megabytes a frame (17 ms a vblank of the Vita's game thread). This one
+// takes 32 bytes a step with NEON, as XXH3 gathers its stripes: each 64-bit lane adds its data with the halves turned
+// round, and the product of its two halves, each first XORed with a key. The keys move on every step, so the same
+// bytes at another place give another product. Only its own results are compared (a block's hash against the one kept).
+uint64_t hash_bytes(const uint8_t *p, size_t n) {
+    static const uint32_t keys[8] = {0xB8FE6C39u, 0x23A44BBEu, 0x7C01812Cu, 0xF721AD1Cu,
+                                     0xDED46DE9u, 0x839097DBu, 0x7240A4A4u, 0xB7B3671Fu};
+    static const uint32_t steps[4] = {0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du, 0x27D4EB2Fu};
+    uint64x2_t a0 = vdupq_n_u64(0x9E3779B97F4A7C15ull ^ n), a1 = vdupq_n_u64(0xC2B2AE3D27D4EB4Full);
+    uint32x4_t k0 = vld1q_u32(keys), k1 = vld1q_u32(keys + 4);
+    const uint32x4_t step = vld1q_u32(steps);
+    auto take = [&](const uint8_t *at) {
+        uint32x4_t d0 = vreinterpretq_u32_u8(vld1q_u8(at)), d1 = vreinterpretq_u32_u8(vld1q_u8(at + 16));
+        uint64x2_t x0 = vreinterpretq_u64_u32(veorq_u32(d0, k0)), x1 = vreinterpretq_u64_u32(veorq_u32(d1, k1));
+        a0 = vaddq_u64(a0, vreinterpretq_u64_u32(vrev64q_u32(d0)));
+        a1 = vaddq_u64(a1, vreinterpretq_u64_u32(vrev64q_u32(d1)));
+        a0 = vmlal_u32(a0, vmovn_u64(x0), vshrn_n_u64(x0, 32));
+        a1 = vmlal_u32(a1, vmovn_u64(x1), vshrn_n_u64(x1, 32));
+        k0 = vaddq_u32(k0, step);
+        k1 = vaddq_u32(k1, step);
+    };
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        take(p + i);
+    }
+    if (i < n) {
+        uint8_t last[32] = {0};
+        memcpy(last, p + i, n - i);
+        take(last);
+    }
+    uint64_t lanes[4];
+    vst1q_u64(lanes, a0);
+    vst1q_u64(lanes + 2, a1);
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ n;
+    for (uint64_t lane : lanes) {
+        h = (h ^ lane) * 0xFF51AFD7ED558CCDull;
+        h ^= h >> 32;
+    }
+    return h;
+}
+#else
 uint64_t hash_bytes(const uint8_t *p, size_t n) {
     uint64_t h = 0x9E3779B97F4A7C15ull ^ n;
     size_t i = 0;
@@ -538,6 +584,7 @@ uint64_t hash_bytes(const uint8_t *p, size_t n) {
     }
     return h;
 }
+#endif
 
 // ---- The mesh cache (the game's thread) ---------------------------------------------------------
 struct CacheEntry {
@@ -548,6 +595,38 @@ struct CacheEntry {
     std::shared_ptr<const RdMeshData> mesh; // (null: refused)
 };
 std::unordered_map<uint32_t, CacheEntry> cache;
+
+#ifdef __vita__
+// ---- A part's meshes kept as a list (rd_meshes_from_blocks), the Vita only -------------------------------------
+// A look-up of one block costs a Vita 2.6 us (1.1 us with all of it in the cache), and a map's frame asks for
+// 4600: 5.9 ms of the 26 its game thread took for a vblank at map 9. So a part's list of meshes is kept, with a
+// sum of its blocks' first 0x80 bytes (each block's size, and the GS words the game's code writes: Model_SetTexture,
+// Model_SetBlockGsWords, Model_SetPrimBits). The list is given again without a look-up while that sum is the same,
+// but the blocks are looked up (and so hashed whole, as on every other host) one frame in 8, at the first call
+// after any mesh of the list ended, and at every call for 64 frames after a look-up gave another mesh than the
+// list had (a block that changes every frame, the water's, is then always looked up). So a change outside those
+// first bytes of a block that was still shows up to 8 frames late: NOT exact, unlike every other host.
+// KF4_ND_LISTS=0 looks every block up at every call.
+struct PartList {
+    bool used = false;
+    uint32_t key = 0, count = 0, format = 0, sum = 0, program = 0;
+    uint32_t checked = 0; // the frame its blocks were last looked up in
+    uint32_t changed = 0; // the frame a look-up last gave another mesh than it had
+    uint32_t stamp = 0;   // mesh_stamp then
+    std::vector<RdMesh> ids;
+};
+constexpr uint32_t PART_LISTS = 4096, ENDED_STAMPS = 16384;
+std::vector<PartList> part_lists(PART_LISTS);
+// a mesh id that ended (parsed again, or not asked for in 600 frames) stamps its place: a list with an id whose
+// place was stamped after the list was checked looks its blocks up again (another id of that place may have ended)
+std::vector<uint32_t> ended_stamps(ENDED_STAMPS);
+uint32_t mesh_stamp = 0;
+void mesh_ended(RdMesh id) {
+    ended_stamps[id % ENDED_STAMPS] = ++mesh_stamp;
+}
+#else
+void mesh_ended(RdMesh) {}
+#endif
 std::unordered_map<RdMesh, std::shared_ptr<const RdMeshData>> by_id; // (the meshes cache holds)
 RdMesh next_id = 1;
 
@@ -597,7 +676,13 @@ void dump_mesh(const RdMeshData &m) {
 }
 
 // ---- The side buffer ----------------------------------------------------------------------------
+#ifdef __vita__
+// (a frame's draws at a full map are a third of a megabyte: a Vita keeps few frames of them. The renderer is at most
+// two frames behind the game)
+const uint32_t SLOTS = 8;
+#else
 const uint32_t SLOTS = 128; // (a power of two: the 24-bit serial wraps onto the same slot)
+#endif
 struct Slot {
     uint32_t serial = 0;
     std::vector<RdDraw> draws;
@@ -605,7 +690,25 @@ struct Slot {
     std::vector<std::shared_ptr<const RdMeshData>> meshes;
     std::vector<RdCamera> cameras;
 };
-std::mutex slots_lock; // (the game's thread writes the slot of its frame; the GS's reads older ones)
+#ifdef __vita__
+// On a Vita the two threads meet at this lock some 1500 times a vblank at a full map, each time for a few words'
+// work, and a std::mutex that is held puts the other thread to sleep in the kernel: 1.8 ms a vblank at map 9
+// (2026-12-13). There the waiting thread spins, and gives its core up only when the holder seems to be off its own.
+struct SlotsLock {
+    std::atomic_flag held = ATOMIC_FLAG_INIT;
+    void lock() {
+        for (uint32_t spins = 0; held.test_and_set(std::memory_order_acquire); spins++) {
+            if (spins >= 4096) {
+                std::this_thread::yield();
+            }
+        }
+    }
+    void unlock() { held.clear(std::memory_order_release); }
+};
+#else
+using SlotsLock = std::mutex;
+#endif
+SlotsLock slots_lock; // (the game's thread writes the slot of its frame; the GS's reads older ones)
 Slot slots[SLOTS];
 uint32_t serial = 0; // the frame's (24 bits in a handle)
 uint32_t frame_count = 0;
@@ -662,6 +765,7 @@ extern "C" RdMesh rd_mesh_from_block(const void *block, uint32_t qwords, uint32_
     }
     CacheEntry &e = cache[key];
     if (e.mesh) {
+        mesh_ended(e.mesh->id);
         by_id.erase(e.mesh->id);
     }
     e.gen = want;
@@ -689,6 +793,88 @@ extern "C" RdMesh rd_mesh_from_block(const void *block, uint32_t qwords, uint32_
     return mesh->id;
 }
 
+extern "C" int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t key, RdVertexFormat fmt, RdMesh *meshes,
+                                     uint32_t *program) {
+    const uint8_t *block = static_cast<const uint8_t *>(first);
+#ifdef __vita__
+    static const bool lists = !getenv("KF4_ND_LISTS") || atoi(getenv("KF4_ND_LISTS")) != 0;
+    PartList *list = nullptr;
+    uint32_t sum = 0;
+    bool known = false;
+    if (lists && count != 0) {
+        // (two sums side by side: a multiply waits for the one before it)
+        uint32_t a = 0x9E3779B9u, b = 0x85EBCA6Bu;
+        const uint8_t *at = block;
+        for (uint32_t j = 0; j < count; j++) {
+            uint32_t words[32];
+            uint32_t qwc;
+            memcpy(&qwc, at, 4);
+            qwc &= 0xFFFF;
+            const uint32_t n = std::min<uint32_t>((qwc + 1) * 4, 32);
+            memcpy(words, at, n * 4);
+            for (uint32_t i = 0; i + 1 < n; i += 2) {
+                a = (a ^ words[i]) * 0x01000193u;
+                b = (b ^ words[i + 1]) * 0x01000193u;
+            }
+            at += size_t(qwc + 1) * 16;
+        }
+        sum = a ^ (b << 16 | b >> 16);
+        list = &part_lists[((key >> 4) * 2654435761u + uint32_t(fmt) * 0x9E3779B1u) >> 20];
+        known = list->used && list->key == key && list->count == count && list->format == uint32_t(fmt);
+        if (known && list->sum == sum && frame_count - list->changed > 64 && frame_count - list->checked < 16 &&
+            (list->checked == frame_count || ((frame_count + (key >> 4)) & 7) != 0)) {
+            bool live = true;
+            for (uint32_t j = 0; j < count && live; j++) {
+                live = int32_t(ended_stamps[list->ids[j] % ENDED_STAMPS] - list->stamp) <= 0;
+            }
+            if (live) {
+                memcpy(meshes, list->ids.data(), size_t(count) * sizeof(RdMesh));
+                *program = list->program;
+                rd_stats.mesh_hits += count;
+                return 1;
+            }
+        }
+    }
+#endif
+    const uint8_t *at = block;
+    for (uint32_t j = 0; j < count; j++) {
+        uint32_t qwc;
+        memcpy(&qwc, at, 4);
+        qwc &= 0xFFFF;
+        meshes[j] = rd_mesh_from_block(at + 0x10, qwc, key + uint32_t(at - block), RD_GEN_HASH, fmt);
+        if (meshes[j] == 0) {
+#ifdef __vita__
+            if (list) {
+                list->used = false;
+            }
+#endif
+            return 0;
+        }
+        at += size_t(qwc + 1) * 16;
+    }
+    *program = count ? rd_mesh_program(meshes[0]) : RD_PROGRAM_CONTINUE;
+#ifdef __vita__
+    if (list) {
+        bool same = known && memcmp(list->ids.data(), meshes, size_t(count) * sizeof(RdMesh)) == 0;
+        if (!known) {
+            list->changed = frame_count - 65; // (a list not kept before: taken as still)
+        } else if (!same) {
+            list->changed = frame_count;
+        }
+        list->used = true;
+        list->key = key;
+        list->count = count;
+        list->format = uint32_t(fmt);
+        list->sum = sum;
+        list->program = *program;
+        list->checked = frame_count;
+        list->stamp = mesh_stamp;
+        list->ids.assign(meshes, meshes + count);
+    }
+#endif
+    return 1;
+}
+
 extern "C" int rd_dump_enabled(void) {
     return dump.file() != nullptr;
 }
@@ -702,6 +888,9 @@ extern "C" void rd_dump_note(const char *line) {
 extern "C" void rd_mesh_touch(uint32_t key) {
     auto it = cache.find(key);
     if (it != cache.end()) {
+        if (it->second.mesh) {
+            mesh_ended(it->second.mesh->id); // (the next look-up parses it again: no list kept of it holds)
+        }
         it->second.touched = 1;
     }
 }
@@ -776,7 +965,7 @@ extern "C" uint64_t rd_begin_frame(void) {
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
     }
-    std::lock_guard<std::mutex> g(slots_lock);
+    std::lock_guard<SlotsLock> g(slots_lock);
     serial = next;
     frame_count++;
     if (dump.file()) { // (KF4_ND_DUMP: the frame before's counts, then this frame's serial)
@@ -797,6 +986,7 @@ extern "C" uint64_t rd_begin_frame(void) {
         for (auto it = cache.begin(); it != cache.end();) {
             if (frame_count - it->second.frame > 600) {
                 if (it->second.mesh) {
+                    mesh_ended(it->second.mesh->id);
                     by_id.erase(it->second.mesh->id);
                 }
                 it = cache.erase(it);
@@ -815,7 +1005,7 @@ extern "C" void rd_consumer_frame(uint64_t value) {
 }
 
 extern "C" uint32_t rd_camera(const RdCamera *c) {
-    std::lock_guard<std::mutex> g(slots_lock);
+    std::lock_guard<SlotsLock> g(slots_lock);
     Slot &s = slots[serial % SLOTS];
     if (!s.cameras.empty() && memcmp(&s.cameras.back(), c, sizeof(*c)) == 0) {
         return uint32_t(s.cameras.size() - 1);
@@ -825,7 +1015,7 @@ extern "C" uint32_t rd_camera(const RdCamera *c) {
 }
 
 extern "C" uint64_t rd_draw(const RdDraw *d, const RdMesh *meshes, uint32_t count) {
-    std::lock_guard<std::mutex> g(slots_lock);
+    std::lock_guard<SlotsLock> g(slots_lock);
     Slot &s = slots[serial % SLOTS];
     if (d->camera >= s.cameras.size()) {
         return 0;
@@ -898,7 +1088,7 @@ extern "C" uint64_t rd_pass(const RdPass *p) {
     d.kind = RD_KIND_PASS;
     d.program = RD_PROGRAM_PASS;
     pass_words(d, const_cast<RdPass &>(*p), true);
-    std::lock_guard<std::mutex> g(slots_lock);
+    std::lock_guard<SlotsLock> g(slots_lock);
     Slot &s = slots[serial % SLOTS];
     if (counted_serial != serial) {
         counted_serial = serial;
@@ -923,7 +1113,7 @@ extern "C" uint64_t rd_pass(const RdPass *p) {
 
 bool rd_fetch(uint64_t value, RdDraw &draw, RdCamera &camera, std::vector<std::shared_ptr<const RdMeshData>> &meshes) {
     uint32_t want = uint32_t(value >> 32) & 0xFFFFFF, index = uint32_t(value);
-    std::lock_guard<std::mutex> g(slots_lock);
+    std::lock_guard<SlotsLock> g(slots_lock);
     const Slot &s = slots[want % SLOTS];
     if (s.serial != want || index >= s.draws.size()) {
         rd_stats.lost++;
@@ -1080,7 +1270,7 @@ extern "C" void rd_capture_poll(RdCaptureEmit emit) {
     if (!capture.fresh && n == capture.drawn_seen) {
         return;
     }
-    std::lock_guard<std::mutex> g(slots_lock);
+    std::lock_guard<SlotsLock> g(slots_lock);
     uint32_t now = serial;
     if (capture.fresh) {
         // what the chain on its way to the GS can still name: the frames from the consumer's last mark
@@ -1151,7 +1341,7 @@ extern "C" int rd_replay_record(uint32_t type, const void *data, size_t size) {
     if ((size - at) / sizeof(Kf4GsNdCamera) < head.cameras) {
         return -1;
     }
-    std::lock_guard<std::mutex> g(slots_lock);
+    std::lock_guard<SlotsLock> g(slots_lock);
     Slot &s = slots[head.serial % SLOTS];
     if (s.serial != head.serial || head.first == 0) {
         s.serial = head.serial;

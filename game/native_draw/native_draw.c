@@ -98,23 +98,17 @@ static u32 current_camera(void) {
    a DMA REF of each block's qwords after its first; 0 if one cannot be drawn natively */
 static int part_meshes(ModelPart *part, RdMesh *meshes) {
     ModelPartData *data = EE_PTR(ModelPartData *, part->data_addr);
-    int j;
+    u32 program;
 
     if (part->data_count > ND_MAX_MESHES) {
         return 0;
     }
-    for (j = 0; j < part->data_count; j++) {
-        u32 qwc = *(u32 *)data & 0xFFFF;
-
-        meshes[j] = rd_mesh_from_block((const u8 *)data + 0x10, qwc, (u32)EE_WORD(data), RD_GEN_HASH, RD_VF_PACKED16);
-        if (meshes[j] == 0) {
-            return 0;
-        }
-        data = (ModelPartData *)((char *)data + (qwc + 1) * 16);
+    if (!rd_meshes_from_blocks(data, (u32)part->data_count, (u32)EE_WORD(data), RD_VF_PACKED16, meshes, &program)) {
+        return 0;
     }
     /* (the part's first block starts program 0x000 and its set-up, as the PS2 path's do: else its
        vertex matrix would be the part's before, which a draw of its own cannot say) */
-    return part->data_count == 0 || rd_mesh_program(meshes[0]) == 0;
+    return part->data_count == 0 || program == 0;
 }
 
 /* VU1's fixed block as Model_DrawPosed and Model_DrawPosedDepthByPart queue it ahead of the parts (their

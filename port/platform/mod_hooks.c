@@ -28,7 +28,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#else
+#elif !defined(__vita__) /* (no plugins there: nothing to look up or hook) */
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -58,6 +58,8 @@ void *port_mod_symbol(const char *name) {
     }
 #ifdef _WIN32
     return (void *)GetProcAddress(GetModuleHandleW(NULL), name); /* (the program exports its symbols) */
+#elif defined(__vita__)
+    return NULL;
 #else
     return dlsym(RTLD_DEFAULT, name); /* (linked with -rdynamic) */
 #endif
@@ -84,6 +86,9 @@ static int write_code(unsigned char *at, const unsigned char *bytes, size_t size
     VirtualProtect(at, size, old, &old);
     FlushInstructionCache(GetCurrentProcess(), at, size);
     return 1;
+#elif defined(__vita__)
+    (void)at, (void)bytes, (void)size;
+    return 0;
 #else
     long page = sysconf(_SC_PAGESIZE);
     uintptr_t first = (uintptr_t)at & ~(uintptr_t)(page - 1);

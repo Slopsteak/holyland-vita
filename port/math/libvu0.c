@@ -12,6 +12,19 @@
 #include "libvu0.h"
 #include "port/vu_float.h"
 
+#ifdef KF4_VU_FLOAT_CHECK /* (port/vu_float.h) */
+#include "port/host.h"
+#include "port/platform.h"
+void vu_float_check(const char *operation, uint32_t got, uint32_t want, uint32_t a, uint32_t b) {
+    uint32_t mode;
+
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(mode));
+    if (got != want || (mode & PORT_MXCSR_EE) != PORT_MXCSR_EE) {
+        PORT_FATAL("VU float %s: %08X, not %08X, from %08X and %08X (FPSCR %08X)", operation, got, want, a, b, mode);
+    }
+}
+#endif
+
 typedef float Vec[4];
 typedef float Mat[4][4];
 
@@ -130,19 +143,9 @@ void sceVu0Normalize(void *dst, void *src) {
 /* vmulax, vmadday, vmaddaz, vmaddw (xyzw): ACC = m0*x, ACC += m1*y, ACC += m2*z, r = ACC + m3*w, each
    product rounded before its sum */
 void sceVu0ApplyMatrix(void *dst, void *m, void *v) {
-    float (*a)[4] = m;
-    float *x = v;
-    Vec r;
-    float acc;
-    int i;
+    Vec acc;
 
-    for (i = 0; i < 4; i++) {
-        acc = Vu_FMul(a[0][i], x[0]);
-        acc = Vu_FAdd(acc, Vu_FMul(a[1][i], x[1]));
-        acc = Vu_FAdd(acc, Vu_FMul(a[2][i], x[2]));
-        r[i] = Vu_FAdd(acc, Vu_FMul(a[3][i], x[3]));
-    }
-    memcpy(dst, r, sizeof(r));
+    Vu_FTransform(dst, acc, m, v);
 }
 
 /* m0 applied to each row of m1 (the SDK loads m0 first, and reads each row of m1 before it stores that

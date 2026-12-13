@@ -88,12 +88,41 @@ std::span<const uint8_t> KnownUploads::rewrite(std::span<const uint8_t> feed, ui
     return out_;
 }
 
+// Whether the data is the block's kept copy
+bool KnownUploads::same_bytes(Block &b, std::span<const uint8_t> data) {
+#ifdef __vita__
+    // A Vita compares the 10 MB a frame of a full map far too slowly to do it at each send (a third of a frame's
+    // time; even a few bytes at 64 places of each block cost a tenth, in cache misses). The game builds its upload
+    // packets once, when a texture table is loaded, so there a block is looked at once in 128 names (about a frame
+    // at a full map): 16 bytes at each of 16 places spread over it, and the whole of it every 64th look (every 16th
+    // cost map 9 1.5 ms a vblank on the thread that paces it: 230 KB compared). A change to a texture's pixels is seen
+    // up to a frame late where a place has it, two seconds where none does.
+    // NOT exact, unlike every other host.
+    if (data.size() >= 4096) {
+        if (serial_ - b.last_checked < 128) {
+            return true;
+        }
+        b.last_checked = serial_;
+        if (b.named_times++ % 64 != 0) {
+            const size_t step = (data.size() - 16) / 15;
+            for (size_t i = 0; i < 16; i++) {
+                if (std::memcmp(b.bytes->data() + i * step, data.data() + i * step, 16) != 0) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+#endif
+    return std::memcmp(b.bytes->data(), data.data(), data.size()) == 0;
+}
+
 uint32_t KnownUploads::name(uint64_t key, std::span<const uint8_t> data) {
     serial_++;
     auto found = by_place_.find(key);
     if (found != by_place_.end()) {
         Block &b = found->second;
-        if (std::memcmp(b.bytes->data(), data.data(), data.size()) == 0) {
+        if (same_bytes(b, data)) {
             b.last_named = serial_;
             return b.id;
         }
@@ -138,7 +167,12 @@ void KnownUploads::let_go_past_cap(uint64_t keep_key) {
 namespace {
 
 pcr::KnownUploads &process_known_uploads() {
+#ifdef __vita__
+    // (a Vita has 512 MB in all: the copies kept of the game's upload blocks stay small)
+    static pcr::KnownUploads uploads(pcr::process_known_blocks(), size_t(24) << 20);
+#else
     static pcr::KnownUploads uploads(pcr::process_known_blocks());
+#endif
     return uploads;
 }
 

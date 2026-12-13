@@ -1,5 +1,5 @@
 diff --git a/src/game/effect/effect.c b/src/game/effect/effect.c
-index 90e91f38f9d06eaac8923dcaa62adf05aaf0a94d..088206d9e3e9acd41179e78f577e80aaf38c0b2c 100644
+index 90e91f38f9d06eaac8923dcaa62adf05aaf0a94d..3749ca1f96266dbf9e1a204122c201296274449c 100644
 --- a/src/game/effect/effect.c
 +++ b/src/game/effect/effect.c
 @@ -7,13 +7,12 @@
@@ -261,7 +261,13 @@ index 90e91f38f9d06eaac8923dcaa62adf05aaf0a94d..088206d9e3e9acd41179e78f577e80aa
      }
  }
  
-@@ -739,7 +739,7 @@ static void Effect_FindModelRecord(ModelInstance *model, int unused_arg1, int re
+@@ -734,12 +734,12 @@ static void Effect_FindModelRecord(ModelInstance *model, int unused_arg1, int re
+     int record_index;
+ 
+     model->found_record_id = 0;
+-    *(Uint128 *)model->found_record = 0;
++    *(Uint128 *)model->found_record = UINT128_LOW(0);
+     part = model->parts;
      for (part_index = 0; part_index < part_total; part_index++, part++) {
          int record_count = part->data_count;
  

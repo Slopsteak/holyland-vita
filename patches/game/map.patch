@@ -1,5 +1,5 @@
 diff --git a/src/game/map/map.c b/src/game/map/map.c
-index 965bb47ba25a27f088dbea3d51766e4139b20161..810148b367d90bd44d1356adc61c9cdd8b59becc 100644
+index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3ef23a7a0 100644
 --- a/src/game/map/map.c
 +++ b/src/game/map/map.c
 @@ -17,6 +17,7 @@
@@ -138,7 +138,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..810148b367d90bd44d1356adc61c9cdd
 -                record->model->draw_parts(record->model);
 -                if (Map_ClassifyRecordOnScreen(record, record->model) == 0) {
 -                    ModelScreen_CutClippedTriangles(record->model);
-+                if (Map_ClassifyRecordOnScreen(record, MAP_RECORD_MODEL(record)) == 0) {
++                if (Map_ClassifyRecordOnScreen(record, MAP_RECORD_MODEL(record)) == 0 && !(native && port_native_clips())) { /* PC: a renderer that cuts the native draw's triangles at the near plane itself */
 +                    FrameInterp_MarkFrameOnly(native); /* PC: the pieces are the frame's only (game/frame_interp.c) */
 +                    ModelScreen_CutClippedTriangles(MAP_RECORD_MODEL(record));
 +                    FrameInterp_MarkFrameOnly(0); /* PC */
@@ -201,7 +201,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..810148b367d90bd44d1356adc61c9cdd
 -                record->model->draw_parts(record->model);
 -                if (Map_ClassifyRecordOnScreen(record, record->model) == 0) {
 -                    ModelScreen_CutClippedTriangles(record->model);
-+                if (Map_ClassifyRecordOnScreen(record, MAP_RECORD_MODEL(record)) == 0) {
++                if (Map_ClassifyRecordOnScreen(record, MAP_RECORD_MODEL(record)) == 0 && !(native && port_native_clips())) { /* PC: a renderer that cuts the native draw's triangles at the near plane itself */
 +                    FrameInterp_MarkFrameOnly(native); /* PC: the pieces are the frame's only (game/frame_interp.c) */
 +                    ModelScreen_CutClippedTriangles(MAP_RECORD_MODEL(record));
 +                    FrameInterp_MarkFrameOnly(0); /* PC */

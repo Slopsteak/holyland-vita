@@ -41,6 +41,9 @@ void *port_gs_backend_context(void);
 #include "gs_api.h"
 #endif
 #include "known_uploads.h" /* (PcrImageRun; the calls only with the PC renderer) */
+#ifdef KF4_HAVE_VITA_GS
+#include "vita_gs.h" /* the PS Vita's renderer (port/gs/vita/, docs/port/VITA.md) */
+#endif
 
 #ifdef KF4_HAVE_PARALLEL_GS
 /* The name of the first key or mouse button an action is bound to, "" when none (main thread) */
@@ -107,6 +110,9 @@ typedef struct {
 static int backend; /* a renderer is up */
 static int have_gs; /* paraLLEl-GS is (--renderer gs) */
 static int have_pc; /* the PC renderer is (the default) */
+static int have_vita; /* the PS Vita's renderer is (port/gs/vita/) */
+static uint64_t vita_naming_ticks; /* --stats: the time in naming its uploads (known_uploads.h) */
+static uint64_t vita_gif_calls[4], vita_gif_bytes[4], vita_feed_ticks; /* --stats: port_gs_gif's calls and bytes by path, the time in the renderer */
 static VsyncRequest queue[VSYNC_QUEUE];
 static volatile uint64_t queue_head; /* written by the game thread */
 static volatile uint64_t queue_tail; /* written by the controller's thread */
@@ -130,7 +136,9 @@ static volatile int interp_cut_reset_asked; /* (port_gs_interp_cut_reset: the ga
 /* After a quick load or teleport: no cut, and the load's falling behind not judged */
 void port_gs_interp_cut_reset(void) {
     __atomic_store_n(&interp_cut_reset_asked, 1, __ATOMIC_RELEASE);
+#ifdef KF4_HAVE_PARALLEL_GS
     gsr_antialias_cut(); /* (the temporal anti-aliasing's history is of the place left) */
+#endif
 }
 
 /* KF4_INTERP_CUT=0 (measure): no cut, every picture between drawn however far behind the PC renderer falls (the
@@ -274,6 +282,15 @@ static void open_backend(void *unused) {
         port_options.native_draw &= pcr_native_kinds();
     }
     backend = have_gs || have_pc;
+#endif
+#ifdef KF4_HAVE_VITA_GS
+    /* the Vita's renderer takes every native kind: VU1 emulates none of them there */
+    have_vita = vita_gs_open();
+    if (have_vita && !port_options.native_draw_forced) {
+        port_options.native_draw = PORT_ND_ACCEPTED; /* (the default on a Vita: --native-draw off or a list changes it) */
+    }
+    port_options.native_draw = have_vita ? port_options.native_draw & vita_gs_native_kinds() : 0;
+    backend = have_vita;
 #endif
 }
 
@@ -754,7 +771,7 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
     uint32_t ee_address = 0;
 
     image_run_count = 0;
-    noting_image_runs = have_pc && known_uploads_wanted() && ee_ram_address_of(data, bytes, &ee_address);
+    noting_image_runs = (have_pc || have_vita) && known_uploads_wanted() && ee_ram_address_of(data, bytes, &ee_address);
     if (port_widescreen()) {
         /* a copy, squeezed (the game's packets are its own, and may be sent again) */
         static uint64_t *copy;
@@ -783,7 +800,7 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
     if (port_frame_interp() && backend) {
         port_interp_keep(path, data, bytes); /* --frame-rate 60 (port/platform/frame_interp.c) */
     }
-    if (port_whole_fields() && backend) {
+    if (port_whole_fields() && backend && !have_vita) { /* (not the Vita's renderer: it has no use for the copy) */
         port_field_frames_keep(path, data, bytes); /* the fields' screens whole (port/platform/field_frames.c) */
     }
 #ifdef KF4_HAVE_PARALLEL_GS
@@ -797,6 +814,27 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
         gsr_gif_named(path, named, named_bytes, bytes);
     } else if (have_pc) {
         gsr_gif(path, data, bytes);
+    }
+#endif
+#ifdef KF4_HAVE_VITA_GS
+    if (have_vita && image_run_count != 0) {
+        size_t named_bytes = 0;
+        uint64_t t0 = port_options.stats ? port_ticks() : 0;
+        const void *named = pcr_known_uploads_rewrite(data, bytes, ee_address, image_runs, image_run_count, &named_bytes);
+
+        vita_naming_ticks += port_options.stats ? port_ticks() - t0 : 0;
+        t0 = port_options.stats ? port_ticks() : 0;
+        vita_gs_gif(path, named, named_bytes);
+        vita_feed_ticks += port_options.stats ? port_ticks() - t0 : 0;
+        vita_gif_calls[path & 3]++;
+        vita_gif_bytes[path & 3] += named_bytes;
+    } else if (have_vita) {
+        uint64_t t0 = port_options.stats ? port_ticks() : 0;
+
+        vita_gs_gif(path, data, bytes);
+        vita_feed_ticks += port_options.stats ? port_ticks() - t0 : 0;
+        vita_gif_calls[path & 3]++;
+        vita_gif_bytes[path & 3] += bytes;
     }
 #endif
     if (port_options.stats) {
@@ -818,6 +856,12 @@ void port_gs_read_fifo(void *dst, uint32_t qwords) {
     }
     if (have_pc) {
         gsr_read_fifo(dst, qwords);
+        return;
+    }
+#endif
+#ifdef KF4_HAVE_VITA_GS
+    if (have_vita) {
+        vita_gs_read_fifo(dst, qwords);
         return;
     }
 #endif
@@ -1131,8 +1175,17 @@ int port_gs_native_draws_now(void) {
     return port_frame_rate_hz() <= 30 || port_interp_on_gpu();
 }
 
+int port_native_clips(void) {
+    return have_vita;
+}
+
 void port_gs_set_native_draw(int kinds) {
     port_options.native_draw = 0;
+#ifdef KF4_HAVE_VITA_GS
+    if (have_vita) {
+        port_options.native_draw = kinds & vita_gs_native_kinds();
+    }
+#endif
 #ifdef KF4_HAVE_PARALLEL_GS
     if (have_pc) {
         port_options.native_draw = kinds & pcr_native_kinds();
@@ -1141,6 +1194,11 @@ void port_gs_set_native_draw(int kinds) {
 }
 
 int port_gs_native_kinds(void) {
+#ifdef KF4_HAVE_VITA_GS
+    if (have_vita) {
+        return vita_gs_native_kinds();
+    }
+#endif
 #ifdef KF4_HAVE_PARALLEL_GS
     if (have_pc) {
         return pcr_native_kinds();
@@ -1198,6 +1256,13 @@ static void print_interp_left_out(void) {
 
 /* --stats: the PC renderer's, and the pictures between this thread left out */
 void port_gs_print_stats(void) {
+#ifdef KF4_HAVE_VITA_GS
+    if (have_vita) {
+        vita_gs_print_stats(stderr);
+        pcr_known_uploads_print(stderr);
+        fprintf(stderr, "[stats] vita gs: %.3f s naming uploads\n", (double)vita_naming_ticks / port_ticks_per_second());
+    }
+#endif
 #ifdef KF4_HAVE_PARALLEL_GS
     if (have_pc) {
         pcr_print_stats();
@@ -1223,8 +1288,17 @@ void port_gs_state_records(void (*emit)(uint32_t type, const void *data, size_t 
 static void close_gs(void *unused) {
     (void)unused;
     have_gs = 0;
+#ifdef KF4_HAVE_PARALLEL_GS
     port_gs_backend_close();
+#endif
 }
+
+#ifdef KF4_HAVE_VITA_GS
+static void close_vita(void *unused) {
+    (void)unused;
+    vita_gs_close();
+}
+#endif
 
 void port_gs_finish(void) {
     while (backend && port_gs_vsync_pending()) {
@@ -1238,6 +1312,11 @@ void port_gs_finish(void) {
     /* (the renderer's thread done before exit's handlers run: pcr_settle) */
     if (have_pc) {
         gsr_settle();
+    }
+#endif
+#ifdef KF4_HAVE_VITA_GS
+    if (have_vita) {
+        port_dmac_call(close_vita, NULL);
     }
 #endif
 }
@@ -1542,6 +1621,80 @@ void port_gs_run_vsync(void) {
     }
     if (port_gs_capture_armed) {
         port_gs_capture_vsync(request->privileged, request->field, request->vblank);
+    }
+#endif
+#ifdef KF4_HAVE_VITA_GS
+    if (have_vita) {
+        VsyncRequest *request = &queue[tail % VSYNC_QUEUE];
+
+        vita_gs_vsync(request->privileged, request->vblank);
+        if (port_options.stats) {
+            /* (KF4_VITA_GS_PACE=N: this thread's time in each of its jobs, a vblank, every N vblanks) */
+            static int every = -1;
+            static uint64_t count, gif_before, vu1_before, naming_before, wait_before, hashed_before, hits_before, draws_before;
+            static uint64_t calls_before[4], bytes_before[4], feed_before, parsed_before, work_before[12];
+            extern uint64_t port_dmac_work_ticks[12];
+
+            if (every < 0) {
+                every = getenv("KF4_VITA_GS_PACE") != NULL ? atoi(getenv("KF4_VITA_GS_PACE")) : 0;
+            }
+            if (every > 0 && ++count % (uint64_t)every == 0) {
+                double per = port_ticks_per_second() / 1000.0 * every;
+
+                fprintf(stderr, "[vita gs] vblank %llu: of a vblank, %.2f ms handing packets to the renderer (%.2f of them naming "
+                                "uploads), %.2f ms VU1; the game's thread waited %.2f ms for this one, and hashed %.0f KB of %.0f meshes for "
+                                "%.0f native draws, %.1f meshes parsed\n",
+                        (unsigned long long)count, (double)(port_stats.gif_ticks - gif_before) / per,
+                        (double)(vita_naming_ticks - naming_before) / per, (double)(port_stats.vu1_ticks - vu1_before) / per,
+                        (double)(port_stats.game_wait_ticks - wait_before) / per,
+                        (double)(rd_stats.hash_bytes - hashed_before) / 1024.0 / every,
+                        (double)(rd_stats.mesh_hits - hits_before) / every, (double)(rd_stats.draws - draws_before) / every,
+                        (double)(rd_stats.meshes_parsed - parsed_before) / every);
+                parsed_before = rd_stats.meshes_parsed;
+                fprintf(stderr, "[vita gs] vblank %llu: packets a vblank by path 1, 2, 3: %.0f (%.0f KB), %.0f (%.0f KB), %.0f (%.0f KB); "
+                                "%.2f ms of the hand-off inside the renderer\n",
+                        (unsigned long long)count, (double)(vita_gif_calls[1] - calls_before[1]) / every,
+                        (double)(vita_gif_bytes[1] - bytes_before[1]) / 1024.0 / every,
+                        (double)(vita_gif_calls[2] - calls_before[2]) / every,
+                        (double)(vita_gif_bytes[2] - bytes_before[2]) / 1024.0 / every,
+                        (double)(vita_gif_calls[3] - calls_before[3]) / every,
+                        (double)(vita_gif_bytes[3] - bytes_before[3]) / 1024.0 / every, (double)(vita_feed_ticks - feed_before) / per);
+                fprintf(stderr, "[vita gs] vblank %llu: the DMA thread's work a vblank: %.2f ms VIF1's transfers, %.2f ms GIF's, "
+                                "%.2f ms other channels', %.2f ms calls from the game, %.2f ms the GS's vsync\n",
+                        (unsigned long long)count, (double)(port_dmac_work_ticks[1] - work_before[1]) / per,
+                        (double)(port_dmac_work_ticks[2] - work_before[2]) / per,
+                        (double)(port_dmac_work_ticks[0] - work_before[0] + port_dmac_work_ticks[3] - work_before[3] +
+                                 port_dmac_work_ticks[4] - work_before[4] + port_dmac_work_ticks[5] - work_before[5] +
+                                 port_dmac_work_ticks[6] - work_before[6] + port_dmac_work_ticks[7] - work_before[7] +
+                                 port_dmac_work_ticks[8] - work_before[8] + port_dmac_work_ticks[9] - work_before[9]) / per,
+                        (double)(port_dmac_work_ticks[10] - work_before[10]) / per,
+                        (double)(port_dmac_work_ticks[11] - work_before[11]) / per);
+                memcpy(work_before, port_dmac_work_ticks, sizeof(work_before));
+                memcpy(calls_before, vita_gif_calls, sizeof(calls_before));
+                memcpy(bytes_before, vita_gif_bytes, sizeof(bytes_before));
+                feed_before = vita_feed_ticks;
+                hashed_before = rd_stats.hash_bytes;
+                hits_before = rd_stats.mesh_hits;
+                draws_before = rd_stats.draws;
+                wait_before = port_stats.game_wait_ticks;
+                gif_before = port_stats.gif_ticks;
+                vu1_before = port_stats.vu1_ticks;
+                naming_before = vita_naming_ticks;
+            }
+        }
+        while (dump_next < dump_count && dump_at[dump_next] < request->vblank) {
+            dump_next++;
+        }
+        if (dump_next < dump_count && dump_at[dump_next] == request->vblank) {
+            /* --dump-frames: the screen as it is, the whole 960x544 of it */
+            if (frame.rgba == NULL) {
+                frame.rgba = malloc(sizeof(uint32_t) * VITA_GS_WIDTH * VITA_GS_HEIGHT);
+            }
+            frame.width = VITA_GS_WIDTH;
+            frame.height = VITA_GS_HEIGHT;
+            vita_gs_read_screen(frame.rgba);
+            port_video_dump(&frame, request->vblank);
+        }
     }
 #endif
     if (port_options.stats) {

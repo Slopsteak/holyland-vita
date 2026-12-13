@@ -3942,6 +3942,12 @@ static uint32_t port_float_mode(uint32_t mode) {
     __asm__ volatile("mrs %0, fpcr" : "=r"(saved));
     __asm__ volatile("msr fpcr, %0" : : "r"((uint64_t)mode));
     return (uint32_t)saved;
+#elif defined(__arm__)
+    uint32_t saved; /* (FPSCR) */
+
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(saved));
+    __asm__ volatile("vmsr fpscr, %0" : : "r"(mode));
+    return saved;
 #else
     (void)mode;
     return 0;

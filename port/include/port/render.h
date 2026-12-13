@@ -55,6 +55,13 @@ typedef enum {
 /* block: the block's bytes (its first qword is the VIF stream's first); key: what identifies it
    (its EE address); returns 0 when the block is not something it can draw (rd_mesh_why says why) */
 RdMesh rd_mesh_from_block(const void *block, uint32_t qwords, uint32_t key, uint32_t gen, RdVertexFormat fmt);
+/* A part's blocks, one after another as the game keeps them (ModelPart.data_addr and data_count): each starts with a
+   qword whose low 16 bits are the qwords that follow it, the first of those the VIF stream's. meshes[j] is the j-th
+   block's mesh, as rd_mesh_from_block(block + 0x10, its qwords, key + its offset, RD_GEN_HASH, fmt) gives it; key is
+   the first block's EE address. Returns 0 at the first block refused (rd_mesh_why), else 1 with *program the first
+   mesh's (rd_mesh_program; RD_PROGRAM_CONTINUE with no block). On a Vita the list is kept between calls (render.cpp). */
+int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t key, RdVertexFormat fmt, RdMesh *meshes,
+                          uint32_t *program);
 /* the game wrote the block at key: the next rd_mesh_from_block parses it again (with a caller's gen) */
 void rd_mesh_touch(uint32_t key);
 /* why the last rd_mesh_from_block returned 0 (a constant string) */

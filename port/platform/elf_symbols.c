@@ -4,7 +4,7 @@
    xz-compressed ELF holding a .symtab, read the same way) when built with liblzma (KF4_HAVE_LZMA). The functions
    (STT_FUNC, STT_GNU_IFUNC, defined, at an address) are kept sorted by address, one a start, with their names
    copied: nothing of the file is kept. */
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__vita__)
 #define _POSIX_C_SOURCE 200809L
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -311,7 +311,7 @@ ElfSymbols *elf_symbols_parse(const uint8_t *bytes, size_t size) {
 }
 
 ElfSymbols *elf_symbols_load(const char *path) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__vita__)
     (void)path;
     return NULL;
 #else

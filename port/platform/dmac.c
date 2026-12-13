@@ -485,11 +485,20 @@ static ZoneId work_zone(const Work *work) {
     return ids[slot];
 }
 
+/* (--stats: this thread's time in each channel's transfers, 0 to 9, the calls from the game, 10, and the GS's vsync, 11) */
+uint64_t port_dmac_work_ticks[12];
+
 static void run_work(const Work *work) {
     ZoneId zone = port_zones_recording() ? work_zone(work) : ZONE_NONE;
     int zoned = zone != ZONE_NONE && port_zone_begin(zone);
+    uint64_t start = port_options.stats ? port_ticks() : 0;
 
     run_work_kind(work);
+    if (port_options.stats) {
+        port_dmac_work_ticks[work->kind == WORK_CHANNEL ? (work->channel >= 0 && work->channel < 10 ? work->channel : 0)
+                             : work->kind == WORK_CALL  ? 10
+                                                        : 11] += port_ticks() - start;
+    }
     if (zoned) {
         port_zone_end(zone);
     }
@@ -520,6 +529,9 @@ static void *dmac_thread(void *unused)
 
     (void)unused;
     port_name_thread("kf4-dma");
+#ifdef __vita__
+    port_host_float_begin(); /* (a Vita thread starts with denormals flushed and default NaNs, unlike other hosts') */
+#endif
     port_play_thread();
     for (;;) {
         Work work;
@@ -586,8 +598,13 @@ void port_dmac_game_sleeps(int sleeps) {
 
 void port_dmac_wait(int channel) {
     port_dmac_wake();
-    while (__atomic_load_n(chcr[channel], __ATOMIC_ACQUIRE) & CHCR_STR) {
-        cpu_relax();
+    if (__atomic_load_n(chcr[channel], __ATOMIC_ACQUIRE) & CHCR_STR) {
+        uint64_t start = port_ticks();
+
+        while (__atomic_load_n(chcr[channel], __ATOMIC_ACQUIRE) & CHCR_STR) {
+            cpu_relax();
+        }
+        port_stats.game_wait_ticks += port_ticks() - start;
     }
 }
 
@@ -606,8 +623,13 @@ uint32_t port_dmac_ends(uint32_t wanted) {
         }
         ends_reported[channel] = started;
         if (wanted & (1u << channel)) {
-            while (__atomic_load_n(&ends[channel], __ATOMIC_ACQUIRE) < started) {
-                cpu_relax();
+            if (__atomic_load_n(&ends[channel], __ATOMIC_ACQUIRE) < started) {
+                uint64_t start = port_ticks();
+
+                while (__atomic_load_n(&ends[channel], __ATOMIC_ACQUIRE) < started) {
+                    cpu_relax();
+                }
+                port_stats.game_wait_ticks += port_ticks() - start;
             }
             ended |= 1u << channel;
         }

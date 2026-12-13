@@ -17,6 +17,8 @@
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#elif defined(__vita__)
+#include "port/vita.h"
 #else
 #include <link.h>
 #endif
@@ -99,6 +101,15 @@ static void find_sections(void) {
 
     add_image_segments(&_mh_execute_header);
 }
+#elif defined(__vita__)
+static void find_sections(void) {
+    uintptr_t start, end;
+    int i;
+
+    for (i = 0; port_vita_segment(i, &start, &end); i++) {
+        add_region(start, end);
+    }
+}
 #else
 static int add_program_segments(struct dl_phdr_info *info, size_t size, void *data) {
     int i;
@@ -152,6 +163,10 @@ void port_address_add_module(const void *inside) {
     if (dladdr(inside, &info) && info.dli_fbase != NULL) {
         add_image_segments((const struct mach_header_64 *)info.dli_fbase);
     }
+}
+#elif defined(__vita__)
+void port_address_add_module(const void *inside) {
+    (void)inside; /* (no plugins there) */
 }
 #else
 static int add_module_segments(struct dl_phdr_info *info, size_t size, void *data) {

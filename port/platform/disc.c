@@ -140,6 +140,9 @@ static void open_image(const char *path) {
     if (opened != DISC_IMAGE_OK) {
         PORT_FATAL("cannot read the disc image %s: %s", path, disc_image_result_text(opened));
     }
+#ifdef __vita__
+    disc_image_open_large(image, path);
+#endif
     switch (iso9660_list(image, &disc_sectors, add_image_file, NULL)) {
     case ISO9660_OK:
         break;

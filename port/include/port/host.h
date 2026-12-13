@@ -49,6 +49,17 @@ EEWord ee_word_of(const void *ptr, const char *file, int line);
 /* The same, without the trap: 1 and the EEWord, or 0 for a pointer with none (the stack, the heap). */
 int ee_word_try(const void *ptr, EEWord *word);
 
+/* ---- 128-bit integers ------------------------------------------------------------------------
+   The game's Uint128 (common.h) with x in its first 32-bit word or its last, the others 0. A 32-bit computer's
+   compiler has no 128-bit integer: there Uint128 is a struct (patches32/). */
+#ifdef __SIZEOF_INT128__
+#define UINT128_LOW(x) ((unsigned __int128)(x))
+#define UINT128_TOP(x) ((unsigned __int128)(x) << 96)
+#else
+#define UINT128_LOW(x) ((Uint128){{(x), 0, 0, 0}})
+#define UINT128_TOP(x) ((Uint128){{0, 0, 0, (x)}})
+#endif
+
 /* ---- The scratchpad -------------------------------------------------------------------------
    The EE's 16 KB of fast RAM at 0x70000000. SPR(T, offset) is a pointer into it:
    ((f32 *)0x70000000) becomes SPR(f32 *, 0). */
@@ -272,6 +283,10 @@ int port_draw_distance_sky(void);
    PORT_GS_REG_NATIVE_DRAW (another address the GS does not have) naming a draw in the core's side
    buffer (port/include/port/render.h), and the renderer draws it. Off, the game is what it was. */
 int port_native_draw(int kind);
+/* 1 when the renderer cuts a native draw's triangles at the near plane itself (the PS Vita's, port/gs/vita/): the
+   game's own cutting of a map record's triangles on the CPU (ModelScreen_CutClippedTriangles) is then left out for
+   the records drawn natively. 0 with the other renderers, which draw the game's pieces. */
+int port_native_clips(void);
 #define PORT_GS_REG_NATIVE_DRAW 0x7B
 #define PORT_ND_MAP 0x1          /* map records (P1; in work: Map_DrawRecords, Map_DrawLateRecords) */
 #define PORT_ND_OBJECTS 0x2      /* map objects (P2-1: Model_DrawPosedWithAlpha) */

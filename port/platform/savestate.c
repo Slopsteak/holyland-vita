@@ -43,6 +43,9 @@
 #include <mach-o/loader.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#elif defined(__vita__)
+#include <pthread.h>
+#include <sys/stat.h>
 #else
 #include <link.h>
 #include <pthread.h>
@@ -384,6 +387,10 @@ static uint64_t compute_build_id(void) {
         }
     }
     return hash;
+}
+#elif defined(__vita__)
+static uint64_t compute_build_id(void) {
+    return 0; /* (no save states there: unavailable() below) */
 }
 #else
 static int hash_program(struct dl_phdr_info *info, size_t size, void *data) {

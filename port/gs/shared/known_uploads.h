@@ -116,7 +116,10 @@ private:
         uint32_t id = 0;
         KnownBlocks::Bytes bytes;
         uint64_t last_named = 0;
+        uint32_t named_times = 0; // (a Vita's: same_bytes)
+        uint64_t last_checked = 0;
     };
+    bool same_bytes(Block &b, std::span<const uint8_t> data);
     // The block for data at address: found again, or added (the old one at address let go)
     uint32_t name(uint64_t key, std::span<const uint8_t> data);
     void let_go_past_cap(uint64_t keep_key);

@@ -8,7 +8,7 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
-#else
+#elif !defined(__vita__)
 #include <dlfcn.h>
 #endif
 
@@ -321,6 +321,10 @@ static void *open_library(const char *path, char *why, size_t size) {
         snprintf(why, size, "Windows error %lu", (unsigned long)GetLastError());
     }
     return library;
+#elif defined(__vita__)
+    (void)path;
+    snprintf(why, size, "there are no plugins on the Vita");
+    return NULL;
 #else
     void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
 
@@ -334,6 +338,9 @@ static void *open_library(const char *path, char *why, size_t size) {
 static void *library_symbol(void *library, const char *name) {
 #ifdef _WIN32
     return (void *)GetProcAddress((HMODULE)library, name);
+#elif defined(__vita__)
+    (void)library, (void)name;
+    return NULL;
 #else
     return dlsym(library, name);
 #endif

@@ -495,7 +495,7 @@ index dc651861ba57f7abc0495d8b37d5b371669b79cc..7335eac362587a7748fd7ddda979019e
 +
  #endif
 diff --git a/src/game/ui/menu_draw.c b/src/game/ui/menu_draw.c
-index 02c6ee80fd8a424fd83c8e59cde4ced3ce4601c2..4e0fa8dde19b6c02e9d629547e881b4e86f7713b 100644
+index 02c6ee80fd8a424fd83c8e59cde4ced3ce4601c2..1f5708bfdabfed60e79950c988aba159e20ac1c9 100644
 --- a/src/game/ui/menu_draw.c
 +++ b/src/game/ui/menu_draw.c
 @@ -2,9 +2,17 @@
@@ -1752,7 +1752,7 @@ index 02c6ee80fd8a424fd83c8e59cde4ced3ce4601c2..4e0fa8dde19b6c02e9d629547e881b4e
      scratch->screen_points = part_work_buffer + 0x500;
      scratch->normals = part_work_buffer + 0xA00;
 -    *(Uint128 *)scratch->unk1A0 = 0x00000080000000000000000000000000;
-+    *(Uint128 *)scratch->unk1A0 = (Uint128)0x80 << 96;
++    *(Uint128 *)scratch->unk1A0 = UINT128_TOP(0x80);
      scratch->point_count = part->point_count;
      scratch->strip_count = part->strip_count;
      scratch->normal_count = part->normal_count;
@@ -1952,7 +1952,7 @@ index 02c6ee80fd8a424fd83c8e59cde4ced3ce4601c2..4e0fa8dde19b6c02e9d629547e881b4e
      scratch->screen_points = part_work_buffer + 0x500;
      scratch->normals = part_work_buffer + 0xA00;
 -    *(Uint128 *)scratch->unk1A0 = 0x00000080000000000000000000000000;
-+    *(Uint128 *)scratch->unk1A0 = (Uint128)0x80 << 96;
++    *(Uint128 *)scratch->unk1A0 = UINT128_TOP(0x80);
      scratch->point_count = part->point_count;
      scratch->strip_count = part->strip_count;
      scratch->normal_count = part->normal_count;
@@ -2148,7 +2148,7 @@ index 02c6ee80fd8a424fd83c8e59cde4ced3ce4601c2..4e0fa8dde19b6c02e9d629547e881b4e
      scratch->unkA0[2] = 128.0f;
      scratch->unkA0[3] = 128.0f;
 -    *(Uint128 *)scratch->unk1A0 = 0x00000080000000000000000000000000;
-+    *(Uint128 *)scratch->unk1A0 = (Uint128)0x80 << 96;
++    *(Uint128 *)scratch->unk1A0 = UINT128_TOP(0x80);
      scratch->point_count = part->point_count;
      scratch->strip_count = part->strip_count;
      scratch->normal_count = part->normal_count;

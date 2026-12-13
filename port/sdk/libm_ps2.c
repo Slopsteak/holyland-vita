@@ -56,7 +56,7 @@ int ps2_isnan(double x) {
    negative x, done in VU arithmetic, which is the EE FPU's (port/vu_float.h). */
 #include "port/vu_float.h"
 
-float ps2___ieee754_sqrtf(float x) {
+float ps2_sqrtf_by_bits(float x) {
     int32_t ix, s, q, m, t, i;
     uint32_t r;
     float z;
@@ -108,6 +108,29 @@ float ps2___ieee754_sqrtf(float x) {
     ix += (int32_t)((uint32_t)m << 23);
     memcpy(&z, &ix, 4);
     return z;
+}
+
+float ps2___ieee754_sqrtf(float x) {
+#ifdef __arm__
+    /* 32-bit ARM (a PS Vita): the same root from the float unit, for positive numbers that are not denormals. The
+       double's root, whichever way it was rounded, is on the true root's side of the middle between two floats (the
+       root of a 24-bit number is never that middle, nor within 2^-50 of it), so adding half a float's last bit and
+       cutting off rounds it to the nearest. libm_test compares every fraction. */
+    uint32_t bits;
+
+    memcpy(&bits, &x, 4);
+    if (bits - 0x00800000u < 0x7F000000u) {
+        double root;
+        uint64_t root_bits;
+
+        __asm__("vcvt.f64.f32 %P0, %1\n\tvsqrt.f64 %P0, %P0" : "=w"(root) : "t"(x));
+        memcpy(&root_bits, &root, 8);
+        bits = (uint32_t)((root_bits + (1u << 28)) >> 29) - ((1023u - 127u) << 23);
+        memcpy(&x, &bits, 4);
+        return x;
+    }
+#endif
+    return ps2_sqrtf_by_bits(x);
 }
 
 /* atanf: newlib's for |x| >= 2^34 adds atanhi[3] and atanlo[3] on the FPU at run time (rounding

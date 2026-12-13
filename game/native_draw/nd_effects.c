@@ -75,17 +75,10 @@ static u32 part_meshes(ModelPart *part, RdMesh *meshes, const char **why) {
     if (part->data_count == 0) {
         return 0x700 + 1; /* (nothing to draw: any program) */
     }
-    for (j = 0; j < part->data_count; j++) {
-        u32 qwc = *(u32 *)data & 0xFFFF;
-
-        meshes[j] = rd_mesh_from_block((const u8 *)data + 0x10, qwc, (u32)EE_WORD(data), RD_GEN_HASH, RD_VF_PACKED16);
-        if (meshes[j] == 0) {
-            *why = rd_mesh_why();
-            return 0;
-        }
-        data = (ModelPartData *)((char *)data + (qwc + 1) * 16);
+    if (!rd_meshes_from_blocks(data, (u32)part->data_count, (u32)EE_WORD(data), RD_VF_PACKED16, meshes, &program)) {
+        *why = rd_mesh_why();
+        return 0;
     }
-    program = rd_mesh_program(meshes[0]);
     if (program != 0x700 && program != 0x000) {
         *why = "a part whose first block does not start program 0x700 or 0x000";
         return 0;

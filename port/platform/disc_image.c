@@ -13,11 +13,18 @@
 #include "libchdr/cdrom.h"
 #include "libchdr/chd.h"
 
+#ifdef __vita__
+#include <psp2/io/fcntl.h>
+#endif
+
 #define NO_HUNK UINT32_MAX
 
 struct DiscImage {
     const struct Format *format;
     FILE *file;
+#ifdef __vita__
+    SceUID large; /* an ISO opened again with the system's calls: the C library's offsets stop at 2 GB */
+#endif
     char description[48];
     /* a CHD's */
     chd_file *chd;
@@ -60,6 +67,13 @@ static uint32_t iso_read(DiscImage *image, uint32_t lsn, uint32_t sectors, unsig
     size_t bytes = (size_t)sectors * DISC_IMAGE_SECTOR_SIZE;
     size_t got = 0;
 
+#ifdef __vita__
+    if (image->large > 0) {
+        int bytes_read = sceIoPread(image->large, out, bytes, (SceOff)lsn * DISC_IMAGE_SECTOR_SIZE);
+
+        got = bytes_read > 0 ? (size_t)bytes_read : 0;
+    } else
+#endif
     if (seek(image->file, (uint64_t)lsn * DISC_IMAGE_SECTOR_SIZE) == 0) {
         got = fread(out, 1, bytes, image->file);
     }
@@ -70,6 +84,11 @@ static uint32_t iso_read(DiscImage *image, uint32_t lsn, uint32_t sectors, unsig
 }
 
 static void iso_close(DiscImage *image) {
+#ifdef __vita__
+    if (image->large > 0) {
+        sceIoClose(image->large);
+    }
+#endif
     (void)image;
 }
 
@@ -242,6 +261,14 @@ DiscImageResult disc_image_open(FILE *file, DiscImage **out) {
     *out = image;
     return DISC_IMAGE_OK;
 }
+
+#ifdef __vita__
+void disc_image_open_large(DiscImage *image, const char *path) {
+    if (image->format->read == iso_read) {
+        image->large = sceIoOpen(path, SCE_O_RDONLY, 0);
+    }
+}
+#endif
 
 const char *disc_image_result_text(DiscImageResult result) {
     switch (result) {

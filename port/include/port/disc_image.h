@@ -34,6 +34,11 @@ typedef enum {
    the result is not DISC_IMAGE_OK. A file that is not a CHD is taken as an ISO image. */
 DiscImageResult disc_image_open(FILE *file, DiscImage **image);
 
+#ifdef __vita__
+/* After disc_image_open: an ISO over 2 GB read past the C library's reach, from its path */
+void disc_image_open_large(DiscImage *image, const char *path);
+#endif
+
 /* the player's words for a result: "the CHD is damaged ..." */
 const char *disc_image_result_text(DiscImageResult result);
 

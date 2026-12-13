@@ -63,10 +63,10 @@ index 8e32a4a39a2cb79ce7211af882d6e12e70b14f33..2a971d9fa0e2c2fef7e44185d4732ce5
      Vector_Subtract(offset, point, origin);
      return atan2f(offset[1], sqrtf(offset[0] * offset[0] + offset[2] * offset[2]));
 diff --git a/src/game/math/vu0.c b/src/game/math/vu0.c
-index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..c6903aca2e6046572f678d6cec7a4f885c264958 100644
+index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..17f0fbf9d50d9aa7fb09233f272b29f0e9769a28 100644
 --- a/src/game/math/vu0.c
 +++ b/src/game/math/vu0.c
-@@ -6,502 +6,393 @@
+@@ -6,502 +6,354 @@
  
  /* Copies one 16-byte vector (the same code as libvu0's sceVu0CopyVector). */
  void Vector_Copy(void *dst, void *src) {
@@ -166,10 +166,7 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..c6903aca2e6046572f678d6cec7a4f88
 -        "sqc2 $vf16, 0x0(%0)\n"
 -        : : "r"(screen), "r"(point) : "memory");
 +    Vu_Lqc2(16, point);
-+    Vu_MulA(VU_XYZW, 1, VF(16)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(16)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(16)[2]);
-+    Vu_Madd(VU_XYZW, 16, 4, VF(16)[3]);
++    Vu_FTransform(VF(16), ee_vu0.acc, VF(1), VF(16)); /* vmulax, vmadday, vmaddaz, vmaddw */
 +    Vu_Div(VF(0)[3], VF(16)[3]);
 +    Vu_MulBc(VU_XYZW, 26, 16, ee_vu0.q);
 +    Vu_Ftoi(VU_XYZW, 16, 26, 4);
@@ -206,10 +203,7 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..c6903aca2e6046572f678d6cec7a4f88
 -        "sqc2 $vf16, 0(%0)"
 -        : : "r"(screen), "r"(point));
 +    Vu_Lqc2(16, point);
-+    Vu_MulA(VU_XYZW, 1, VF(16)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(16)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(16)[2]);
-+    Vu_Madd(VU_XYZW, 16, 4, VF(16)[3]);
++    Vu_FTransform(VF(16), ee_vu0.acc, VF(1), VF(16)); /* vmulax, vmadday, vmaddaz, vmaddw */
 +    Vu_Div(VF(0)[3], VF(16)[3]);
 +    Vu_MulA(VU_W, 12, VF(0)[3]);
 +    Vu_Madd(VU_W, 26, 13, ee_vu0.q);
@@ -266,28 +260,19 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..c6903aca2e6046572f678d6cec7a4f88
 +    /* The EE interleaves the three points; each reads only its own registers, so one after the other leaves
 +       VU0 (vf16-vf18, vf26-vf28, ACC, Q) as the EE did. */
 +    Vu_Lqc2(16, point0);
-+    Vu_MulA(VU_XYZW, 1, VF(16)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(16)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(16)[2]);
-+    Vu_Madd(VU_XYZW, 16, 4, VF(16)[3]);
++    Vu_FTransform(VF(16), ee_vu0.acc, VF(1), VF(16)); /* vmulax, vmadday, vmaddaz, vmaddw */
 +    Vu_Div(VF(0)[3], VF(16)[3]);
 +    Vu_MulBc(VU_XYZW, 26, 16, ee_vu0.q);
 +    Vu_Ftoi(VU_XYZW, 16, 26, 4);
 +    Vu_Sqc2(screen0, 16);
 +    Vu_Lqc2(17, point1);
-+    Vu_MulA(VU_XYZW, 1, VF(17)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(17)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(17)[2]);
-+    Vu_Madd(VU_XYZW, 17, 4, VF(17)[3]);
++    Vu_FTransform(VF(17), ee_vu0.acc, VF(1), VF(17)); /* vmulax, vmadday, vmaddaz, vmaddw */
 +    Vu_Div(VF(0)[3], VF(17)[3]);
 +    Vu_MulBc(VU_XYZW, 27, 17, ee_vu0.q);
 +    Vu_Ftoi(VU_XYZW, 17, 27, 4);
 +    Vu_Sqc2(screen1, 17);
 +    Vu_Lqc2(18, point2);
-+    Vu_MulA(VU_XYZW, 1, VF(18)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(18)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(18)[2]);
-+    Vu_Madd(VU_XYZW, 18, 4, VF(18)[3]);
++    Vu_FTransform(VF(18), ee_vu0.acc, VF(1), VF(18)); /* vmulax, vmadday, vmaddaz, vmaddw */
 +    Vu_Div(VF(0)[3], VF(18)[3]);
 +    Vu_MulBc(VU_XYZW, 28, 18, ee_vu0.q);
 +    Vu_Ftoi(VU_XYZW, 18, 28, 4);
@@ -344,10 +329,7 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..c6903aca2e6046572f678d6cec7a4f88
 +    /* The EE interleaves the three points; each reads only its own registers, so one after the other leaves
 +       VU0 (vf16-vf18, vf26-vf28, ACC, Q) as the EE did. */
 +    Vu_Lqc2(16, point0);
-+    Vu_MulA(VU_XYZW, 1, VF(16)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(16)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(16)[2]);
-+    Vu_Madd(VU_XYZW, 16, 4, VF(16)[3]);
++    Vu_FTransform(VF(16), ee_vu0.acc, VF(1), VF(16)); /* vmulax, vmadday, vmaddaz, vmaddw */
 +    Vu_Div(VF(0)[3], VF(16)[3]);
 +    Vu_MulA(VU_W, 12, VF(0)[3]);
 +    Vu_Madd(VU_W, 26, 13, ee_vu0.q);
@@ -355,10 +337,7 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..c6903aca2e6046572f678d6cec7a4f88
 +    Vu_Ftoi(VU_XYZW, 16, 26, 4);
 +    Vu_Sqc2(screen0, 16);
 +    Vu_Lqc2(17, point1);
-+    Vu_MulA(VU_XYZW, 1, VF(17)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(17)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(17)[2]);
-+    Vu_Madd(VU_XYZW, 17, 4, VF(17)[3]);
++    Vu_FTransform(VF(17), ee_vu0.acc, VF(1), VF(17)); /* vmulax, vmadday, vmaddaz, vmaddw */
 +    Vu_Div(VF(0)[3], VF(17)[3]);
 +    Vu_MulA(VU_W, 12, VF(0)[3]);
 +    Vu_Madd(VU_W, 27, 13, ee_vu0.q);
@@ -366,10 +345,7 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..c6903aca2e6046572f678d6cec7a4f88
 +    Vu_Ftoi(VU_XYZW, 17, 27, 4);
 +    Vu_Sqc2(screen1, 17);
 +    Vu_Lqc2(18, point2);
-+    Vu_MulA(VU_XYZW, 1, VF(18)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(18)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(18)[2]);
-+    Vu_Madd(VU_XYZW, 18, 4, VF(18)[3]);
++    Vu_FTransform(VF(18), ee_vu0.acc, VF(1), VF(18)); /* vmulax, vmadday, vmaddaz, vmaddw */
 +    Vu_Div(VF(0)[3], VF(18)[3]);
 +    Vu_MulA(VU_W, 12, VF(0)[3]);
 +    Vu_Madd(VU_W, 28, 13, ee_vu0.q);
@@ -560,22 +536,10 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..c6903aca2e6046572f678d6cec7a4f88
 +    Vu_Lqc2(23, (u8 *)src + 0x10);
 +    Vu_Lqc2(24, (u8 *)src + 0x20);
 +    Vu_Lqc2(25, (u8 *)src + 0x30);
-+    Vu_MulA(VU_XYZW, 1, VF(22)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(22)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(22)[2]);
-+    Vu_Madd(VU_XYZW, 22, 4, VF(22)[3]);
-+    Vu_MulA(VU_XYZW, 1, VF(23)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(23)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(23)[2]);
-+    Vu_Madd(VU_XYZW, 23, 4, VF(23)[3]);
-+    Vu_MulA(VU_XYZW, 1, VF(24)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(24)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(24)[2]);
-+    Vu_Madd(VU_XYZW, 24, 4, VF(24)[3]);
-+    Vu_MulA(VU_XYZW, 1, VF(25)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(25)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(25)[2]);
-+    Vu_Madd(VU_XYZW, 25, 4, VF(25)[3]);
++    Vu_FTransform(VF(22), ee_vu0.acc, VF(1), VF(22)); /* vmulax, vmadday, vmaddaz, vmaddw */
++    Vu_FTransform(VF(23), ee_vu0.acc, VF(1), VF(23)); /* vmulax, vmadday, vmaddaz, vmaddw */
++    Vu_FTransform(VF(24), ee_vu0.acc, VF(1), VF(24)); /* vmulax, vmadday, vmaddaz, vmaddw */
++    Vu_FTransform(VF(25), ee_vu0.acc, VF(1), VF(25)); /* vmulax, vmadday, vmaddaz, vmaddw */
 +    Vu_Sqc2((u8 *)dst + 0x0, 22);
 +    Vu_Sqc2((u8 *)dst + 0x10, 23);
 +    Vu_Sqc2((u8 *)dst + 0x20, 24);
@@ -601,10 +565,7 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..c6903aca2e6046572f678d6cec7a4f88
 +    Vu_Lqc2(3, (u8 *)matrix + 0x20);
 +    Vu_Lqc2(4, (u8 *)matrix + 0x30);
 +    Vu_Lqc2(16, src);
-+    Vu_MulA(VU_XYZW, 1, VF(16)[0]);
-+    Vu_MaddA(VU_XYZW, 2, VF(16)[1]);
-+    Vu_MaddA(VU_XYZW, 3, VF(16)[2]);
-+    Vu_Madd(VU_XYZW, 16, 4, VF(16)[3]);
++    Vu_FTransform(VF(16), ee_vu0.acc, VF(1), VF(16)); /* vmulax, vmadday, vmaddaz, vmaddw */
 +    Vu_Sqc2(dst, 16);
  }
  

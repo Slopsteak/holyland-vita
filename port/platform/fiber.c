@@ -18,6 +18,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__vita__)
+#include "port/vita.h"
 #else
 #include <sys/mman.h>
 #endif
@@ -27,7 +29,11 @@
 #define FIBER_SLOT_SIZE 0x800000u
 #define FIBER_GAP 0x10000u
 /* where the slots go: far above anything the host puts in memory by itself */
+#if UINTPTR_MAX == 0xFFFFFFFFu
+#define FIBER_REGION ((uintptr_t)0x80000000u)
+#else
 #define FIBER_REGION ((uintptr_t)0x100100000000ull)
+#endif
 
 struct PortFiber {
     void *sp; /* while it is not running: where port_fiber_swap left its registers */
@@ -193,6 +199,43 @@ __asm__(".pushsection __TEXT,__text,regular,pure_instructions\n"
         ".popsection\n");
 #elif defined(__aarch64__)
 #error "port/platform/fiber.c: the AArch64 switch is written for arm64 macOS (Mach-O) only"
+#elif defined(__arm__)
+/* 32-bit ARM, hard float (AAPCS-VFP: the Vita, and Linux to test it): r4..r11, the return address and d8..d15 are
+   kept across a call, and FPSCR's modes, which stand for MXCSR's. A new fiber's frame has the trampoline as the return
+   address and the fiber in r4. Written in ARM state (a caller in Thumb gets there and back by the address's low bit). */
+#define SWAP_FRAME_SIZE 112 /* FPSCR, padded to 12, d8..d15 (64), r4..r11 (32), the return */
+#define SWAP_MXCSR_AT 0
+__asm__(".pushsection .text\n"
+        ".syntax unified\n"
+        ".arm\n"
+        ".p2align 2\n"
+        ".globl port_fiber_swap\n"
+        ".type port_fiber_swap, %function\n"
+        "port_fiber_swap:\n" /* r0: where to leave this fiber's sp, r1: the sp to resume */
+        "    push {r4-r11, lr}\n"
+        "    vpush {d8-d15}\n"
+        "    vmrs r3, fpscr\n"
+        "    sub sp, sp, #12\n"
+        "    str r3, [sp]\n"
+        "    str sp, [r0]\n"
+        "    mov sp, r1\n"
+        "    ldr r3, [sp]\n"
+        "    add sp, sp, #12\n"
+        "    vmsr fpscr, r3\n"
+        "    vpop {d8-d15}\n"
+        "    pop {r4-r11, pc}\n"
+        ".size port_fiber_swap, .-port_fiber_swap\n"
+        ".globl port_fiber_trampoline\n"
+        ".type port_fiber_trampoline, %function\n"
+        "port_fiber_trampoline:\n" /* a new fiber's first return lands here, the fiber in r4 */
+        "    mov r0, r4\n"
+        "    bl port_fiber_start\n"
+        "    udf #0\n"
+        ".size port_fiber_trampoline, .-port_fiber_trampoline\n"
+#ifdef __thumb__
+        ".thumb\n"
+#endif
+        ".popsection\n");
 #else
 #define SWAP_FRAME_SIZE 64 /* MXCSR and the control word (8), six registers, the return */
 #define SWAP_MXCSR_AT 0
@@ -272,6 +315,46 @@ void port_fiber_start(PortFiber *fiber) {
 }
 
 /* ---- The slots ------------------------------------------------------------------------------- */
+#ifdef __vita__
+/* The Vita's kernel ends a thread that makes a system call with its stack pointer outside its own stack (the dump's stop
+   reason 0x10006; Vita3K does not check). So the EE threads' stacks are cut from the first thread's own, which is made
+   large enough (vita.c): from its low end up, the host's part staying at the top. A slot's is cut when the slot is first
+   used, and again when a larger one is asked for (the few sizes the game uses: what is left behind is small). */
+static struct {
+    unsigned char *top;
+    size_t size;
+} slots[MAX_FIBERS];
+static unsigned char *region_next, *region_end;
+
+static void reserve_region(void) {
+    size_t size;
+
+    region = port_vita_fiber_stacks(&size);
+    if (region == NULL) {
+        PORT_FATAL("the thread's stack has no room for the EE threads' stacks");
+    }
+    region_next = region;
+    region_end = region + size;
+    region_fixed = 0;
+}
+
+static unsigned char *slot_top(int slot) {
+    return slots[slot].top;
+}
+
+static void commit_stack(int slot, size_t stack_size) {
+    if (slots[slot].size >= stack_size) {
+        return;
+    }
+    if ((size_t)(region_end - region_next) < stack_size) {
+        PORT_FATAL("no room for a %u KB stack for an EE thread: FIBER_STACKS (port/platform/vita.c) is too small",
+                   (unsigned)(stack_size >> 10));
+    }
+    region_next += stack_size;
+    slots[slot].top = region_next;
+    slots[slot].size = stack_size;
+}
+#else
 static void reserve_region(void) {
     size_t size = (size_t)MAX_FIBERS * FIBER_SLOT_SIZE;
 
@@ -311,6 +394,7 @@ static void commit_stack(int slot, size_t stack_size) {
     (void)stack_size;
 #endif
 }
+#endif
 
 int port_fiber_fixed(void) {
     if (region == NULL) {
@@ -328,7 +412,7 @@ PortFiber *port_fiber_create(size_t stack_size, void (*entry)(void *), void *arg
     unsigned char *top;
     uint64_t *frame;
     uint32_t mxcsr;
-#if !defined(__aarch64__)
+#if !defined(__aarch64__) && !defined(__arm__)
     uint16_t control;
 #endif
     int slot;
@@ -365,7 +449,7 @@ PortFiber *port_fiber_create(size_t stack_size, void (*entry)(void *), void *arg
     /* the frame port_fiber_swap pops: the EE's float mode and the host's x87 control word, the fiber
        in r12, the trampoline */
     mxcsr = port_ee_mxcsr();
-#if !defined(__aarch64__)
+#if !defined(__aarch64__) && !defined(__arm__)
     __asm__ volatile("fnstcw %0" : "=m"(control));
 #endif
     top = slot_top(slot);
@@ -379,6 +463,10 @@ PortFiber *port_fiber_create(size_t stack_size, void (*entry)(void *), void *arg
     frame[0] = (uint64_t)(uintptr_t)fiber;                   /* x19 */
     frame[11] = (uint64_t)(uintptr_t)port_fiber_trampoline; /* x30 (x29, the frame chain's end, stays 0) */
     frame[20] = mxcsr;                                       /* FPCR: the EE's float mode */
+#elif defined(__arm__)
+    ((uint32_t *)frame)[0] = mxcsr;                                        /* FPSCR: the EE's float mode */
+    ((uint32_t *)frame)[19] = (uint32_t)(uintptr_t)fiber;                  /* r4 */
+    ((uint32_t *)frame)[27] = (uint32_t)(uintptr_t)port_fiber_trampoline; /* the return */
 #elif defined(_WIN32)
     frame[20] = (uint64_t)mxcsr | ((uint64_t)control << 32); /* at 160 and 164 */
     frame[21] = (uint64_t)(uintptr_t)(top - stack_size);      /* DeallocationStack */

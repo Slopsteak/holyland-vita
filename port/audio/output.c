@@ -13,7 +13,12 @@
    stopping and starting. The game's calls to the driver take the same lock and happen at the device's
    current frame. What the game reads back then depends on how far the device has played, so a run is
    not repeatable to the frame: the tests use the game's clock. If the device stops asking for sound
-   for half a second, the game's clock takes over for the rest of the run. */
+   for half a second, the game's clock takes over for the rest of the run.
+
+   A PS Vita (no SDL) has the device's clock only: a thread of its own renders the SPU2 and hands the frames
+   to the Vita's sound output, which paces it (vita_audio_thread). There it is also a matter of speed: the
+   SPU2 takes 5 ms of each vblank, and on the game's clock the game's thread renders it while the thread
+   that draws waits for the next frame (docs/port/VITA.md). A run on the game's clock has no sound there. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +32,11 @@
 
 #ifdef KF4_HAVE_SDL
 #include <SDL3/SDL.h>
+#endif
+#ifdef __vita__
+#include <psp2/audioout.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #endif
 
 #ifdef _WIN32
@@ -88,6 +98,18 @@ static unsigned stats_dry;
 static unsigned stats_drops;
 static uint64_t stats_frames;
 #endif
+#ifdef __vita__
+#define VITA_FRAMES 256 /* what the sound output takes at a time: 5.3 ms */
+#define VITA_PIECE 64   /* what is rendered at a time with the lock held: 0.4 ms of the Vita's CPU */
+static uint64_t tick_due_x64;
+static pthread_t vita_thread;
+static int vita_thread_started;
+static volatile int vita_stop;
+static int vita_port = -1; /* the sound output's port; -1: no output, the thread keeps time by the clock */
+static int vita_silent;    /* KF4_VITA_AUDIO_SILENT=1: the output is opened and paces the thread, and gets silence */
+static uint64_t vita_sent; /* the frames the thread made, and the time it ran: printed at the end */
+static double vita_seconds;
+#endif
 
 static void wav_put32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)v;
@@ -112,7 +134,7 @@ void port_audio_set_volume(float gain) {
     device_gain = gain <= 0.0f ? 0 : gain >= 1.0f ? 0x10000 : (int32_t)(gain * 65536.0f + 0.5f);
 }
 
-#ifdef KF4_HAVE_SDL
+#if defined(KF4_HAVE_SDL) || defined(__vita__)
 /* Scales frames for the device (the WAV dump keeps the sound as made) */
 static void apply_volume(int16_t *frames, int count) {
     int32_t gain = device_gain;
@@ -186,6 +208,109 @@ static void fall_back_to_game_clock(void) {
 }
 #endif
 
+#ifdef __vita__
+/* The Vita's sound thread: as device_callback, but it asks itself. A piece at a time is rendered with the lock held,
+   so that the game's calls to the driver wait for one piece at most; a full buffer goes to the sound output, whose
+   call returns when the output has room for the next: that is the pace. */
+static void *vita_audio_thread(void *unused) {
+    static int16_t out[VITA_FRAMES * 2];
+    uint64_t start = sceKernelGetProcessTimeWide();
+    uint64_t began = start;
+    uint64_t sent = 0;
+
+    (void)unused;
+    while (!vita_stop) {
+        int done = 0;
+
+        while (done < VITA_FRAMES) {
+            uint64_t now_x64;
+            int count = VITA_FRAMES - done < VITA_PIECE ? VITA_FRAMES - done : VITA_PIECE;
+
+            port_audio_lock();
+            now_x64 = spu2_time() * 64u;
+            if (tick_due_x64 <= now_x64) {
+                sd_set_time_render();
+                fsiopsnd_tick_device();
+                tick_due_x64 += TICK_FRAMES_X64;
+                port_audio_unlock();
+                continue;
+            }
+            if ((tick_due_x64 - now_x64 + 63u) / 64u < (uint64_t)count) {
+                count = (int)((tick_due_x64 - now_x64 + 63u) / 64u);
+            }
+            spu2_render(out + done * 2, count);
+            port_audio_unlock();
+            done += count;
+        }
+        sent += VITA_FRAMES;
+        if (wav != NULL) { /* (--audio-dump with KF4_AUDIO_DEVICE_CLOCK: what the output is given, as made) */
+            fwrite(out, 4, VITA_FRAMES, wav);
+            wav_frames += VITA_FRAMES;
+        }
+        if (vita_port >= 0) {
+            if (vita_silent) {
+                memset(out, 0, sizeof(out));
+            } else {
+                apply_volume(out, VITA_FRAMES);
+            }
+            sceAudioOutOutput(vita_port, out);
+        } else {
+            /* no output: by the clock, never more than a buffer ahead of it */
+            uint64_t due = start + sent * 1000000u / SPU2_RATE;
+            uint64_t now = sceKernelGetProcessTimeWide();
+
+            if (due > now) {
+                sceKernelDelayThread((SceUInt)(due - now));
+            } else if (now - due > 100000u) {
+                start = now - sent * 1000000u / SPU2_RATE; /* (held up: no catching up) */
+            }
+        }
+    }
+    vita_sent = sent;
+    vita_seconds = (double)(sceKernelGetProcessTimeWide() - began) / 1e6;
+    return NULL;
+}
+
+/* The sound thread and the output, when the run is on the device's clock: the rule is the other hosts' (not with a
+   pad script, --fast, a WAV dump or a recording, unless KF4_AUDIO_DEVICE_CLOCK is set). --no-audio with
+   KF4_AUDIO_DEVICE_CLOCK runs the thread with no output, to time the game as it is played without a sound. */
+static void vita_open(void) {
+    int forced = getenv("KF4_AUDIO_DEVICE_CLOCK") != NULL;
+    int pull = (port_options.audio_dump == NULL && port_options.input == NULL && !port_options.fast &&
+                port_options.record_input == NULL && !port_options.no_audio) ||
+               forced;
+
+    if (port_options.headless || !pull) {
+        return;
+    }
+    vita_silent = getenv("KF4_VITA_AUDIO_SILENT") != NULL;
+    if (!port_options.no_audio) {
+        vita_port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, VITA_FRAMES, SPU2_RATE, SCE_AUDIO_OUT_MODE_STEREO);
+        if (vita_port < 0) {
+            fprintf(stderr, "[audio] no sound output: sceAudioOutOpenPort gave %08x\n", (unsigned)vita_port);
+            vita_port = -1;
+        } else if (vita_silent) {
+            int none[2] = { 0, 0 };
+
+            sceAudioOutSetVolume(vita_port, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, none);
+        }
+    }
+    device_clock = 1;
+    sd_set_clock(1, 0);
+    tick_due_x64 = TICK_FRAMES_X64;
+    vita_stop = 0;
+    if (pthread_create(&vita_thread, NULL, vita_audio_thread, NULL) != 0) {
+        fprintf(stderr, "[audio] the sound thread did not start; the sound follows the game's clock, without an output\n");
+        device_clock = 0;
+        sd_set_clock(0, 0);
+        return;
+    }
+    vita_thread_started = 1;
+    fprintf(stderr, "[audio] the SPU2 on its own thread, %s\n",
+            vita_port < 0 ? "with no sound output" : vita_silent ? "the sound output given silence" : "to the sound output");
+}
+#endif
+
 static void open_outputs(void) {
     if (port_options.audio_dump != NULL) {
         uint8_t header[44];
@@ -198,6 +323,9 @@ static void open_outputs(void) {
         wav_header(header, 0);
         fwrite(header, 1, sizeof(header), wav);
     }
+#ifdef __vita__
+    vita_open();
+#endif
 #ifdef KF4_HAVE_SDL
     stats_on = getenv("KF4_AUDIO_STATS") != NULL;
     if (!port_options.headless && !port_options.no_audio) {
@@ -291,6 +419,19 @@ static void output(const int16_t *frames, int count) {
 }
 
 void port_audio_finish(void) {
+#ifdef __vita__
+    if (vita_thread_started) {
+        vita_stop = 1;
+        pthread_join(vita_thread, NULL);
+        vita_thread_started = 0;
+        fprintf(stderr, "[audio] the sound thread made %.1f s of sound in %.1f s\n", (double)vita_sent / SPU2_RATE,
+                vita_seconds);
+    }
+    if (vita_port >= 0) {
+        sceAudioOutReleasePort(vita_port);
+        vita_port = -1;
+    }
+#endif
     if (wav != NULL) {
         uint8_t header[44];
 
@@ -343,6 +484,11 @@ void port_audio_sync(uint64_t now) {
             }
             return;
         }
+    }
+#endif
+#ifdef __vita__
+    if (device_clock) {
+        return; /* (the sound thread renders) */
     }
 #endif
     target = (int64_t)(now / AUDIO_EE_CYCLES_PER_FRAME) + frame_offset;

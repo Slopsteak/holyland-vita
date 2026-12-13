@@ -1,0 +1,36 @@
+/* The PS Vita's renderer (port/gs/vita/vita_gs.cpp, docs/port/VITA.md): the GS's input drawn by the Vita's own
+   graphics chip through GXM. Called by port/platform/gs.c, on the DMA controller's thread alone. */
+#ifndef PORT_GS_VITA_VITA_GS_H
+#define PORT_GS_VITA_VITA_GS_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define VITA_GS_WIDTH 960
+#define VITA_GS_HEIGHT 544
+
+/* Opens the screen and compiles the first shaders. 0: no renderer (the reason is in the log) */
+int vita_gs_open(void);
+void vita_gs_close(void);
+/* A GIF transfer, as port_gs_gif has it (with the known uploads named: port/gs/shared/known_uploads.h) */
+void vita_gs_gif(int path, const void *data, size_t bytes);
+/* The game's read of the GS's FIFO after a local to host transfer */
+void vita_gs_read_fifo(void *dst, uint32_t qwords);
+/* A vblank: privileged is the GS's privileged registers (PMODE at 0, DISPFB1 at 0x70, DISPFB2 at 0x90) */
+void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank);
+/* The picture on the screen now, VITA_GS_WIDTH x VITA_GS_HEIGHT pixels of R, G, B, A bytes (waits for the chip) */
+void vita_gs_read_screen(uint32_t *rgba);
+/* The --native-draw kinds it takes (port/include/port/host.h's PORT_ND_*) */
+int vita_gs_native_kinds(void);
+void vita_gs_print_stats(FILE *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

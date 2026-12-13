@@ -1,0 +1,82 @@
+#!/bin/sh
+# Puts out/vita/kf4.vpk on a Vita that runs vitacompanion, runs it with the options given and prints its log
+# (docs/port/VITA.md).
+#   VITA_IP=<address> tools/vita_run.sh [--limit SECONDS] --fast --headless --frames 600 ...
+# An option NAME=value is an environment variable for the game. The disc image has to be on the Vita already, at
+# ux0:data/holyland/kf4.iso. KEEP_APP=1 runs the app already there, without sending it again. VITA_BUILD=out/<folder>
+# sends another build. After the run the app is started again to wait on a black screen (see the end); "--quit" alone
+# closes it.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+ip=${VITA_IP:?the address vitacompanion shows on the Vita}
+ftp=ftp://$ip:1337/ux0:
+title=HOLY00001
+if [ "${1:-}" = "--quit" ]; then # the app closed (the black screen between runs with it): the Vita goes to standby by itself
+    printf '%s\n' "quit $title" | nc -w 5 "$ip" 1338
+    exit 0
+fi
+limit=600
+if [ "${1:-}" = "--limit" ]; then
+    limit=$2
+    shift 2
+fi
+work=$root/out/vita_run
+rm -rf "$work"
+mkdir -p "$work"
+
+say() { # a command to the Vita
+    printf '%s\n' "$1" | nc -w 5 "$ip" 1338
+}
+send() { # a file, to a path under ux0:
+    curl -q -sS --connect-timeout 10 --ftp-create-dirs -T "$1" "$ftp/$2"
+}
+
+say "quit $title" || true
+sleep 2
+if [ -n "${KEEP_APP:-}" ]; then
+    echo "KEEP_APP: running the app already on the Vita, not this build" >&2
+else
+    unzip -q "$root/${VITA_BUILD:-out/vita}/kf4.vpk" -d "$work/app"
+    if curl -q -s --connect-timeout 10 -l "$ftp/app/$title/" | grep -q eboot.bin; then
+        send "$work/app/eboot.bin" "app/$title/eboot.bin"
+    else # the first time: installed from an unpacked folder
+        (cd "$work/app" && find . -type f) | sed 's|^\./||' | while read -r file; do
+            send "$work/app/$file" "data/holyland_app/$file"
+        done
+        say "promote ux0:data/holyland_app"
+        sleep 5
+    fi
+    for pad in "$root"/tests/*.pad; do
+        send "$pad" "data/holyland/$(basename "$pad")"
+    done
+fi
+: > "$work/args.txt"
+for option in "$@"; do
+    echo "$option" >> "$work/args.txt"
+done
+echo "[vita] not started" > "$work/log.txt"
+send "$work/args.txt" data/holyland/args.txt
+send "$work/log.txt" data/holyland/log.txt
+say "screen on"
+say "launch $title"
+waited=0
+while [ $waited -lt "$limit" ]; do
+    sleep 5
+    waited=$((waited + 5))
+    curl -q -s --connect-timeout 10 -o "$work/log.txt" "$ftp/data/holyland/log.txt" || continue
+    if grep -q '^\[vita\] end\|^\[fatal\]' "$work/log.txt"; then
+        break
+    fi
+done
+cat "$work/log.txt"
+[ $waited -lt "$limit" ] || echo "no end after $limit seconds"
+# Until the next run the app waits on a black screen and keeps the Vita awake (port/platform/vita.c): the home screen
+# is a still picture, and a Vita in standby locks. VITA_LEAVE=1 leaves the home screen; "tools/vita_run.sh --quit"
+# closes the app later.
+if [ -z "${VITA_LEAVE:-}" ]; then
+    say "quit $title" || true
+    sleep 3
+    echo "KF4_VITA_WAIT=1" > "$work/wait.txt"
+    send "$work/wait.txt" data/holyland/args.txt
+    say "launch $title"
+fi

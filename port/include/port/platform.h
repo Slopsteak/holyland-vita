@@ -268,6 +268,7 @@ typedef struct {
     uint64_t vu1_hle_ticks; /* and their share of vu1_ticks */
     uint64_t vu1_cycles;  /* VU1's own clock (stalls included): two runs that timed the same agree */
     uint64_t path1_hash;  /* of every packet VU1's XGKICK sent: two runs that drew the same agree */
+    uint64_t game_wait_ticks; /* the game's thread waiting for the DMA controller's (KF4_TIME_VBLANKS) */
 } PortStats;
 extern PortStats port_stats;
 
@@ -314,6 +315,13 @@ void port_int_divide_init(void);
 #define PORT_MXCSR_EE 0x01C00000u /* FPCR: round toward zero, flush to zero */
 #define PORT_MXCSR_HOST 0u        /* FPCR: round to nearest, denormals */
 #define PORT_MXCSR_FLAGS 0u
+#elif defined(__arm__)
+/* 32-bit ARM (the Vita, and Linux to test it): the same modes at the same bits of FPSCR, which the VFP unit's
+   operations follow. NEON's do not (always to nearest, denormals flushed): the compiler gives float maths to NEON only
+   with -funsafe-math-optimizations, which nothing here is built with. FPSCR has flags too. */
+#define PORT_MXCSR_EE 0x01C00000u /* FPSCR: round toward zero, flush to zero */
+#define PORT_MXCSR_HOST 0u        /* FPSCR: round to nearest, denormals */
+#define PORT_MXCSR_FLAGS 0xF800009Fu
 #else
 #define PORT_MXCSR_EE 0xFFC0u   /* exceptions masked, round toward zero, FTZ, DAZ */
 #define PORT_MXCSR_HOST 0x1F80u /* exceptions masked, round to nearest */
@@ -345,6 +353,18 @@ static inline uint32_t port_host_float_begin(void) {
 }
 static inline void port_host_float_end(uint32_t saved) {
     __asm__ volatile("msr fpcr, %0" : : "r"((uint64_t)saved));
+}
+#elif defined(__arm__)
+/* the same with FPSCR */
+static inline uint32_t port_host_float_begin(void) {
+    uint32_t saved;
+
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(saved));
+    __asm__ volatile("vmsr fpscr, %0" : : "r"(PORT_MXCSR_HOST));
+    return saved;
+}
+static inline void port_host_float_end(uint32_t saved) {
+    __asm__ volatile("vmsr fpscr, %0" : : "r"(saved));
 }
 #else
 static inline uint32_t port_host_float_begin(void) {

@@ -1,0 +1,2993 @@
+// The PS Vita's renderer (vita_gs.h, docs/port/VITA.md): the GS's input drawn by the Vita's graphics chip through GXM.
+//
+// What reaches it is what reaches the PC renderer: the GIF's packets through the GIF front end (pcr_gif.h), with the
+// game's models as native draws (port/include/port/render.h) instead of VU1's output. A native draw of VU1's program
+// 0x000 (the maps, the sky, objects, items) is drawn here from its mesh, kept in the chip's memory, by a vertex shader
+// that does the program's maths: the vertex matrix, the three lights and the ambient, the point lights, the fog. The
+// chip cuts triangles at the edges of the view itself, so nothing here follows VU1's own clipping. The GIF's own
+// primitives (the HUD, the menus, the clears) are drawn as the triangles and sprites they are. The textures are the
+// texture store's (pcr_textures.h), palette textures kept as indices with their CLUT as the chip's palette.
+//
+// The skinned models (program 0x280: the creatures and people) are native draws too, of a shader of their own
+// (draw_skinned).
+//
+// Nothing here is exact to the GS: no game logic reads what is drawn. Not drawn yet (counted, --stats): the effects
+// (program 0x700), the shadows (0x5A0), the reflection and its water, the screen passes,
+// draws into anything but the two frames shown, uploads into a frame, points and lines, mipmaps.
+//
+// One GXM scene is one of the game's frames: opened at the first draw into a frame's buffer, ended when a vblank
+// shows that buffer. All of it runs on the DMA controller's thread.
+#include "vita_gs.h"
+
+#include <psp2/display.h>
+#include <psp2/gxm.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
+#include <array>
+#include <malloc.h>
+#include <new>
+#include <vitashark.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <memory>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "../../render/render_internal.hpp"
+#include "../shared/known_uploads.h"
+#include "../shared/gsn_vram.h"
+#include "../shared/pcr_gif.h"
+#include "../shared/pcr_textures.h"
+
+extern "C" {
+#include "port/host.h"
+}
+
+namespace {
+
+using namespace pcr;
+
+constexpr uint32_t SCREEN_W = VITA_GS_WIDTH, SCREEN_H = VITA_GS_HEIGHT, SCREEN_STRIDE = 1024;
+constexpr float GS_W = 640.0f, GS_H = 448.0f; // the game's frame
+constexpr float VIEW_W = 726.0f;              // the frame's 4:3 on a screen 544 down
+constexpr int SCREENS = 3;
+constexpr uint32_t GS_BLOCKS = 16384; // the GS's memory, in 256-byte blocks
+constexpr uint32_t FRAME_BLOCKS = 640 * 448 * 4 / 256; // a frame's 256-byte blocks of the GS's memory
+constexpr uint32_t MESH_BYTES = 24u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES = 1u << 20;
+constexpr int PRIM_ARENAS = 3;
+constexpr uint32_t MESH_VERTEX = 28, PRIM_VERTEX = 32, SKIN_VERTEX = 64;
+
+uint64_t now_us() {
+    return sceKernelGetProcessTimeWide();
+}
+
+// A GXM call's answer: the first few errors of each call go to the log
+int checked(int err, const char *what) {
+    static int logged;
+    if (err < 0 && logged < 40) {
+        logged++;
+        fprintf(stderr, "[vita gs] %s: 0x%08x\n", what, unsigned(err));
+    }
+    return err;
+}
+
+uint32_t bits(uint64_t v, uint32_t at, uint32_t n) {
+    return uint32_t(v >> at) & ((1u << n) - 1u);
+}
+
+uint64_t mix(uint64_t h, uint64_t v) {
+    h = (h ^ v) * 0xFF51AFD7ED558CCDull;
+    return h ^ (h >> 32);
+}
+
+uint64_t hash_words(const uint32_t *p, size_t n) {
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ n;
+    for (size_t i = 0; i + 1 < n; i += 2) {
+        h = mix(h, uint64_t(p[i]) | uint64_t(p[i + 1]) << 32);
+    }
+    return h;
+}
+
+// ---- The chip's memory ------------------------------------------------------------------------------
+struct Arena {
+    uint8_t *base = nullptr;
+    uint32_t size = 0, used = 0;
+    void *take(uint32_t bytes, uint32_t align) {
+        uint32_t at = (used + align - 1) & ~(align - 1);
+        if (at + bytes > size) {
+            return nullptr;
+        }
+        used = at + bytes;
+        return base + at;
+    }
+};
+
+void *gpu_block(SceKernelMemBlockType type, uint32_t size, uint32_t attributes) {
+    uint32_t align = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW ? 256u * 1024u : 4096u;
+    void *base = nullptr;
+    size = (size + align - 1) & ~(align - 1);
+    SceUID uid = sceKernelAllocMemBlock("kf4_gpu", type, size, nullptr);
+    if (uid < 0 || sceKernelGetMemBlockBase(uid, &base) < 0) {
+        fprintf(stderr, "[vita gs] no block of %u bytes (0x%08x)\n", size, unsigned(uid));
+        return nullptr;
+    }
+    int err = sceGxmMapMemory(base, size, SceGxmMemoryAttribFlags(attributes));
+    if (err < 0) {
+        fprintf(stderr, "[vita gs] a block of %u bytes not mapped (0x%08x)\n", size, unsigned(err));
+        return nullptr;
+    }
+    return base;
+}
+
+void *usse_block(uint32_t size, bool vertex, unsigned int *offset) {
+    void *base = nullptr;
+    size = (size + 4095u) & ~4095u;
+    SceUID uid = sceKernelAllocMemBlock("kf4_usse", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, size, nullptr);
+    if (uid < 0 || sceKernelGetMemBlockBase(uid, &base) < 0) {
+        return nullptr;
+    }
+    int err = vertex ? sceGxmMapVertexUsseMemory(base, size, offset) : sceGxmMapFragmentUsseMemory(base, size, offset);
+    return err < 0 ? nullptr : base;
+}
+
+void *patcher_alloc(void *, SceSize size) {
+    return malloc(size);
+}
+void patcher_free(void *, void *p) {
+    free(p);
+}
+
+// ---- The shaders (Cg, compiled on the Vita by its own compiler module through vitaShaRK, and kept as files) -----------
+// A native draw of program 0x000: port/render/shaders/vu1_000_maths.h in plain floats. aPos is the vertex's position
+// as VU1 memory has it; uM0-3 the rows of the vertex matrix taken on to the chip's clip space; the lights' dots, the
+// colours and the point lights as lit_colour's. The fog is made per pixel from w (vTex.z), which is right for a
+// triangle the chip cuts at the near plane too.
+const char *const mesh_vertex_source = R"(
+uniform float4 uM0;
+uniform float4 uM1;
+uniform float4 uM2;
+uniform float4 uM3;
+uniform float4 uL0;
+uniform float4 uL1;
+uniform float4 uL2;
+uniform float4 uC0;
+uniform float4 uC1;
+uniform float4 uC2;
+uniform float4 uAmb;
+uniform float4 uTex;
+#if PL
+uniform float4 uPP[4];
+uniform float4 uPC[4];
+#endif
+#if WAVE
+uniform float4 uWave[16];
+#endif
+void main(float4 aPos, float4 aNrm, float2 aSt, float4 aCol,
+          out float4 vPos : POSITION, out float4 vCol : COLOR0, out float4 vTex : TEXCOORD0) {
+    vPos = float4(dot(uM0, aPos), dot(uM1, aPos), dot(uM2, aPos), dot(uM3, aPos));
+    float3 n = aNrm.xyz * 0.000244140625;
+    float3 d = max(float3(dot(uL0.xyz, n), dot(uL1.xyz, n), dot(uL2.xyz, n)), 0.0);
+    float3 c = min((uC0.xyz * d.x + uC1.xyz * d.y + uC2.xyz * d.z + uAmb.xyz) * aCol.xyz, 255.0);
+#if PL
+    for (int i = 0; i < 4; i++) {
+        float3 dd = uPP[i].xyz - aPos.xyz;
+        float att = 1.0 - dot(dd, dd) * uPP[i].w;
+        c = min(c + max(uPC[i].xyz * att, 0.0), 255.0);
+    }
+#endif
+    vCol = float4(c, aCol.w) * 0.00392156862745;
+    float2 st = aSt;
+#if WAVE
+    st = st + uWave[(int)aNrm.w].xy;
+    st = st - 65536.0 * floor((st + 32768.0) * 0.0000152587890625);
+#endif
+    vTex = float4(st * uTex.xy, dot(uM3, aPos), 1.0);
+}
+)";
+
+// A native draw of program 0x280, the skinned models (port/render/shaders/vu1_280_maths.h in plain floats): a vertex
+// is placed and lit by one of two matrix sets, the part's (0) or its parent's (1). Its colour is
+// the lights' times the draw's tint. VU1's is u = (the batch's first colour) * scale + bias, carried on from vertex
+// to vertex; the game's models all have a scale of 0 (Model_Init's, never written again), so here it is the bias
+// alone, and a draw with another scale is counted (--stats). The alpha is the vertex's by uScale.w, plus uBias.w.
+// The point lights are in the space of a set of their own, with the first set's falloff. aCol.w is twice the
+// vertex's set plus the point lights' set. SPHERE: the
+// second pass (the shine), its texture place from the normal turned by the set's sphere matrix, white with the
+// alpha of the batch's second vertex (aSt.w).
+const char *const skin_vertex_source = R"(
+uniform float4 uM[8];
+uniform float4 uL[6];
+uniform float4 uC0;
+uniform float4 uC1;
+uniform float4 uC2;
+uniform float4 uAmb;
+uniform float4 uTex;
+uniform float4 uScale;
+uniform float4 uBias;
+uniform float4 uSph[4];
+#if PL
+uniform float4 uPP[8];
+uniform float4 uPC[4];
+#endif
+void main(float4 aPos, float4 aNrm, float4 aSt, float4 aCol,
+          out float4 vPos : POSITION, out float4 vCol : COLOR0, out float4 vTex : TEXCOORD0) {
+    float4 p = aPos;
+    float sets = floor(aCol.w * 0.5 + 0.25);
+    int s = (int)sets;
+    float w = dot(uM[s * 4 + 3], p);
+    vPos = float4(dot(uM[s * 4], p), dot(uM[s * 4 + 1], p), dot(uM[s * 4 + 2], p), w);
+#if SPHERE
+    vCol = float4(1.0, 1.0, 1.0, min(aSt.w * uScale.w + uBias.w, 255.0) * 0.00392156862745);
+    float2 st = float2(dot(uSph[s * 2].xyz, aNrm.xyz), dot(uSph[s * 2 + 1].xyz, aNrm.xyz)) * 0.5 + 0.5;
+    vTex = float4(st * uTex.xy, w, 1.0);
+#else
+    float3 d = max(float3(dot(uL[s * 3].xyz, aNrm.xyz), dot(uL[s * 3 + 1].xyz, aNrm.xyz), dot(uL[s * 3 + 2].xyz, aNrm.xyz)), 0.0);
+    float3 lit = uC0.xyz * d.x + uC1.xyz * d.y + uC2.xyz * d.z + uAmb.xyz;
+    float3 c = min(lit * uBias.xyz, 255.0);
+#if PL
+    int ps = (int)(aCol.w - sets * 2.0 + 0.25) * 4;
+    for (int i = 0; i < 4; i++) {
+        float3 dd = uPP[ps + i].xyz - aPos.xyz;
+        float att = 1.0 - dot(dd, dd) * uPP[i].w;
+        c = min(c + max(uPC[i].xyz * att, 0.0), 255.0);
+    }
+#endif
+    vCol = float4(c, min(aSt.z * uScale.w + uBias.w, 255.0)) * 0.00392156862745;
+    vTex = float4(aSt.xy * uTex.xy, w, 1.0);
+#endif
+}
+)";
+
+// The GIF's own primitives: placed on the CPU
+const char *const prim_vertex_source = R"(
+void main(float4 aPos, float3 aTex, float4 aCol,
+          out float4 vPos : POSITION, out float4 vCol : COLOR0, out float4 vTex : TEXCOORD0) {
+    vPos = aPos;
+    vCol = aCol;
+    vTex = float4(aTex, 1.0);
+}
+)";
+
+// The GS's pixel: the texture function (TFX, TCC), the alpha test, the fog; alpha leaves as the blend's factor
+// (the GS's 0x80 is 1). Colours are 0 to 1 for the GS's 0 to 255.
+const char *const fragment_source = R"(
+#if TME
+uniform sampler2D uTexture;
+#endif
+uniform float4 uFogCol;
+uniform float4 uAlpha;
+uniform float4 uFogAB;
+float4 main(float4 vCol : COLOR0, float4 vTex : TEXCOORD0) : COLOR {
+    float4 c = vCol;
+#if TME
+    float4 t = tex2D(uTexture, vTex.xy);
+#if TFX == 0
+    c.xyz = t.xyz * vCol.xyz * 1.9921875;
+#if TCC
+    c.w = t.w * vCol.w * 1.9921875;
+#endif
+#elif TFX == 1
+    c.xyz = t.xyz;
+#if TCC
+    c.w = t.w;
+#endif
+#elif TFX == 2
+    c.xyz = t.xyz * vCol.xyz * 1.9921875 + vCol.w;
+#if TCC
+    c.w = t.w + vCol.w;
+#endif
+#else
+    c.xyz = t.xyz * vCol.xyz * 1.9921875 + vCol.w;
+#if TCC
+    c.w = t.w;
+#endif
+#endif
+#endif
+#if AT
+    if ((c.w - uAlpha.x) * uAlpha.y < 0.0) {
+        discard;
+    }
+#endif
+#if FOG == 1
+    c.xyz = lerp(uFogCol.xyz, c.xyz, saturate(vTex.z));
+#elif FOG == 2
+    c.xyz = lerp(uFogCol.xyz, c.xyz, saturate(uFogAB.x + uFogAB.y / vTex.z));
+#endif
+#if AFIX
+    c.w = uAlpha.z;
+#else
+    c.w = c.w * 1.9921875;
+#endif
+    return saturate(c);
+}
+)";
+
+void shark_log(const char *msg, shark_log_level level, int line) {
+    fprintf(stderr, "[vita gs] shader %s, line %d: %s\n", level == SHARK_LOG_ERROR ? "error" : "note", line, msg);
+}
+
+bool shark_up = false, shark_failed = false;
+
+// A shader's program: from its file if this source was compiled before, else compiled now and kept
+const SceGxmProgram *compile(const std::string &source, shark_type type) {
+    char path[128];
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    for (char c : source) {
+        h = (h ^ uint8_t(c)) * 0x100000001B3ull;
+    }
+    snprintf(path, sizeof(path), "ux0:data/holyland/shaders/%016llx.gxp", (unsigned long long)h);
+    if (FILE *f = fopen(path, "rb")) {
+        fseek(f, 0, SEEK_END);
+        long size = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        void *kept = size > 0 ? malloc(size_t(size)) : nullptr;
+        bool read = kept && fread(kept, 1, size_t(size), f) == size_t(size);
+        fclose(f);
+        if (read && sceGxmProgramCheck(static_cast<const SceGxmProgram *>(kept)) >= 0) {
+            return static_cast<const SceGxmProgram *>(kept);
+        }
+        free(kept);
+    }
+    if (!shark_up && !shark_failed) {
+        int err = shark_init("ur0:data/libshacccg.suprx");
+        if (err < 0) {
+            err = shark_init_simple("ur0:data/libshacccg.suprx");
+        }
+        if (err < 0) {
+            fprintf(stderr, "[vita gs] the shader compiler did not start (0x%08x): ur0:data/libshacccg.suprx is needed\n",
+                    unsigned(err));
+            shark_failed = true;
+        } else {
+            shark_install_log_cb(shark_log);
+            shark_up = true;
+        }
+    }
+    if (!shark_up) {
+        return nullptr;
+    }
+    uint32_t size = uint32_t(source.size());
+    uint64_t t0 = now_us();
+    SceGxmProgram *made = shark_compile_shader(source.c_str(), &size, type);
+    if (!made) {
+        fprintf(stderr, "[vita gs] a shader did not compile\n");
+        shark_clear_output();
+        return nullptr;
+    }
+    void *kept = malloc(size);
+    memcpy(kept, made, size);
+    shark_clear_output();
+    sceIoMkdir("ux0:data/holyland/shaders", 0777);
+    if (FILE *f = fopen(path, "wb")) {
+        fwrite(kept, 1, size, f);
+        fclose(f);
+    }
+    fprintf(stderr, "[vita gs] a shader compiled in %.1f ms (%u bytes)\n", double(now_us() - t0) / 1000.0, size);
+    return static_cast<const SceGxmProgram *>(kept);
+}
+
+struct VertexProgram {
+    const SceGxmProgram *gxp = nullptr;
+    SceGxmVertexProgram *program = nullptr;
+    const SceGxmProgramParameter *m[4] = {}, *l[3] = {}, *c[3] = {}, *amb = nullptr, *tex = nullptr, *pp = nullptr,
+                                 *pc = nullptr, *wave = nullptr;
+    // (the skinned models': the two sets' matrix rows and light rows, the tint, the sphere matrices' rows)
+    const SceGxmProgramParameter *sets = nullptr, *set_lights = nullptr, *scale = nullptr, *bias = nullptr, *sphere = nullptr;
+};
+
+struct FragmentShader {
+    SceGxmShaderPatcherId id = nullptr;
+    const SceGxmProgram *gxp = nullptr;
+    const SceGxmProgramParameter *fogcol = nullptr, *alpha = nullptr, *fogab = nullptr;
+    bool uniforms = false, failed = false;
+};
+
+struct FragmentProgram {
+    SceGxmFragmentProgram *program = nullptr;
+    FragmentShader *shader = nullptr;
+};
+
+// Fragment shader variants (the bits of a variant's number)
+enum : uint32_t { F_TME = 1, F_TFX = 2 /* two bits */, F_TCC = 8, F_AT = 16, F_FOG = 32 /* two bits */, F_AFIX = 128 };
+
+// ---- What a draw needs of the GS's registers ----------------------------------------------------------
+struct Bound {
+    uint64_t epoch = 0;
+    bool ok = false;
+    SceGxmTexture texture;
+    float sx = 1.0f, sy = 1.0f; // (a texture coordinate of the GS's, 0 to 1 over TW and TH, to the kept texture's)
+    float w = 1.0f, h = 1.0f;   // the kept texture's size
+};
+
+// The blocks of the GS's memory a rectangle of pixels is in, and whether it is whole blocks
+struct Blocks {
+    std::vector<uint16_t> at;
+    bool whole = false;
+};
+
+// An upload that still owns blocks (Renderer::uploaded): what the store is given when a texture needs it
+struct Sent {
+    uint32_t token = 0, live = 0, block = 0xFFFFFFFFu;
+    bool applied = false; // the store has it
+    // (a copy inside the GS's memory, Renderer::local_copy: no bytes; and the entries it reads, which stay for it
+    // though they own no block any more, `held` counting those that wait for this one)
+    bool copy = false;
+    uint32_t held = 0;
+    uint32_t rect = 0; // (an upload over parts of blocks: its place, Renderer::uploaded)
+    std::vector<uint32_t> needs;
+    TransferRegisters t;
+    std::shared_ptr<const std::vector<uint8_t>> bytes; // (until applied)
+    size_t size = 0;
+};
+
+struct Setup {
+    bool draw = false;
+    int screen = -1;
+    uint32_t variant = 0, blend = 0;
+    SceGxmDepthFunc zfunc = SCE_GXM_DEPTH_FUNC_ALWAYS;
+    bool zwrite = false;
+    float alpha[4] = {0, 1, 1, 0}, fogcol[4] = {0, 0, 0, 0};
+    const Bound *texture = nullptr;
+    float zmax = 65535.0f, ofx = 0, ofy = 0;
+};
+
+struct Screen {
+    uint8_t *pixels = nullptr;
+    SceGxmColorSurface surface;
+    SceGxmSyncObject *sync = nullptr;
+    uint32_t fbp = 0xFFFFFFFFu;
+    bool drawn = false; // a scene ended on it since it was last put on the screen
+    uint64_t used = 0;
+};
+
+struct DisplayData {
+    void *address;
+};
+
+void display_callback(const void *data) {
+    SceDisplayFrameBuf buffer;
+    memset(&buffer, 0, sizeof(buffer));
+    buffer.size = sizeof(buffer);
+    buffer.base = static_cast<const DisplayData *>(data)->address;
+    buffer.pitch = SCREEN_STRIDE;
+    buffer.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    buffer.width = SCREEN_W;
+    buffer.height = SCREEN_H;
+    sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
+}
+
+struct Run {
+    uint32_t batch = 0;                  // its first batch, whose A+D writes and PRIM are every batch's of the run
+    uint32_t first_index = 0, index_count = 0;
+    // The box around its vertices in the mesh's own space, one for each matrix set its vertices use (sets' bits; a
+    // mesh of program 0x000 has the first alone): least x, y, z then most while it is made, its middle then half
+    // its size once the mesh is finished (centred). Not cullable: a vertex whose w is not 1.
+    float box[2][6] = {{0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
+    uint8_t sets = 0;
+    bool cullable = true;
+
+    void add(int set, float x, float y, float z) {
+        float *b = box[set];
+        if (!(sets & (1 << set))) {
+            sets |= uint8_t(1 << set);
+            b[0] = b[3] = x;
+            b[1] = b[4] = y;
+            b[2] = b[5] = z;
+            return;
+        }
+        b[0] = std::min(b[0], x);
+        b[1] = std::min(b[1], y);
+        b[2] = std::min(b[2], z);
+        b[3] = std::max(b[3], x);
+        b[4] = std::max(b[4], y);
+        b[5] = std::max(b[5], z);
+    }
+};
+
+// least and most to middle and half size
+inline void centred(float box[6]) {
+    for (int i = 0; i < 3; i++) {
+        float least = box[i], most = box[i + 3];
+        box[i] = (least + most) * 0.5f;
+        box[i + 3] = (most - least) * 0.5f;
+    }
+}
+
+// The edges of the view as planes in a mesh's own space, for a vertex matrix and a window on the GS's screen
+// (Renderer::view_planes): a point p of the mesh is inside plane k when n[k].xyz . p + n[k].w is 0 or more. The
+// four sides of the window, then the eye's own plane (w above 0). a: the planes' normals without their signs.
+struct ViewPlanes {
+    float n[5][4], a[5][3];
+    uint64_t offsets[2] = {~uint64_t(0), ~uint64_t(0)}; // the XYOFFSETs the window was made from
+
+    // a box (middle, half size) wholly outside one of the planes: nothing of it is in the view
+    bool outside(const float box[6]) const {
+        for (int k = 0; k < 5; k++) {
+            if (n[k][0] * box[0] + n[k][1] * box[1] + n[k][2] * box[2] + n[k][3] + a[k][0] * box[3] + a[k][1] * box[4] +
+                    a[k][2] * box[5] < 0.0f) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+struct GpuMesh {
+    bool ok = false;
+    uint8_t *vertices = nullptr;
+    uint16_t *indices = nullptr;
+    std::vector<Run> runs;
+    // For a mesh wholly out of view (draw_native, draw_skinned): the boxes around all its runs', and what its runs'
+    // register writes leave behind, as register and value pairs: every write to TEX0, TEX2 and TEXCLUT in order (a
+    // palette load depends on the ones before it) but a repeat of the one before, then the last value of each other
+    // register. fogcol: a run writes the draw's FOGCOL first.
+    float box[2][6] = {{0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
+    uint8_t sets = 0;
+    bool cullable = true, fogcol = false;
+    std::vector<uint64_t> net;
+
+    void finish(const RdMeshData &m) {
+        std::vector<uint64_t> textures, others;
+        auto write = [&](uint64_t reg, uint64_t value) {
+            if (reg == gs_reg::tex0_1 || reg == gs_reg::tex0_2 || reg == gs_reg::tex2_1 || reg == gs_reg::tex2_2 ||
+                reg == gs_reg::texclut) {
+                size_t n = textures.size();
+                if (n < 2 || textures[n - 2] != reg || textures[n - 1] != value) {
+                    textures.push_back(reg);
+                    textures.push_back(value);
+                }
+                return;
+            }
+            for (size_t i = 0; i < others.size(); i += 2) {
+                if (others[i] == reg) {
+                    others[i + 1] = value;
+                    return;
+                }
+            }
+            others.push_back(reg);
+            others.push_back(value);
+        };
+        for (const Run &run : runs) {
+            const RdBatch &b = m.batches[run.batch];
+            fogcol = fogcol || b.start != RD_PROGRAM_CONTINUE;
+            for (size_t i = 0; i + 1 < b.ad.size(); i += 2) {
+                write(b.ad[i], b.ad[i + 1]);
+            }
+            write(gs_reg::prim, (b.tag[0] >> 47) & 0x7FF);
+            if (b.sphere) {
+                for (size_t i = 0; i + 1 < b.ad2.size(); i += 2) {
+                    write(b.ad2[i], b.ad2[i + 1]);
+                }
+                write(gs_reg::prim, (b.tag2[0] >> 47) & 0x7FF);
+            }
+            cullable = cullable && run.cullable;
+            for (int set = 0; set < 2; set++) {
+                if (!(run.sets & (1 << set))) {
+                    continue;
+                }
+                float *to = box[set];
+                const float *from = run.box[set];
+                if (!(sets & (1 << set))) {
+                    sets |= uint8_t(1 << set);
+                    memcpy(to, from, sizeof(box[set]));
+                    continue;
+                }
+                for (int i = 0; i < 3; i++) {
+                    to[i] = std::min(to[i], from[i]);
+                    to[i + 3] = std::max(to[i + 3], from[i + 3]);
+                }
+            }
+        }
+        for (int set = 0; set < 2; set++) {
+            centred(box[set]);
+            for (Run &run : runs) {
+                centred(run.box[set]);
+            }
+        }
+        net = std::move(textures);
+        net.insert(net.end(), others.begin(), others.end());
+    }
+};
+
+struct Counts {
+    uint64_t scenes = 0, shown = 0, draws = 0, runs = 0, triangles = 0, prim_batches = 0, prims = 0;
+    uint64_t meshes = 0, mesh_bytes = 0, meshes_refused = 0, textures = 0, texture_bytes = 0, palettes = 0, resets = 0;
+    uint64_t cld[8] = {}, clut_unnamed = 0, uploads_unnamed = 0;
+    uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
+    uint64_t uploads_parts = 0;
+    uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0;
+    uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
+    uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
+    uint64_t us_native = 0, us_prims = 0, us_scene = 0, us_uploads = 0, us_setup = 0;
+    std::map<uint32_t, uint64_t> programs_left, targets_left;
+};
+
+class Renderer;
+Renderer *renderer_for_handler;
+
+class Renderer final : public GifEvents {
+public:
+    Renderer() : front_(*this), store_(limits()) {}
+
+    static TextureStoreLimits limits() {
+        TextureStoreLimits l;
+        l.decoded_bytes = size_t(8) << 20;
+        l.unowned_chunk_bytes = size_t(4) << 20;
+        l.answers_kept = 2048;
+        return l;
+    }
+
+    // What holds memory, to the log (KF4_VITA_GS_MEMORY=N: every N scenes; and when an allocation fails)
+    void print_memory(const char *when) {
+        TextureStoreCounts t = store_.counts();
+        struct mallinfo m = mallinfo();
+        fprintf(stderr,
+                "[vita gs] memory %s (scene %llu): C heap %u KB used, %u KB taken; texture store %llu chunks %.1f MB, "
+                "decoded %.1f MB; kept on the chip: meshes %.1f MB, textures %.1f MB\n",
+                when, (unsigned long long)counts_.scenes, unsigned(m.uordblks >> 10), unsigned(m.arena >> 10),
+                (unsigned long long)t.chunks_kept, double(t.chunk_bytes_kept) / 1048576.0,
+                double(t.decoded_bytes_kept) / 1048576.0, double(meshes_arena_.used) / 1048576.0,
+                double(textures_arena_.used) / 1048576.0);
+        pcr_known_uploads_print(stderr);
+    }
+
+    bool open() {
+        std::set_new_handler([] {
+            if (renderer_for_handler) {
+                renderer_for_handler->print_memory("when an allocation failed");
+            }
+            fflush(stderr);
+            abort();
+        });
+        renderer_for_handler = this;
+        SceGxmInitializeParams init;
+        memset(&init, 0, sizeof(init));
+        init.displayQueueMaxPendingCount = 2;
+        init.displayQueueCallback = display_callback;
+        init.displayQueueCallbackDataSize = sizeof(DisplayData);
+        init.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
+        int err = sceGxmInitialize(&init);
+        if (err < 0) {
+            fprintf(stderr, "[vita gs] sceGxmInitialize: 0x%08x\n", unsigned(err));
+            return false;
+        }
+        const uint32_t rw = SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE;
+        const uint32_t vdm_bytes = 512u << 10, vertex_bytes = 4u << 20, fragment_bytes = 1u << 20, usse_bytes = 64u << 10;
+        SceGxmContextParams cp;
+        memset(&cp, 0, sizeof(cp));
+        cp.hostMem = malloc(SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE);
+        cp.hostMemSize = SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE;
+        cp.vdmRingBufferMem = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, vdm_bytes, SCE_GXM_MEMORY_ATTRIB_READ);
+        cp.vdmRingBufferMemSize = vdm_bytes;
+        cp.vertexRingBufferMem = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, vertex_bytes, SCE_GXM_MEMORY_ATTRIB_READ);
+        cp.vertexRingBufferMemSize = vertex_bytes;
+        cp.fragmentRingBufferMem =
+            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, fragment_bytes, SCE_GXM_MEMORY_ATTRIB_READ);
+        cp.fragmentRingBufferMemSize = fragment_bytes;
+        cp.fragmentUsseRingBufferMem = usse_block(usse_bytes, false, &cp.fragmentUsseRingBufferOffset);
+        cp.fragmentUsseRingBufferMemSize = usse_bytes;
+        if (!cp.vdmRingBufferMem || !cp.vertexRingBufferMem || !cp.fragmentRingBufferMem || !cp.fragmentUsseRingBufferMem) {
+            return false;
+        }
+        if ((err = sceGxmCreateContext(&cp, &context_)) < 0) {
+            fprintf(stderr, "[vita gs] sceGxmCreateContext: 0x%08x\n", unsigned(err));
+            return false;
+        }
+        SceGxmRenderTargetParams tp;
+        memset(&tp, 0, sizeof(tp));
+        tp.width = SCREEN_W;
+        tp.height = SCREEN_H;
+        tp.scenesPerFrame = 2;
+        tp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+        tp.driverMemBlock = -1;
+        if ((err = sceGxmCreateRenderTarget(&tp, &target_)) < 0) {
+            fprintf(stderr, "[vita gs] sceGxmCreateRenderTarget: 0x%08x\n", unsigned(err));
+            return false;
+        }
+        for (Screen &s : screens_) {
+            s.pixels = static_cast<uint8_t *>(
+                gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 4 * SCREEN_STRIDE * SCREEN_H, rw));
+            if (!s.pixels) {
+                return false;
+            }
+            memset(s.pixels, 0, 4 * SCREEN_STRIDE * SCREEN_H);
+            checked(sceGxmColorSurfaceInit(&s.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                                           SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCREEN_W,
+                                           SCREEN_H, SCREEN_STRIDE, s.pixels),
+                    "sceGxmColorSurfaceInit");
+            checked(sceGxmSyncObjectCreate(&s.sync), "sceGxmSyncObjectCreate");
+        }
+        // (one depth buffer for every frame, as the GS's: kept from scene to scene)
+        void *depth = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * SCREEN_W * SCREEN_H, rw);
+        if (!depth) {
+            return false;
+        }
+        checked(sceGxmDepthStencilSurfaceInit(&depth_, SCE_GXM_DEPTH_STENCIL_FORMAT_DF32,
+                                              SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, SCREEN_W, depth, nullptr),
+                "sceGxmDepthStencilSurfaceInit");
+        sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+        sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+        sceGxmDepthStencilSurfaceSetBackgroundDepth(&depth_, 0.0f);
+
+        const uint32_t patch_bytes = 256u << 10;
+        SceGxmShaderPatcherParams pp;
+        memset(&pp, 0, sizeof(pp));
+        pp.hostAllocCallback = patcher_alloc;
+        pp.hostFreeCallback = patcher_free;
+        pp.bufferMem = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, patch_bytes, rw);
+        pp.bufferMemSize = patch_bytes;
+        pp.vertexUsseMem = usse_block(patch_bytes, true, &pp.vertexUsseOffset);
+        pp.vertexUsseMemSize = patch_bytes;
+        pp.fragmentUsseMem = usse_block(patch_bytes, false, &pp.fragmentUsseOffset);
+        pp.fragmentUsseMemSize = patch_bytes;
+        if (!pp.bufferMem || !pp.vertexUsseMem || !pp.fragmentUsseMem ||
+            (err = sceGxmShaderPatcherCreate(&pp, &patcher_)) < 0) {
+            fprintf(stderr, "[vita gs] sceGxmShaderPatcherCreate: 0x%08x\n", unsigned(err));
+            return false;
+        }
+        meshes_arena_.base = static_cast<uint8_t *>(
+            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, MESH_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
+        meshes_arena_.size = MESH_BYTES;
+        textures_arena_.base = static_cast<uint8_t *>(
+            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, TEXTURE_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
+        textures_arena_.size = TEXTURE_BYTES;
+        if (!meshes_arena_.base || !textures_arena_.base) {
+            return false;
+        }
+        notify_ = sceGxmGetNotificationRegion();
+        for (int i = 0; i < PRIM_ARENAS; i++) {
+            prims_[i].base = static_cast<uint8_t *>(
+                gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, PRIM_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
+            prims_[i].size = PRIM_BYTES;
+            if (!prims_[i].base) {
+                return false;
+            }
+            notify_[i] = 0;
+        }
+        // (the triangles of a batch of primitives, in order: 0 1 2, 3 4 5 ...)
+        prim_indices_ = static_cast<uint16_t *>(
+            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 2 * 32768, SCE_GXM_MEMORY_ATTRIB_READ));
+        if (!prim_indices_) {
+            return false;
+        }
+        for (uint32_t i = 0; i < 32768; i++) {
+            prim_indices_[i] = uint16_t(i);
+        }
+        if (!make_vertex_programs()) {
+            return false;
+        }
+        // (the first pixel shaders: the flat fill and the plain textured ones, before the first frame needs them)
+        fragment_program(0, SCE_GXM_COLOR_MASK_ALL, 0);
+        front_.use_known_blocks(&process_known_blocks());
+        // the screen: black until the game shows a frame
+        DisplayData shown = {screens_[0].pixels};
+        display_callback(&shown);
+        shown_ = 0;
+        fprintf(stderr, "[vita gs] the Vita's renderer is up: %ux%u, the game's frame %.0f pixels across\n", SCREEN_W,
+                SCREEN_H, VIEW_W);
+        return true;
+    }
+
+    void close() {
+        if (!context_) {
+            return;
+        }
+        if (open_ >= 0) {
+            end_scene();
+        }
+        sceGxmFinish(context_);
+        sceGxmDisplayQueueFinish();
+    }
+
+    void feed(int path, const void *data, size_t bytes) {
+        uint64_t t0 = times_every_ ? now_us() : 0;
+        memset(feed_parts_, 0, sizeof(feed_parts_));
+        front_.feed(path, std::span<const uint8_t>(static_cast<const uint8_t *>(data), bytes));
+        if (times_every_) {
+            uint64_t took = now_us() - t0;
+            feed_us_[path & 3] += took;
+            feed_calls_[path & 3]++;
+            feed_bytes_[path & 3] += bytes;
+            if (feed_printed_) {
+                feed_printed_ = false; // (the print's own time)
+            } else if (took > feed_longest_) {
+                feed_longest_ = took;
+                feed_longest_bytes_ = bytes;
+                feed_longest_path_ = path;
+                memcpy(feed_longest_copy_, data, std::min<size_t>(bytes, sizeof(feed_longest_copy_)));
+                memcpy(feed_longest_parts_, feed_parts_, sizeof(feed_parts_));
+            }
+        }
+    }
+
+    void read_fifo(void *dst, uint32_t qwords) {
+        size_t want = size_t(qwords) * 16, have = std::min(want, fifo_.size() - std::min(fifo_at_, fifo_.size()));
+        memset(dst, 0, want);
+        if (have) {
+            memcpy(dst, fifo_.data() + fifo_at_, have);
+            fifo_at_ += have;
+        }
+    }
+
+    void vsync(const uint64_t *privileged) {
+        uint64_t pmode = privileged[0];
+        if (!(pmode & 3)) {
+            return; // (neither circuit on: the screen stays as it is)
+        }
+        uint32_t fbp = uint32_t(((pmode & 2) ? privileged[0x90 / 8] : privileged[0x70 / 8]) & 0x1FF);
+        // (interlaced with every line read each field, as the menus are: the frame is 224 lines, each shown as two)
+        lines_ = (privileged[0x20 / 8] & 3) == 3 ? GS_H / 2.0f : GS_H;
+        // (KF4_VITA_GS_PACE=N: the time a vblank takes, every N vblanks)
+        static const uint64_t pace = getenv("KF4_VITA_GS_PACE") ? strtoull(getenv("KF4_VITA_GS_PACE"), nullptr, 0) : 0;
+        if (pace && ++pace_vblanks_ % pace == 0) {
+            uint64_t now = now_us();
+            fprintf(stderr, "[vita gs] vblank %llu: %.2f ms a vblank over the last %llu, %llu scenes so far\n",
+                    (unsigned long long)pace_vblanks_, double(now - pace_at_) / 1000.0 / double(pace), (unsigned long long)pace,
+                    (unsigned long long)counts_.scenes);
+            pace_at_ = now;
+        }
+        int slot = screen_of(fbp, true);
+        uint64_t t0 = now_us();
+        flush_prims();
+        if (open_ == slot) {
+            end_scene();
+        }
+        if (slot != shown_) {
+            DisplayData d = {screens_[slot].pixels};
+            sceGxmPadHeartbeat(&screens_[slot].surface, screens_[slot].sync);
+            checked(sceGxmDisplayQueueAddEntry(screens_[shown_].sync, screens_[slot].sync, &d), "sceGxmDisplayQueueAddEntry");
+            shown_ = slot;
+            counts_.shown++;
+        }
+        screens_[slot].drawn = false;
+        screens_[slot].used = ++clock_;
+        if (bound_.size() > 4096 || by_content_.size() > 8192) { // (the old ones are not asked for again)
+            state_changed();
+            bound_.clear();
+            by_content_.clear();
+        }
+        if (reset_wanted_ && open_ < 0) {
+            // (the meshes' or textures' memory is full: all let go between two scenes, each kept again as it is next
+            // drawn; no draw's state is held here)
+            sceGxmFinish(context_);
+            meshes_.clear();
+            texels_.clear();
+            palettes_.clear();
+            bound_.clear();
+            by_content_.clear();
+            meshes_arena_.used = 0;
+            textures_arena_.used = 0;
+            prim_state_ = false;
+            reset_wanted_ = false;
+            counts_.resets++;
+        }
+        counts_.us_scene += now_us() - t0;
+    }
+
+    void read_screen(uint32_t *rgba) {
+        flush_prims();
+        if (open_ >= 0) {
+            end_scene();
+        }
+        sceGxmFinish(context_);
+        for (uint32_t y = 0; y < SCREEN_H; y++) {
+            memcpy(rgba + size_t(y) * SCREEN_W, screens_[shown_].pixels + size_t(y) * SCREEN_STRIDE * 4, SCREEN_W * 4);
+        }
+        for (size_t i = 0; i < size_t(SCREEN_W) * SCREEN_H; i++) {
+            rgba[i] |= 0xFF000000u;
+        }
+    }
+
+    void print(FILE *out) {
+        const Counts &c = counts_;
+        fprintf(out,
+                "[stats] vita gs: %llu scenes, %llu frames shown; native draws %llu in %llu runs (%llu triangles); "
+                "primitives %llu in %llu batches\n",
+                (unsigned long long)c.scenes, (unsigned long long)c.shown, (unsigned long long)c.draws,
+                (unsigned long long)c.runs, (unsigned long long)c.triangles, (unsigned long long)c.prims,
+                (unsigned long long)c.prim_batches);
+        fprintf(out,
+                "[stats] vita gs kept: %llu meshes (%.1f MB, %llu refused), %llu textures (%.1f MB), %llu palettes, "
+                "%llu times all let go; %u pixel programs\n",
+                (unsigned long long)c.meshes, double(c.mesh_bytes) / 1048576.0, (unsigned long long)c.meshes_refused,
+                (unsigned long long)c.textures, double(c.texture_bytes) / 1048576.0, (unsigned long long)c.palettes,
+                (unsigned long long)c.resets, unsigned(fragment_programs_.size()));
+        fprintf(out,
+                "[stats] vita gs not drawn: %llu that read a frame as a texture, %llu with no texture to read, %llu that never pass, %llu into other targets, "
+                "%llu native draws lost, %llu points and lines, %llu uploads into a frame, %llu with no pixel program; "
+                "%llu alpha tests not made, %llu flat-shaded runs drawn smooth\n",
+                (unsigned long long)c.frame_source, (unsigned long long)c.no_texture, (unsigned long long)c.never,
+                (unsigned long long)c.other_target,
+                (unsigned long long)c.lost, (unsigned long long)c.points_lines, (unsigned long long)c.frame_uploads,
+                (unsigned long long)c.shader_misses, (unsigned long long)c.alpha_tests_other, (unsigned long long)c.flat);
+        fprintf(out, "[stats] vita gs out of view and not drawn: %llu whole meshes; of the others, %llu runs of the maps' "
+                     "meshes, %llu of the skinned models'\n",
+                (unsigned long long)c.meshes_culled, (unsigned long long)c.runs_culled, (unsigned long long)c.skinned_culled);
+        fprintf(out,
+                "[stats] vita gs skinned models: %llu draws, %llu with a colour scale (drawn as 0), %llu shine passes, %llu vertices "
+                "whose Q is not 1 (drawn as 1)\n",
+                (unsigned long long)c.skinned, (unsigned long long)c.skinned_tinted, (unsigned long long)c.skinned_sphere,
+                (unsigned long long)c.skinned_odd);
+        for (const auto &[program, n] : c.programs_left) {
+            fprintf(out, "[stats] vita gs not drawn yet: program 0x%x, %llu draws\n", program, (unsigned long long)n);
+        }
+        for (const auto &[fbp, n] : c.targets_left) {
+            fprintf(out, "[stats] vita gs not drawn yet: into the buffer at 0x%x, %llu draws\n", fbp * 32,
+                    (unsigned long long)n);
+        }
+        double scenes = double(std::max<uint64_t>(c.scenes, 1));
+        fprintf(out,
+                "[stats] vita gs time a scene: %.2f ms native draws, %.2f ms primitives, %.2f ms uploads, %.2f ms ending "
+                "and showing\n",
+                double(c.us_native) / 1000.0 / scenes, double(c.us_prims) / 1000.0 / scenes,
+                double(c.us_uploads) / 1000.0 / scenes, double(c.us_scene) / 1000.0 / scenes);
+        TextureStoreCounts t = store_.counts();
+        fprintf(out, "[stats] vita gs texture store: %llu uploads (%.1f MB), %llu known, %llu more the same and not sent, %llu resolves, %llu decodes\n"
+                     "[stats] vita gs uploads: %llu, %llu of them the same as what was there, %llu given to the store; textures "
+                     "bound %llu times by their uploads' names, %llu by the store; %llu palette loads made, %llu late, %llu of pixels with no name; "
+                     "%llu uploads with no name, %llu named over parts of blocks; TEX0's CLD 1 to 5: %llu %llu %llu %llu %llu\n"
+                     "[stats] vita gs copies inside the GS's memory: %llu, %llu of them the same as what was there, %llu the "
+                     "store's at once, %llu given to the store later\n",
+                (unsigned long long)t.uploads, double(t.upload_bytes) / 1048576.0, (unsigned long long)t.uploads_known,
+                (unsigned long long)c.uploads_same,
+                (unsigned long long)t.resolves, (unsigned long long)t.decodes, (unsigned long long)c.uploads_all,
+                (unsigned long long)c.uploads_same, (unsigned long long)c.uploads_applied, (unsigned long long)c.bind_fast,
+                (unsigned long long)c.bind_misses, (unsigned long long)c.clut_loads, (unsigned long long)c.clut_late,
+                (unsigned long long)c.clut_unnamed, (unsigned long long)c.uploads_unnamed,
+                (unsigned long long)c.uploads_parts, (unsigned long long)c.cld[1],
+                (unsigned long long)c.cld[2], (unsigned long long)c.cld[3], (unsigned long long)c.cld[4],
+                (unsigned long long)c.cld[5], (unsigned long long)c.copies, (unsigned long long)c.copies_same,
+                (unsigned long long)c.copies_unnamed, (unsigned long long)c.copies_applied);
+    }
+
+    // ---- GifEvents ------------------------------------------------------------------------------------
+    void register_written(uint32_t address, uint64_t old_value, uint64_t new_value) override {
+        if (old_value == new_value) {
+            return;
+        }
+        switch (address) {
+        case gs_reg::tex0_1: case gs_reg::tex0_2: case gs_reg::tex1_1: case gs_reg::tex1_2: case gs_reg::clamp_1:
+        case gs_reg::clamp_2: case gs_reg::xyoffset_1: case gs_reg::xyoffset_2: case gs_reg::alpha_1:
+        case gs_reg::alpha_2: case gs_reg::test_1: case gs_reg::test_2: case gs_reg::frame_1: case gs_reg::frame_2:
+        case gs_reg::zbuf_1: case gs_reg::zbuf_2: case gs_reg::fogcol: case gs_reg::texa: case gs_reg::prmodecont:
+        case gs_reg::prmode: case gs_reg::scissor_1: case gs_reg::scissor_2:
+            state_changed();
+            break;
+        default:
+            break;
+        }
+    }
+
+    // TEX0 written: its load of the CLUT buffer. Each batch of a map writes TEX0, so the load is not made here: it
+    // is named by what it reads (TEX0's fields and the uploads that own the palette's blocks: clut_id_) and kept as
+    // owed. The store makes it (flush_clut) only when a texture not met before needs the colours.
+    // (Not exact in two cases, neither met in the game: an upload over the palette between TEX0's write and the
+    // draw of a texture not met before, counted as late; and a 16-entry load whose part of the buffer a later TEX0
+    // that loads nothing reads after another part was loaded.)
+    void texture_written(uint32_t, uint64_t tex0, uint64_t texclut) override {
+        uint32_t psm = bits(tex0, 20, 6), cld = bits(tex0, 61, 3);
+        if (!indexed_psm(psm) || cld == 0 || cld > 5) {
+            return; // (as TextureStore::load_clut: nothing loaded)
+        }
+        // CLD 2 and 3 load and set CBP0 or CBP1; 4 and 5 load only when CBP is not CBP0's or CBP1's, and set it.
+        // (Kept here, not in the store, which is given every load as CLD 1: it does not see the loads never owed)
+        uint32_t cbp = bits(tex0, 37, 14);
+        counts_.cld[cld]++;
+        if (cld >= 2) {
+            uint32_t &kept = cbp_[cld & 1];
+            if (cld >= 4 && kept == cbp) {
+                return;
+            }
+            kept = cbp;
+        }
+        tex0 = (tex0 & ~(uint64_t(7) << 61)) | uint64_t(1) << 61;
+        uint64_t sig = 0;
+        if (!bits(tex0, 55, 1)) { // (CSM1: 16 by 16 pixels, or 8 by 2)
+            bool all = psm == 0x13 || psm == 0x1B;
+            sig = signature(rect_blocks(cbp, 1, bits(tex0, 51, 4), 0, 0, all ? 16 : 8, all ? 16 : 2));
+        }
+        if (!sig) { // (pixels no upload here names: the store's load, now)
+            uint64_t t0 = times_every_ ? now_us() : 0;
+            counts_.clut_unnamed++;
+            clut_pending_ = false;
+            flush_uploads();
+            if (store_.load_clut(tex0, texclut)) {
+                clut_id_ = mix(++clut_serial_, 0x51ED270B) & ~uint64_t(1);
+                state_changed();
+            }
+            feed_parts_[2] += times_every_ ? now_us() - t0 : 0;
+            return;
+        }
+        // (what a load reads of TEX0: PSM for the count of entries, CBP, CPSM, CSM and CSA)
+        uint64_t id = mix(mix(tex0 & (uint64_t(0x3F) << 20 | uint64_t(0xFFFFFF) << 37), texclut), sig) | 1;
+        if (id == clut_id_) {
+            return; // (the buffer holds this already)
+        }
+        clut_pending_ = true;
+        clut_tex0_ = tex0;
+        clut_texclut_ = texclut;
+        clut_sig_ = sig;
+        clut_id_ = id;
+        state_changed();
+    }
+
+    static bool indexed_psm(uint32_t psm) {
+        return psm == 0x13 || psm == 0x14 || psm == 0x1B || psm == 0x24 || psm == 0x2C;
+    }
+
+    void flush_clut() {
+        if (clut_pending_) {
+            clut_pending_ = false;
+            bool all = bits(clut_tex0_, 20, 6) == 0x13 || bits(clut_tex0_, 20, 6) == 0x1B;
+            if (signature(rect_blocks(bits(clut_tex0_, 37, 14), 1, bits(clut_tex0_, 51, 4), 0, 0, all ? 16 : 8, all ? 16 : 2)) !=
+                clut_sig_) {
+                counts_.clut_late++;
+            }
+            flush_uploads();
+            counts_.clut_loads++;
+            store_.load_clut(clut_tex0_, clut_texclut_);
+        }
+    }
+
+    void primitive(const GifPrimitive &p) override {
+        uint64_t t0 = now_us();
+        add_primitive(p);
+        counts_.us_prims += now_us() - t0;
+    }
+
+    void image_upload(const TransferRegisters &t, std::span<const uint8_t> bytes, UploadEnd) override {
+        uploaded(t, bytes, 0xFFFFFFFFu);
+    }
+    void image_upload_known(const TransferRegisters &t, std::span<const uint8_t> bytes, uint32_t block) override {
+        uploaded(t, bytes, block);
+    }
+
+    void local_copy(const TransferRegisters &t) override {
+        uint64_t t0 = times_every_ ? now_us() : 0;
+        {
+            // (KF4_VITA_GS_LOG_COPIES=N: the copies inside the GS's memory from scene N, 80 lines)
+            static const uint64_t from = getenv("KF4_VITA_GS_LOG_COPIES") ? strtoull(getenv("KF4_VITA_GS_LOG_COPIES"), nullptr, 0) : 0;
+            static int lines;
+            if (from && counts_.scenes >= from && lines < 80) {
+                lines++;
+                const Blocks &src = rect_blocks(bits(t.bitbltbuf, 0, 14), bits(t.bitbltbuf, 16, 6), bits(t.bitbltbuf, 24, 6),
+                                                bits(t.trxpos, 0, 11), bits(t.trxpos, 16, 11), bits(t.trxreg, 0, 12),
+                                                bits(t.trxreg, 32, 12));
+                uint64_t ssig = signature(src);
+                const Blocks &dst = rect_blocks(bits(t.bitbltbuf, 32, 14), bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6),
+                                                bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12),
+                                                bits(t.trxreg, 32, 12));
+                fprintf(stderr, "[vita gs] scene %llu copy: %#x (bw %u, psm %#x) at %u,%u to %#x (bw %u, psm %#x) at %u,%u, %ux%u; "
+                                "the source's signature %016llx, the destination's %016llx, %u uploads not yet the store's\n",
+                        (unsigned long long)counts_.scenes, bits(t.bitbltbuf, 0, 14), bits(t.bitbltbuf, 16, 6),
+                        bits(t.bitbltbuf, 24, 6), bits(t.trxpos, 0, 11), bits(t.trxpos, 16, 11), bits(t.bitbltbuf, 32, 14),
+                        bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11),
+                        bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12), (unsigned long long)ssig,
+                        (unsigned long long)signature(dst), unsigned(unapplied_));
+            }
+        }
+        local_copied(t);
+        feed_parts_[0] += times_every_ ? now_us() - t0 : 0;
+    }
+
+    void local_to_host(const TransferRegisters &t) override {
+        TransferRegs regs = {t.bitbltbuf, t.trxpos, t.trxreg};
+        fifo_.clear();
+        fifo_at_ = 0;
+        flush_clut();
+        flush_uploads();
+        if (!store_.read_back(regs, fifo_)) {
+            store_.read_back_uploads(regs, fifo_);
+        }
+    }
+
+    void native_draw(uint64_t value) override {
+        switch (RD_ND_COMMAND(value)) {
+        case RD_ND_DRAW: {
+            uint64_t t0 = now_us();
+            flush_prims();
+            draw_native(value);
+            counts_.us_native += now_us() - t0;
+            break;
+        }
+        case RD_ND_FRAME:
+            rd_consumer_frame(value);
+            break;
+        default:
+            break;
+        }
+    }
+
+    void upload_again(uint64_t) override {}
+    void frame_mark(uint64_t) override {}
+    void widescreen(uint64_t) override {}
+    void gs_sync(uint32_t, uint64_t) override {}
+    void kick_numbered(const GifVertex &, uint32_t) override {}
+
+private:
+    void state_changed() {
+        flush_prims();
+        prim_state_ = false;
+    }
+
+    // The blocks a rectangle of a buffer is in (kept by what asks: the game's uploads and textures are few)
+    const Blocks &rect_blocks(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
+        uint64_t key = mix(mix(uint64_t(bp) | uint64_t(bw) << 14 | uint64_t(psm) << 20, uint64_t(x0) | uint64_t(y0) << 16),
+                           uint64_t(w) | uint64_t(h) << 16);
+        auto found = rect_blocks_.find(key);
+        if (found != rect_blocks_.end()) {
+            return found->second;
+        }
+        if (rect_blocks_.size() >= 4096) {
+            rect_blocks_.clear();
+        }
+        Blocks &blocks = rect_blocks_[key];
+        if (!gsn_psm_valid(psm) || w == 0 || h == 0) {
+            return blocks;
+        }
+        // (a block's pixels in each format)
+        uint32_t cw = psm == 0x14 ? 32 : psm == 0x13 || psm == 0x02 || psm == 0x0A || psm == 0x32 || psm == 0x3A ? 16 : 8;
+        uint32_t ch = psm == 0x13 || psm == 0x14 ? 16 : 8;
+        blocks.whole = x0 % cw == 0 && y0 % ch == 0 && w % cw == 0 && h % ch == 0;
+        for (uint32_t y = y0 & ~(ch - 1); y < y0 + h; y += ch) {
+            for (uint32_t x = x0 & ~(cw - 1); x < x0 + w; x += cw) {
+                blocks.at.push_back(uint16_t(gsn_vram_offset(psm, bp, std::max(bw, 1u), x, y, nullptr) / 256 % GS_BLOCKS));
+            }
+        }
+        return blocks;
+    }
+
+    // What the blocks hold, by the uploads that own them: 0 when one of them is not known that way
+    uint64_t signature(const Blocks &blocks) const {
+        uint32_t a = 0x9E3779B9u, b = uint32_t(blocks.at.size());
+        for (uint16_t at : blocks.at) {
+            uint32_t token = token_[at];
+            if (token == 0) {
+                return 0;
+            }
+            a = (a ^ token) * 0x85EBCA6Bu;
+            b = (b + token) * 0xC2B2AE35u;
+            b ^= b >> 15;
+        }
+        uint64_t h = uint64_t(a) << 32 | b;
+        return h ? h : 1;
+    }
+
+    // The blocks are another upload's from here on: the uploads that owned them hold one block less each, and one
+    // that holds none is let go (the store never needed it)
+    static uint32_t part_token(uint64_t op, uint32_t old) {
+        return std::max(uint32_t(mix(mix(op, old), 0x2545F491) >> 16), 2u);
+    }
+
+    // (op: a write of a part of each block, which then holds what it held with that done to it; rect: an upload's
+    // place, and what the block held before an upload to that same place is what it held before the first such)
+    void take_blocks(const Blocks &blocks, uint32_t id, uint32_t token, uint64_t op = 0, uint32_t rect = 0) {
+        uint32_t last = 0, taken = 0;
+        Sent *owner = nullptr;
+        for (uint16_t at : blocks.at) {
+            uint32_t old = owner_[at];
+            if (old == id && id != 0) {
+                continue;
+            }
+            if (old != 0) {
+                if (old != last) {
+                    last = old;
+                    owner = &sent_.find(old)->second;
+                }
+                if (--owner->live == 0) {
+                    if (owner->held == 0) {
+                        let_go(old);
+                    }
+                    last = 0;
+                }
+            }
+            owner_[at] = id;
+            if (op) {
+                uint32_t before = token_[at];
+                if (rect && part_[at] == rect) {
+                    before = base_[at];
+                } else if (rect) {
+                    base_[at] = before;
+                }
+                part_[at] = rect;
+                token_[at] = part_token(op, before);
+            } else {
+                part_[at] = 0;
+                token_[at] = token;
+            }
+            taken++;
+        }
+        if (id != 0) {
+            sent_.find(id)->second.live = taken;
+        }
+    }
+
+    // An entry that owns no block and that no copy waits for: gone, and with it its hold on what it read
+    void let_go(uint32_t id) {
+        auto it = sent_.find(id);
+        std::vector<uint32_t> needs = std::move(it->second.needs);
+        unapplied_ -= !it->second.applied;
+        copies_waiting_ -= it->second.copy && !it->second.applied;
+        sent_.erase(it);
+        for (uint32_t n : needs) {
+            auto d = sent_.find(n);
+            if (d != sent_.end() && --d->second.held == 0 && d->second.live == 0) {
+                let_go(n);
+            }
+        }
+    }
+
+    // A copy inside the GS's memory. The game scrolls a texture this way (a map's water: the texture sent again, copied
+    // whole to a spare place and back in two parts, a pixel further each time), and the store makes a copy as a
+    // read of the source and an upload of the result: 3 ms each on a Vita, 17 ms a scene at map 9. So a copy whose
+    // source's blocks are all known by their tokens is kept as the uploads are: what it writes is named by what it
+    // reads and its registers, and the store is given it, after all that was sent before it, only when a texture not
+    // met before is drawn. Over whole blocks they hold nothing of what they held; over parts of blocks each block's
+    // token is its old one with the copy done to it, so those must be known too.
+    void local_copied(const TransferRegisters &t) {
+        const uint32_t w = bits(t.trxreg, 0, 12), h = bits(t.trxreg, 32, 12);
+        // (by value: rect_blocks may let the first go when the second is made)
+        const Blocks src = rect_blocks(bits(t.bitbltbuf, 0, 14), bits(t.bitbltbuf, 16, 6), bits(t.bitbltbuf, 24, 6),
+                                       bits(t.trxpos, 0, 11), bits(t.trxpos, 16, 11), w, h);
+        const Blocks dst = rect_blocks(bits(t.bitbltbuf, 32, 14), bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6),
+                                       bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), w, h);
+        counts_.copies++;
+        uint64_t from = src.at.empty() || dst.at.empty() ? 0 : signature(src);
+        if (from && !dst.whole && !signature(dst)) {
+            from = 0;
+        }
+        if (!from) { // (the store's at once; what it wrote is not known here)
+            counts_.copies_unnamed++;
+            state_changed();
+            flush_clut();
+            flush_uploads();
+            store_.copied({t.bitbltbuf, t.trxpos, t.trxreg});
+            take_blocks(dst, 0, 0);
+            epoch_++;
+            return;
+        }
+        const uint64_t op = mix(mix(mix(from, t.bitbltbuf), t.trxpos), t.trxreg) | uint64_t(1) << 63;
+        const uint32_t token = std::max(uint32_t(op ^ op >> 32), 2u);
+        if (dst.whole) {
+            bool same = true;
+            for (size_t i = 0; i < dst.at.size() && same; i++) {
+                same = token_[dst.at[i]] == token;
+            }
+            if (same) {
+                counts_.copies_same++;
+                return;
+            }
+        }
+        state_changed();
+        if (copies_waiting_ >= 256) { // (copies of copies with no end: the store's from here)
+            flush_clut();
+            flush_uploads();
+        }
+        uint32_t id = ++sent_serial_;
+        Sent &sent = sent_[id];
+        sent.token = token;
+        sent.copy = true;
+        sent.t = t;
+        // what it reads that the store has not had: the source's owners and, over parts of blocks, the destination's
+        auto need = [&](const Blocks &blocks) {
+            for (uint16_t at : blocks.at) {
+                uint32_t owner = owner_[at];
+                if (owner == 0 || std::find(sent.needs.begin(), sent.needs.end(), owner) != sent.needs.end()) {
+                    continue;
+                }
+                Sent &read = sent_.find(owner)->second;
+                if (!read.applied) {
+                    read.held++;
+                    sent.needs.push_back(owner);
+                }
+            }
+        };
+        need(src);
+        if (!dst.whole) {
+            need(dst);
+        }
+        unapplied_++;
+        copies_waiting_++;
+        take_blocks(dst, id, token, dst.whole ? 0 : op);
+        epoch_++;
+    }
+
+    // The uploads and copies the store has not had yet, in their order
+    void flush_uploads() {
+        if (unapplied_ == 0) {
+            return;
+        }
+        std::vector<uint32_t> copies; // (and uploads over parts of blocks: all that kept others for themselves)
+        for (auto &[id, sent] : sent_) {
+            if (sent.applied) {
+                continue;
+            }
+            TransferRegs regs = {sent.t.bitbltbuf, sent.t.trxpos, sent.t.trxreg};
+            if (!sent.needs.empty()) {
+                copies.push_back(id);
+            }
+            if (sent.copy) {
+                store_.copied(regs);
+                counts_.copies_applied++;
+            } else {
+                std::span<const uint8_t> bytes(sent.bytes->data(), sent.size);
+                if (sent.block == 0xFFFFFFFFu) {
+                    store_.upload(regs, bytes);
+                } else {
+                    store_.upload_known(regs, bytes, sent.block);
+                }
+                sent.bytes.reset();
+                counts_.uploads_applied++;
+            }
+            sent.applied = true;
+        }
+        unapplied_ = 0;
+        copies_waiting_ = 0;
+        // (the store has what the copies read: nothing is kept for them)
+        for (uint32_t id : copies) {
+            auto it = sent_.find(id);
+            if (it == sent_.end()) {
+                continue;
+            }
+            std::vector<uint32_t> needs = std::move(it->second.needs);
+            it->second.needs.clear();
+            for (uint32_t n : needs) {
+                auto d = sent_.find(n);
+                if (d != sent_.end() && --d->second.held == 0 && d->second.live == 0) {
+                    let_go(n);
+                }
+            }
+        }
+    }
+
+    // The game sends the textures a frame draws with again each frame, many to the same place in turn: a map's
+    // packs, each model's, then the map's again. An upload the port named (known_uploads.h), or a small one (a
+    // palette) by its bytes, of whole blocks, is kept here by a token and the blocks it owns. Sent again over the
+    // blocks it still owns it changes nothing. A texture is then known by the tokens of its blocks (bind), and the
+    // store is given the uploads (flush_uploads) only when a texture not met before is drawn.
+    void uploaded(const TransferRegisters &t, std::span<const uint8_t> bytes, uint32_t block) {
+        uint64_t t0 = now_us();
+        uint32_t dbp = bits(t.bitbltbuf, 32, 14);
+        const Blocks &blocks = rect_blocks(dbp, bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11),
+                                           bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12));
+        counts_.uploads_all++;
+        if (log_scene_ && counts_.scenes >= log_scene_ && log_lines_ < 400) {
+            log_lines_++;
+            fprintf(stderr, "[vita gs] scene %llu upload: DBP 0x%x DBW %u PSM 0x%x at %u,%u %ux%u, %u bytes, block %d, %u blocks\n",
+                    (unsigned long long)counts_.scenes, dbp, bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6),
+                    bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12),
+                    unsigned(bytes.size()), int(block), unsigned(blocks.at.size()));
+        }
+        if (screen_of(dbp / 32, false) >= 0 && dbp % 32 == 0) {
+            counts_.frame_uploads++;
+        }
+        // (over parts of blocks, a 16-colour palette's 8 by 2 pixels: named when what the blocks hold is known, each
+        // then holding that with this written into it)
+        bool named = !blocks.at.empty() && (block != 0xFFFFFFFFu || bytes.size() <= 4096) &&
+                     (blocks.whole || signature(blocks) != 0);
+        if (!named) { // (the store's at once; what its blocks hold is not known here)
+            counts_.uploads_unnamed++;
+            state_changed();
+            flush_clut();
+            flush_uploads();
+            store_.upload({t.bitbltbuf, t.trxpos, t.trxreg}, bytes);
+            take_blocks(blocks, 0, 0);
+            epoch_++;
+            feed_parts_[3] += now_us() - t0;
+        counts_.us_uploads += now_us() - t0;
+            return;
+        }
+        uint64_t h = block;
+        if (block == 0xFFFFFFFFu) {
+            h = bytes.size();
+            for (size_t i = 0; i + 8 <= bytes.size(); i += 8) {
+                uint64_t word;
+                memcpy(&word, bytes.data() + i, 8);
+                h = mix(h, word);
+            }
+            h |= uint64_t(1) << 63;
+        }
+        h = mix(mix(mix(h, t.bitbltbuf >> 32), t.trxpos >> 32), t.trxreg);
+        uint32_t token = std::max(uint32_t(h ^ h >> 32), 2u); // (0: not known, 1: never written)
+        const uint64_t op = blocks.whole ? 0 : h | uint64_t(1) << 63;
+        const uint32_t rect = blocks.whole ? 0 : uint32_t(mix(mix(t.bitbltbuf >> 32, t.trxpos >> 32), t.trxreg)) | 1u;
+        bool same = true;
+        for (size_t i = 0; i < blocks.at.size() && same; i++) {
+            uint16_t at = blocks.at[i];
+            same = op ? part_[at] == rect && token_[at] == part_token(op, base_[at]) : token_[at] == token;
+        }
+        if (same) {
+            counts_.uploads_same++;
+            feed_parts_[3] += now_us() - t0;
+        counts_.us_uploads += now_us() - t0;
+            return;
+        }
+        state_changed();
+        uint32_t id = ++sent_serial_;
+        Sent &sent = sent_[id];
+        sent.token = token;
+        sent.block = block;
+        sent.t = t;
+        sent.size = bytes.size();
+        if (block != 0xFFFFFFFFu) {
+            sent.bytes = process_known_blocks().find(block);
+        }
+        if (!sent.bytes || sent.bytes->data() != bytes.data()) {
+            sent.bytes = std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end());
+        }
+        if (op) {
+            // what the store must have had first: the blocks' owners, or for one that is an upload to this same place
+            // (all of it written over), what that one waited for
+            sent.rect = rect;
+            auto need = [&](uint32_t owner) {
+                if (std::find(sent.needs.begin(), sent.needs.end(), owner) == sent.needs.end()) {
+                    sent_.find(owner)->second.held++;
+                    sent.needs.push_back(owner);
+                }
+            };
+            for (uint16_t at : blocks.at) {
+                uint32_t owner = owner_[at];
+                if (owner == 0) {
+                    continue;
+                }
+                const Sent &before = sent_.find(owner)->second;
+                if (before.applied) {
+                    continue;
+                }
+                if (part_[at] == rect && before.rect == rect) {
+                    for (uint32_t n : before.needs) {
+                        need(n);
+                    }
+                } else {
+                    need(owner);
+                }
+            }
+            counts_.uploads_parts++;
+        }
+        unapplied_++;
+        take_blocks(blocks, id, token, op, rect);
+        epoch_++;
+        feed_parts_[3] += now_us() - t0;
+        counts_.us_uploads += now_us() - t0;
+    }
+
+    // ---- Programs -------------------------------------------------------------------------------------
+    bool make_vertex_program(VertexProgram &v, const std::string &source, const SceGxmVertexAttribute *attributes,
+                             const char *const *names, uint32_t count, uint32_t stride) {
+        v.gxp = compile(source, SHARK_VERTEX_SHADER);
+        SceGxmShaderPatcherId id;
+        if (!v.gxp || sceGxmShaderPatcherRegisterProgram(patcher_, v.gxp, &id) < 0) {
+            return false;
+        }
+        SceGxmVertexAttribute a[4];
+        uint32_t used = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            // (an input a variant does not read is not in its program: left out)
+            const SceGxmProgramParameter *p = sceGxmProgramFindParameterByName(v.gxp, names[i]);
+            if (p) {
+                a[used] = attributes[i];
+                a[used++].regIndex = uint16_t(sceGxmProgramParameterGetResourceIndex(p));
+            }
+        }
+        SceGxmVertexStream stream = {uint16_t(stride), SCE_GXM_INDEX_SOURCE_INDEX_16BIT};
+        int err = sceGxmShaderPatcherCreateVertexProgram(patcher_, id, a, used, &stream, 1, &v.program);
+        if (err < 0) {
+            fprintf(stderr, "[vita gs] sceGxmShaderPatcherCreateVertexProgram: 0x%08x\n", unsigned(err));
+            return false;
+        }
+        static const char *const rows[4] = {"uM0", "uM1", "uM2", "uM3"};
+        static const char *const lights[3] = {"uL0", "uL1", "uL2"};
+        static const char *const colours[3] = {"uC0", "uC1", "uC2"};
+        for (int i = 0; i < 4; i++) {
+            v.m[i] = sceGxmProgramFindParameterByName(v.gxp, rows[i]);
+        }
+        for (int i = 0; i < 3; i++) {
+            v.l[i] = sceGxmProgramFindParameterByName(v.gxp, lights[i]);
+            v.c[i] = sceGxmProgramFindParameterByName(v.gxp, colours[i]);
+        }
+        v.amb = sceGxmProgramFindParameterByName(v.gxp, "uAmb");
+        v.tex = sceGxmProgramFindParameterByName(v.gxp, "uTex");
+        v.pp = sceGxmProgramFindParameterByName(v.gxp, "uPP");
+        v.pc = sceGxmProgramFindParameterByName(v.gxp, "uPC");
+        v.wave = sceGxmProgramFindParameterByName(v.gxp, "uWave");
+        v.sets = sceGxmProgramFindParameterByName(v.gxp, "uM");
+        v.set_lights = sceGxmProgramFindParameterByName(v.gxp, "uL");
+        v.scale = sceGxmProgramFindParameterByName(v.gxp, "uScale");
+        v.bias = sceGxmProgramFindParameterByName(v.gxp, "uBias");
+        v.sphere = sceGxmProgramFindParameterByName(v.gxp, "uSph");
+        return true;
+    }
+
+    bool make_vertex_programs() {
+        static const SceGxmVertexAttribute mesh[4] = {{0, 0, SCE_GXM_ATTRIBUTE_FORMAT_S16, 4, 0},
+                                                      {0, 8, SCE_GXM_ATTRIBUTE_FORMAT_S16, 4, 0},
+                                                      {0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 0},
+                                                      {0, 24, SCE_GXM_ATTRIBUTE_FORMAT_U8, 4, 0}};
+        static const char *const mesh_names[4] = {"aPos", "aNrm", "aSt", "aCol"};
+        static const SceGxmVertexAttribute prim[3] = {{0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 0},
+                                                      {0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 3, 0},
+                                                      {0, 28, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 0}};
+        static const char *const prim_names[3] = {"aPos", "aTex", "aCol"};
+        for (int i = 0; i < 4; i++) {
+            std::string source = std::string("#define PL ") + ((i & 1) ? "1" : "0") + "\n#define WAVE " +
+                                 ((i & 2) ? "1" : "0") + "\n" + mesh_vertex_source;
+            if (!make_vertex_program(mesh_programs_[i], source, mesh, mesh_names, 4, MESH_VERTEX)) {
+                return false;
+            }
+        }
+        // (the skinned models': lit without and with point lights, and the sphere pass)
+        static const SceGxmVertexAttribute skin[4] = {{0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 0},
+                                                      {0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 0},
+                                                      {0, 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 0},
+                                                      {0, 48, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 0}};
+        for (int i = 0; i < 3; i++) {
+            std::string source = std::string("#define PL ") + (i == 1 ? "1" : "0") + "\n#define SPHERE " +
+                                 (i == 2 ? "1" : "0") + "\n" + skin_vertex_source;
+            if (!make_vertex_program(skin_programs_[i], source, skin, mesh_names, 4, SKIN_VERTEX)) {
+                return false;
+            }
+        }
+        return make_vertex_program(prim_program_, prim_vertex_source, prim, prim_names, 3, PRIM_VERTEX);
+    }
+
+    FragmentShader *fragment_shader(uint32_t variant) {
+        auto it = fragment_shaders_.find(variant);
+        if (it != fragment_shaders_.end()) {
+            return it->second.failed ? nullptr : &it->second;
+        }
+        FragmentShader &s = fragment_shaders_[variant];
+        char defines[160];
+        snprintf(defines, sizeof(defines), "#define TME %u\n#define TFX %u\n#define TCC %u\n#define AT %u\n#define FOG %u\n"
+                                           "#define AFIX %u\n",
+                 variant & 1, (variant >> 1) & 3, (variant >> 3) & 1, (variant >> 4) & 1, (variant >> 5) & 3,
+                 (variant >> 7) & 1);
+        s.gxp = compile(std::string(defines) + fragment_source, SHARK_FRAGMENT_SHADER);
+        if (!s.gxp || sceGxmShaderPatcherRegisterProgram(patcher_, s.gxp, &s.id) < 0) {
+            s.failed = true;
+            return nullptr;
+        }
+        s.fogcol = sceGxmProgramFindParameterByName(s.gxp, "uFogCol");
+        s.alpha = sceGxmProgramFindParameterByName(s.gxp, "uAlpha");
+        s.fogab = sceGxmProgramFindParameterByName(s.gxp, "uFogAB");
+        s.uniforms = sceGxmProgramGetDefaultUniformBufferSize(s.gxp) > 0;
+        return &s;
+    }
+
+    // blend: SceGxmBlendInfo's fields packed (blend_of); which: 0 the primitives' vertex program, 1 the meshes'
+    FragmentProgram *fragment_program(uint32_t variant, uint32_t blend, uint32_t which) {
+        uint64_t key = uint64_t(variant) | uint64_t(blend) << 16 | uint64_t(which) << 48;
+        auto it = fragment_programs_.find(key);
+        if (it != fragment_programs_.end()) {
+            return it->second.program ? &it->second : nullptr;
+        }
+        FragmentProgram &p = fragment_programs_[key];
+        p.shader = fragment_shader(variant);
+        if (!p.shader) {
+            return nullptr;
+        }
+        SceGxmBlendInfo info;
+        info.colorMask = uint8_t(blend & 0xF);
+        info.colorFunc = (blend >> 4) & 0xF;
+        info.alphaFunc = info.colorFunc ? SCE_GXM_BLEND_FUNC_ADD : SCE_GXM_BLEND_FUNC_NONE;
+        info.colorSrc = (blend >> 8) & 0xF;
+        info.colorDst = (blend >> 12) & 0xF;
+        info.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+        info.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+        const SceGxmProgram *vertex = which ? mesh_programs_[0].gxp : prim_program_.gxp;
+        int err = sceGxmShaderPatcherCreateFragmentProgram(patcher_, p.shader->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                                                           SCE_GXM_MULTISAMPLE_NONE, &info, vertex, &p.program);
+        if (err < 0) {
+            fprintf(stderr, "[vita gs] sceGxmShaderPatcherCreateFragmentProgram (variant 0x%x, blend 0x%x): 0x%08x\n",
+                    variant, blend, unsigned(err));
+            p.program = nullptr;
+            return nullptr;
+        }
+        return &p;
+    }
+
+    // ---- The frames -----------------------------------------------------------------------------------
+    // The screen buffer a frame buffer of the GS's is drawn in: those a vblank has shown (assign: this one too)
+    int screen_of(uint32_t fbp, bool assign) {
+        for (int i = 0; i < SCREENS; i++) {
+            if (screens_[i].fbp == fbp) {
+                return i;
+            }
+        }
+        if (!assign) {
+            return -1;
+        }
+        int best = -1;
+        for (int i = 0; i < SCREENS; i++) {
+            if (i != shown_ && i != open_ && (best < 0 || screens_[i].used < screens_[best].used)) {
+                best = i;
+            }
+        }
+        screens_[best].fbp = fbp;
+        screens_[best].used = ++clock_;
+        return best;
+    }
+
+    void begin_scene(int slot) {
+        prim_arena_ = int(scene_serial_ % PRIM_ARENAS);
+        if (notify_[prim_arena_] != notify_want_[prim_arena_]) {
+            SceGxmNotification n = {&notify_[prim_arena_], notify_want_[prim_arena_]};
+            sceGxmNotificationWait(&n); // (the scene that last read this memory is still being drawn)
+        }
+        prims_[prim_arena_].used = 0;
+        checked(sceGxmBeginScene(context_, 0, target_, nullptr, nullptr, screens_[slot].sync, &screens_[slot].surface,
+                                 &depth_),
+                "sceGxmBeginScene");
+        // the game's frame, 4:3 in the middle of the screen
+        sceGxmSetViewport(context_, SCREEN_W / 2.0f, VIEW_W / 2.0f, SCREEN_H / 2.0f, -(SCREEN_H / 2.0f), 0.5f, 0.5f);
+        sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+        open_ = slot;
+        last_vertex_ = nullptr;
+        last_fragment_ = nullptr;
+        texture_set_ = false;
+        last_z_ = 0xFFFFFFFFu;
+        last_stream_ = nullptr;
+        fragment_uniforms_ = false;
+        counts_.scenes++;
+        static const uint64_t memory_every = getenv("KF4_VITA_GS_MEMORY") ? strtoull(getenv("KF4_VITA_GS_MEMORY"), nullptr, 0) : 0;
+        if (memory_every && counts_.scenes % memory_every == 0) {
+            print_memory("now");
+        }
+        if (times_every_ && counts_.scenes % times_every_ == 0) {
+            const Counts &c = counts_, &b = before_;
+            double n = double(times_every_);
+            fprintf(stderr,
+                    "[vita gs] a scene of the last %llu (to %llu): %.2f ms native (%.0f draws, %.0f runs, %.0f triangles, %.0f "
+                    "uniform sets: %.2f fetch and maths, %.2f meshes, %.2f register writes, %.2f setups, %.2f applying, "
+                    "%.2f uniforms, %.2f draws; of the writes %.2f before PRIM, %.0f A+D writes), %.2f ms primitives (%.0f in %.0f batches), %.2f ms uploads (%.0f the same), "
+                    "%.2f ms ending; runs met %.0f (%.0f empty), textures bound anew %.0f, CLUT loads %.0f, uploads %.0f\n",
+                    (unsigned long long)times_every_, (unsigned long long)c.scenes, double(c.us_native - b.us_native) / 1000.0 / n,
+                    double(c.draws - b.draws) / n, double(c.runs - b.runs) / n, double(c.triangles - b.triangles) / n,
+                    double(c.vertex_uniforms - b.vertex_uniforms) / n, double(parts_us_[0]) / 1000.0 / n,
+                    double(parts_us_[1]) / 1000.0 / n, double(parts_us_[2]) / 1000.0 / n, double(parts_us_[3]) / 1000.0 / n,
+                    double(parts_us_[4]) / 1000.0 / n, double(parts_us_[5]) / 1000.0 / n, double(parts_us_[6]) / 1000.0 / n,
+                    double(parts_us_[7]) / 1000.0 / n, double(c.ad_writes - b.ad_writes) / n,
+                    double(c.us_prims - b.us_prims) / 1000.0 / n, double(c.prims - b.prims) / n,
+                    double(c.prim_batches - b.prim_batches) / n, double(c.us_uploads - b.us_uploads) / 1000.0 / n,
+                    double(c.uploads_same - b.uploads_same) / n, double(c.us_scene - b.us_scene) / 1000.0 / n,
+                    double(c.runs_seen - b.runs_seen) / n, double(c.runs_empty - b.runs_empty) / n,
+                    double(c.bind_misses - b.bind_misses) / n, double(c.clut_loads - b.clut_loads) / n,
+                    double(c.uploads_all - b.uploads_all) / n);
+            fprintf(stderr,
+                    "[vita gs] a scene of the last %llu: of the native time, the skinned models': %.2f ms fetch and maths, "
+                    "%.2f meshes, %.2f register writes, %.2f out-of-view tests, %.2f setups and applying, %.2f uniforms and draws; "
+                    "out of view %.0f whole meshes, %.0f runs of the maps' and %.0f of the skinned models'\n",
+                    (unsigned long long)times_every_, double(parts_us_[8]) / 1000.0 / n, double(parts_us_[9]) / 1000.0 / n,
+                    double(parts_us_[10]) / 1000.0 / n, double(parts_us_[11]) / 1000.0 / n, double(parts_us_[12]) / 1000.0 / n,
+                    double(parts_us_[13]) / 1000.0 / n, double(c.meshes_culled - b.meshes_culled) / n,
+                    double(c.runs_culled - b.runs_culled) / n,
+                    double(c.skinned_culled - b.skinned_culled) / n);
+            fprintf(stderr,
+                    "[vita gs] a scene of the last %llu: in the packet reader by path 1, 2, 3: %.2f ms (%.0f packets, %.1f KB), "
+                    "%.2f ms (%.0f, %.1f KB), %.2f ms (%.0f, %.1f KB); the longest packet %.2f ms (path %d, %u bytes)\n",
+                    (unsigned long long)times_every_, double(feed_us_[1]) / 1000.0 / n, double(feed_calls_[1]) / n,
+                    double(feed_bytes_[1]) / 1024.0 / n, double(feed_us_[2]) / 1000.0 / n, double(feed_calls_[2]) / n,
+                    double(feed_bytes_[2]) / 1024.0 / n, double(feed_us_[3]) / 1000.0 / n, double(feed_calls_[3]) / n,
+                    double(feed_bytes_[3]) / 1024.0 / n, double(feed_longest_) / 1000.0, feed_longest_path_,
+                    unsigned(feed_longest_bytes_));
+            fprintf(stderr, "[vita gs] the longest packet: %.2f ms in a copy inside the GS's memory, %.2f ms drawing the primitives kept, "
+                            "%.2f ms loading a palette no upload names, %.2f ms in uploads; its words:",
+                    double(feed_longest_parts_[0]) / 1000.0, double(feed_longest_parts_[1]) / 1000.0,
+                    double(feed_longest_parts_[2]) / 1000.0, double(feed_longest_parts_[3]) / 1000.0);
+            for (size_t i = 0; i + 8 <= std::min<size_t>(feed_longest_bytes_, sizeof(feed_longest_copy_)); i += 8) {
+                uint64_t w;
+                memcpy(&w, feed_longest_copy_ + i, 8);
+                fprintf(stderr, " %llx", (unsigned long long)w);
+            }
+            fprintf(stderr, "\n");
+            memset(feed_us_, 0, sizeof(feed_us_));
+            memset(feed_calls_, 0, sizeof(feed_calls_));
+            memset(feed_bytes_, 0, sizeof(feed_bytes_));
+            feed_longest_ = 0;
+            feed_printed_ = true;
+            memset(parts_us_, 0, sizeof(parts_us_));
+            before_ = counts_;
+        }
+    }
+
+    void end_scene() {
+        uint64_t t0 = now_us();
+        bars();
+        scene_serial_++;
+        notify_want_[prim_arena_] = uint32_t(scene_serial_);
+        SceGxmNotification n = {&notify_[prim_arena_], uint32_t(scene_serial_)};
+        checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene");
+        screens_[open_].drawn = true;
+        open_ = -1;
+        counts_.us_scene += now_us() - t0;
+    }
+
+    // Black over what a draw left beside the game's frame (the chip clips whole tiles, not the view's edge)
+    void bars() {
+        float edge = VIEW_W / SCREEN_W;
+        Setup s;
+        s.draw = true;
+        s.screen = open_;
+        s.blend = SCE_GXM_COLOR_MASK_ALL;
+        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(12 * PRIM_VERTEX, 16));
+        if (!v) {
+            return;
+        }
+        const float x[4] = {-1.0f / edge, -1.0f, 1.0f, 1.0f / edge};
+        const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+        for (int side = 0; side < 2; side++) {
+            for (int i = 0; i < 6; i++) {
+                float f[7] = {x[side * 2 + corner[i][0]], corner[i][1] ? 1.0f : -1.0f, 0.0f, 1.0f, 0, 0, 1};
+                memcpy(v, f, sizeof(f));
+                memset(v + 28, 0, 4);
+                v[31] = 255;
+                v += PRIM_VERTEX;
+            }
+        }
+        static const bool test = getenv("KF4_VITA_GS_TEST") != nullptr;
+        uint32_t count = 12;
+        if (test) { // (a green square in the middle of every scene: the chip draws, whatever the game's draws do)
+            if (uint8_t *t = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 4))) {
+                for (int i = 0; i < 6; i++) {
+                    float f[7] = {corner[i][0] ? 0.2f : -0.2f, corner[i][1] ? 0.2f : -0.2f, 0.0f, 1.0f, 0, 0, 1};
+                    memcpy(t + i * PRIM_VERTEX, f, sizeof(f));
+                    const uint8_t green[4] = {0, 255, 0, 255};
+                    memcpy(t + i * PRIM_VERTEX + 28, green, 4);
+                }
+                count = t == v ? 18 : 12;
+            }
+        }
+        apply(s, prim_program_, 0);
+        stream(v - 12 * PRIM_VERTEX);
+        checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, count),
+                "sceGxmDraw (the bars)");
+    }
+
+    // ---- From the registers to a draw's state -----------------------------------------------------------
+    static uint32_t blend_of(uint32_t func, uint32_t src, uint32_t dst, uint32_t mask) {
+        return mask | func << 4 | src << 8 | dst << 12;
+    }
+
+    // The GS's blend (A - B) C + D as the chip's: the source's and the frame's coefficients, each 0, 1, c, -c, 1 - c
+    // or 1 + c (drawn as 1)
+    static uint32_t gs_blend(uint64_t alpha, uint32_t mask) {
+        uint32_t a = bits(alpha, 0, 2), b = bits(alpha, 2, 2), d = bits(alpha, 6, 2);
+        int ks_c = (a == 0) - (b == 0), ks_1 = d == 0; // (the source's: of c, and of 1)
+        int kd_c = (a == 1) - (b == 1), kd_1 = d == 1;
+        auto factor = [](int c, int one) -> uint32_t {
+            if (c == 0) {
+                return one ? SCE_GXM_BLEND_FACTOR_ONE : SCE_GXM_BLEND_FACTOR_ZERO;
+            }
+            if (c > 0) {
+                return one ? SCE_GXM_BLEND_FACTOR_ONE : SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+            }
+            return one ? SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+        };
+        uint32_t func = SCE_GXM_BLEND_FUNC_ADD;
+        if (ks_c < 0 && !ks_1) {
+            func = SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT; // the frame's less the source's
+        } else if (kd_c < 0 && !kd_1) {
+            func = SCE_GXM_BLEND_FUNC_SUBTRACT;
+        }
+        return blend_of(func, factor(ks_c, ks_1), factor(kd_c, kd_1), mask);
+    }
+
+    // The texture TEX0 and its registers name, kept in the chip's memory; null when it is not all uploads'
+    const Bound *bind(const GsRegisterFile &r, uint32_t c, uint32_t cols, uint32_t rows) {
+        uint64_t tex0 = r.reg[gs_reg::tex0_1 + c], tex1 = r.reg[gs_reg::tex1_1 + c], clamp = r.reg[gs_reg::clamp_1 + c];
+        uint64_t texa = r.reg[gs_reg::texa];
+        uint32_t psm = bits(tex0, 20, 6);
+        uint32_t tw = 1u << std::min(bits(tex0, 26, 4), 10u), th = 1u << std::min(bits(tex0, 30, 4), 10u);
+        uint32_t wms = bits(clamp, 0, 2), wmt = bits(clamp, 2, 2);
+        if (wms == 0 || wms == 3 || cols == 0 || cols > tw) {
+            cols = tw;
+        }
+        if (wmt == 0 || wmt == 3 || rows == 0 || rows > th) {
+            rows = th;
+        }
+        // (what is read of TEX0: all but TCC, TFX and CLD; of TEX1 the filters)
+        uint64_t key = mix(mix(mix(mix(mix(tex0 & ~(uint64_t(7) << 34 | uint64_t(7) << 61), tex1 & 0x1E0), clamp), texa),
+                               uint64_t(cols) << 16 | rows),
+                           indexed_psm(psm) ? clut_id_ : 0);
+        Bound &b = bound_[key];
+        if (b.epoch == epoch_) {
+            return b.ok ? &b : nullptr;
+        }
+        // (uploads since: the texture by what its blocks and its palette's hold now)
+        bool indexed_format = indexed_psm(psm);
+        uint64_t sig = !indexed_format || (clut_id_ & 1) ? signature(rect_blocks(bits(tex0, 0, 14), bits(tex0, 14, 6), psm, 0, 0, cols, rows)) : 0;
+        uint64_t content = sig ? mix(key, sig) : 0;
+        if (content) {
+            auto found = by_content_.find(content);
+            if (found != by_content_.end()) {
+                b = found->second;
+                b.epoch = epoch_;
+                counts_.bind_fast++;
+                return b.ok ? &b : nullptr;
+            }
+        }
+        b.epoch = epoch_;
+        b.ok = false;
+        counts_.bind_misses++;
+        if (indexed_format) {
+            flush_clut();
+        }
+        flush_uploads();
+        if (log_scene_ && counts_.scenes >= log_scene_ && log_lines_ < 400) {
+            log_lines_++;
+            fprintf(stderr, "[vita gs] scene %llu texture: TBP 0x%x TBW %u PSM 0x%x %ux%u CBP 0x%x CSA %u, uploads so far %llu\n",
+                    (unsigned long long)counts_.scenes, bits(tex0, 0, 14), bits(tex0, 14, 6), psm, tw, th, bits(tex0, 37, 14),
+                    bits(tex0, 56, 5), (unsigned long long)epoch_);
+        }
+        TextureRegs regs = {tex0, tex1 & ~uint64_t(7 << 2) /* (no mipmaps yet) */, 0, 0, clamp};
+        TextureAnswer a = store_.resolve(regs, cols, rows);
+        if (a.source != TextureSource::FromUploads || !a.texture) {
+            if (content) {
+                by_content_[content] = b;
+            }
+            return nullptr;
+        }
+        const DecodedTexture &t = *a.texture;
+        bool indexed = t.kind == TexelKind::Index8;
+        bool ct24 = psm == 0x01 || psm == 0x31, ct16 = psm == 0x02 || psm == 0x0A || psm == 0x32 || psm == 0x3A;
+        uint64_t texels_key = mix(a.key.hash(), !indexed && (ct24 || ct16) ? (texa | 1ull << 63) : uint64_t(psm) << 40);
+        auto it = texels_.find(texels_key);
+        if (it == texels_.end()) {
+            uint32_t w = t.level_width(0), h = t.level_height(0), stride = (w + 7u) & ~7u;
+            uint32_t unit = indexed ? 1 : 4;
+            uint8_t *data = static_cast<uint8_t *>(textures_arena_.take(stride * h * unit, 16));
+            if (!data) {
+                reset_wanted_ = true;
+                b.epoch = 0;
+                return nullptr;
+            }
+            if (indexed) {
+                for (uint32_t y = 0; y < h; y++) {
+                    memcpy(data + size_t(y) * stride, t.indices.data() + size_t(y) * w, w);
+                }
+            } else {
+                std::vector<uint32_t> coloured;
+                const uint32_t *src = t.rgba.data();
+                if (ct24 || ct16) {
+                    coloured = colour_texels(t, psm, ClutColours(), texa);
+                    src = coloured.data();
+                }
+                for (uint32_t y = 0; y < h; y++) {
+                    memcpy(data + size_t(y) * stride * 4, src + size_t(y) * w, size_t(w) * 4);
+                }
+            }
+            SceGxmTexture made;
+            int err = sceGxmTextureInitLinear(
+                &made, data, indexed ? SCE_GXM_TEXTURE_FORMAT_P8_ABGR : SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 1);
+            if (err < 0) {
+                fprintf(stderr, "[vita gs] a texture of %ux%u not made: 0x%08x\n", w, h, unsigned(err));
+                return nullptr;
+            }
+            it = texels_.emplace(texels_key, Texels{made, w, h, indexed}).first;
+            counts_.textures++;
+            counts_.texture_bytes += stride * h * unit;
+        }
+        b.texture = it->second.texture;
+        if (it->second.indexed) {
+            ClutColours colours = store_.clut_colours(tex0, texa);
+            uint64_t ph = hash_words(colours.rgba.data(), 256);
+            auto pal = palettes_.find(ph);
+            if (pal == palettes_.end()) {
+                void *p = textures_arena_.take(1024, SCE_GXM_PALETTE_ALIGNMENT);
+                if (!p) {
+                    reset_wanted_ = true;
+                    b.epoch = 0;
+                    return nullptr;
+                }
+                memcpy(p, colours.rgba.data(), 1024);
+                pal = palettes_.emplace(ph, p).first;
+                counts_.palettes++;
+            }
+            sceGxmTextureSetPalette(&b.texture, pal->second);
+        }
+        bool mag = bits(tex1, 5, 1) != 0;
+        uint32_t mmin = bits(tex1, 6, 3);
+        bool min = mmin == 1 || mmin >= 4;
+        sceGxmTextureSetMagFilter(&b.texture, mag ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetMinFilter(&b.texture, min ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT);
+        bool whole = it->second.w == tw && it->second.h == th;
+        sceGxmTextureSetUAddrMode(&b.texture, (wms == 0 || wms == 3) && whole ? SCE_GXM_TEXTURE_ADDR_REPEAT
+                                                                             : SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&b.texture, (wmt == 0 || wmt == 3) && whole ? SCE_GXM_TEXTURE_ADDR_REPEAT
+                                                                             : SCE_GXM_TEXTURE_ADDR_CLAMP);
+        b.w = float(it->second.w);
+        b.h = float(it->second.h);
+        b.sx = float(tw) / b.w;
+        b.sy = float(th) / b.h;
+        b.ok = true;
+        if (content) {
+            by_content_[content] = b;
+        }
+        return &b;
+    }
+
+    // A draw's state from the registers and the PRIM in effect. fog_w: the fog made from w (the native draws')
+    void make_setup(const GsRegisterFile &r, uint32_t prim, bool fog_w, uint32_t cols, uint32_t rows, Setup &s) {
+        uint32_t c = bits(prim, 9, 1);
+        uint64_t frame = r.reg[gs_reg::frame_1 + c], zbuf = r.reg[gs_reg::zbuf_1 + c], test = r.reg[gs_reg::test_1 + c];
+        s = Setup();
+        s.screen = screen_of(bits(frame, 0, 9), false);
+        if (s.screen < 0) {
+            counts_.other_target++;
+            counts_.targets_left[bits(frame, 0, 9)]++;
+            return;
+        }
+        uint32_t zpsm = bits(zbuf, 24, 4);
+        s.zmax = zpsm == 0 ? 4294967295.0f : zpsm == 1 ? 16777215.0f : 65535.0f;
+        uint64_t offset = r.reg[gs_reg::xyoffset_1 + c];
+        s.ofx = float(bits(offset, 0, 16)) / 16.0f;
+        s.ofy = float(bits(offset, 32, 16)) / 16.0f;
+        // the depth test and the alpha test
+        bool zmsk = bits(zbuf, 32, 1) != 0;
+        uint32_t ztst = bits(test, 16, 1) ? bits(test, 17, 2) : 1;
+        if (ztst == 0) {
+            counts_.never++;
+            return;
+        }
+        s.zfunc = ztst == 1 ? SCE_GXM_DEPTH_FUNC_ALWAYS : ztst == 2 ? SCE_GXM_DEPTH_FUNC_GREATER_EQUAL : SCE_GXM_DEPTH_FUNC_GREATER;
+        s.zwrite = !zmsk;
+        uint32_t fbmsk = uint32_t(frame >> 32);
+        uint32_t mask = ((fbmsk & 0xFF) == 0xFF ? 0 : SCE_GXM_COLOR_MASK_R) | ((fbmsk & 0xFF00) == 0xFF00 ? 0 : SCE_GXM_COLOR_MASK_G) |
+                        ((fbmsk & 0xFF0000) == 0xFF0000 ? 0 : SCE_GXM_COLOR_MASK_B) |
+                        ((fbmsk & 0xFF000000u) == 0xFF000000u ? 0 : SCE_GXM_COLOR_MASK_A);
+        if (bits(test, 0, 1)) {
+            uint32_t atst = bits(test, 1, 3), afail = bits(test, 12, 2);
+            float ref = float(bits(test, 4, 8));
+            if (atst == 0) { // (never passes: what failing writes)
+                if (afail == 0) {
+                    counts_.never++;
+                    return;
+                }
+                if (afail == 2) {
+                    mask = 0;
+                } else {
+                    s.zwrite = false;
+                }
+            } else if (atst != 1) {
+                if (afail == 0) {
+                    s.variant |= F_AT;
+                    s.alpha[1] = atst >= 5 ? 1.0f : -1.0f;
+                    // LESS, LEQUAL, GEQUAL, GREATER: the alpha against a threshold between two values
+                    s.alpha[0] = (atst == 2 || atst == 5 ? ref - 0.5f : ref + 0.5f) / 255.0f;
+                    if (atst == 4 || atst == 7) {
+                        counts_.alpha_tests_other++;
+                        s.variant &= ~uint32_t(F_AT);
+                    }
+                } else if (afail != 2) {
+                    s.zwrite = false; // (the failing pixels' colour without their depth: the passing ones' depth is lost)
+                    counts_.alpha_tests_other++;
+                }
+            }
+        }
+        if (mask == 0 && !s.zwrite) {
+            counts_.never++;
+            return;
+        }
+        s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, mask);
+        if (bits(prim, 6, 1)) {
+            uint64_t alpha = r.reg[gs_reg::alpha_1 + c];
+            s.blend = gs_blend(alpha, mask);
+            if (bits(alpha, 4, 2) == 2) { // (FIX)
+                s.variant |= F_AFIX;
+                s.alpha[2] = std::min(float(bits(alpha, 32, 8)) / 128.0f, 1.0f);
+            }
+        }
+        if (bits(prim, 5, 1)) {
+            uint64_t fogcol = r.reg[gs_reg::fogcol];
+            s.variant |= fog_w ? F_FOG * 2 : F_FOG;
+            s.fogcol[0] = float(bits(fogcol, 0, 8)) / 255.0f;
+            s.fogcol[1] = float(bits(fogcol, 8, 8)) / 255.0f;
+            s.fogcol[2] = float(bits(fogcol, 16, 8)) / 255.0f;
+        }
+        if (bits(prim, 4, 1)) {
+            uint64_t tex0 = r.reg[gs_reg::tex0_1 + c];
+            // (a picture the game drew, read as a texture: the screen passes, the brightness setting's among them.
+            // Not drawn yet: nothing here has the frame's pixels as a texture)
+            uint32_t tbp = bits(tex0, 0, 14);
+            for (const Screen &screen : screens_) {
+                if (screen.fbp != 0xFFFFFFFFu && tbp >= screen.fbp * 32 && tbp < screen.fbp * 32 + FRAME_BLOCKS) {
+                    counts_.frame_source++;
+                    return;
+                }
+            }
+            s.texture = bind(r, c, cols, rows);
+            if (!s.texture) {
+                counts_.no_texture++;
+                return;
+            }
+            s.variant |= F_TME | bits(tex0, 35, 2) * F_TFX | bits(tex0, 34, 1) * F_TCC;
+        }
+        s.draw = true;
+        // (KF4_VITA_GS_FORCE, to find what hides a draw: 1 no blend, 2 no texture, 4 no depth test, 8 no alpha test)
+        static const int force = getenv("KF4_VITA_GS_FORCE") ? atoi(getenv("KF4_VITA_GS_FORCE")) : 0;
+        if (force & 1) {
+            s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
+        }
+        if (force & 2) {
+            s.variant &= ~uint32_t(F_TME | 3 * F_TFX | F_TCC);
+            s.texture = nullptr;
+        }
+        if (force & 4) {
+            s.zfunc = SCE_GXM_DEPTH_FUNC_ALWAYS;
+        }
+        if (force & 8) {
+            s.variant &= ~uint32_t(F_AT);
+        }
+    }
+
+    static void set(void *buffer, const SceGxmProgramParameter *parameter, uint32_t count, const float *data) {
+        if (buffer && parameter) { // (a uniform the compiler found unused has no parameter)
+            sceGxmSetUniformDataF(buffer, parameter, 0, count, data);
+        }
+    }
+
+    void stream(const void *vertices) {
+        if (last_stream_ != vertices) {
+            sceGxmSetVertexStream(context_, 0, vertices);
+            last_stream_ = vertices;
+        }
+    }
+
+    // The scene, the programs and the pixel state of a draw set, each only when it changed. False: not drawn
+    bool apply(const Setup &s, const VertexProgram &vertex, uint32_t which) {
+        FragmentProgram *f = fragment_program(s.variant, s.blend, which);
+        if (!f) {
+            counts_.shader_misses++;
+            return false;
+        }
+        if (open_ != s.screen) {
+            if (open_ >= 0) {
+                end_scene();
+            }
+            begin_scene(s.screen);
+        }
+        if (last_vertex_ != vertex.program) {
+            sceGxmSetVertexProgram(context_, vertex.program);
+            last_vertex_ = vertex.program;
+            vertex_uniforms_ = false;
+        }
+        bool uniforms = !fragment_uniforms_ || memcmp(s.alpha, last_alpha_, sizeof(s.alpha)) != 0 ||
+                        memcmp(s.fogcol, last_fogcol_, sizeof(s.fogcol)) != 0 || memcmp(fog_ab_, last_fog_ab_, sizeof(fog_ab_)) != 0;
+        if (last_fragment_ != f->program) {
+            sceGxmSetFragmentProgram(context_, f->program);
+            last_fragment_ = f->program;
+            uniforms = true;
+        }
+        if (uniforms && f->shader->uniforms) {
+            void *buffer = nullptr;
+            checked(sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer), "sceGxmReserveFragmentDefaultUniformBuffer");
+            if (f->shader->fogcol) {
+                sceGxmSetUniformDataF(buffer, f->shader->fogcol, 0, 4, s.fogcol);
+            }
+            if (f->shader->alpha) {
+                sceGxmSetUniformDataF(buffer, f->shader->alpha, 0, 4, s.alpha);
+            }
+            if (f->shader->fogab) {
+                sceGxmSetUniformDataF(buffer, f->shader->fogab, 0, 4, fog_ab_);
+            }
+            memcpy(last_alpha_, s.alpha, sizeof(s.alpha));
+            memcpy(last_fogcol_, s.fogcol, sizeof(s.fogcol));
+            memcpy(last_fog_ab_, fog_ab_, sizeof(fog_ab_));
+            fragment_uniforms_ = true;
+        }
+        if (s.texture && (!texture_set_ || memcmp(&last_texture_, &s.texture->texture, sizeof(SceGxmTexture)) != 0)) {
+            checked(sceGxmSetFragmentTexture(context_, 0, &s.texture->texture), "sceGxmSetFragmentTexture");
+            last_texture_ = s.texture->texture;
+            texture_set_ = true;
+        }
+        uint32_t z = uint32_t(s.zfunc) | uint32_t(s.zwrite);
+        if (last_z_ != z) {
+            sceGxmSetFrontDepthFunc(context_, s.zfunc);
+            sceGxmSetFrontDepthWriteEnable(context_, s.zwrite ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
+            last_z_ = z;
+        }
+        return true;
+    }
+
+    // ---- The GIF's primitives -------------------------------------------------------------------------
+    void add_primitive(const GifPrimitive &p) {
+        if (p.shape != PrimitiveShape::triangle && p.shape != PrimitiveShape::sprite) {
+            counts_.points_lines++;
+            return;
+        }
+        const GsRegisterFile &r = front_.registers();
+        uint32_t c = bits(p.prim, 9, 1);
+        uint32_t cols = 0, rows = 0;
+        bool textured = bits(p.prim, 4, 1) != 0, fst = bits(p.prim, 8, 1) != 0;
+        if (textured && fst) {
+            // (the texels a primitive with UVs reads: for a texture of which only part was uploaded)
+            for (uint32_t i = 0; i < p.vertex_count; i++) {
+                cols = std::max(cols, (uint32_t(p.vertices[i].u) + 15u) >> 4);
+                rows = std::max(rows, (uint32_t(p.vertices[i].v) + 15u) >> 4);
+            }
+        }
+        if (prim_state_ && (p.prim & 0x7F8) != prim_bits_) {
+            state_changed();
+        }
+        if (prim_state_ && textured && fst && (cols > prim_cols_ || rows > prim_rows_)) {
+            state_changed();
+        }
+        if (!prim_state_) {
+            uint64_t tex0 = r.reg[gs_reg::tex0_1 + c];
+            prim_bits_ = p.prim & 0x7F8;
+            // (a part read: rounded up, so that the next primitives of a sheet of pictures fit the same texture)
+            prim_cols_ = fst ? std::min((cols + 63u) & ~63u, 1u << std::min(bits(tex0, 26, 4), 10u)) : 0;
+            prim_rows_ = fst ? std::min((rows + 63u) & ~63u, 1u << std::min(bits(tex0, 30, 4), 10u)) : 0;
+            make_setup(r, p.prim, false, 0, 0, prim_setup_);
+            if (!prim_setup_.draw && textured && fst && prim_setup_.screen >= 0 && !prim_setup_.texture) {
+                make_setup(r, p.prim, false, prim_cols_, prim_rows_, prim_setup_);
+            } else {
+                prim_cols_ = prim_rows_ = 0xFFFFFFFFu;
+            }
+            prim_state_ = true;
+            prim_first_ = nullptr;
+            prim_count_ = 0;
+        }
+        const Setup &s = prim_setup_;
+        if (!s.draw) {
+            return;
+        }
+        if (open_ != s.screen) {
+            // (the scene first: its memory for the primitives' vertices is the scene's)
+            if (open_ >= 0) {
+                end_scene();
+            }
+            begin_scene(s.screen);
+        }
+        uint32_t n = p.shape == PrimitiveShape::sprite ? 6 : 3;
+        if (prim_count_ + n > 32760) {
+            flush_prims();
+        }
+        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(n * PRIM_VERTEX, 4));
+        if (!v || (prim_first_ && v != prim_first_ + size_t(prim_count_) * PRIM_VERTEX)) {
+            flush_prims();
+            if (!v) {
+                return; // (the scene's memory for primitives is full)
+            }
+        }
+        if (!prim_first_) {
+            prim_first_ = v;
+        }
+        bool smooth = bits(p.prim, 3, 1) != 0 && p.shape == PrimitiveShape::triangle;
+        const GifVertex &last = p.vertices[p.vertex_count - 1];
+        auto put = [&](const GifVertex &g, float xg, float yg, float tu, float tv) {
+            float f[7];
+            float w = 1.0f;
+            if (p.shape == PrimitiveShape::triangle && textured && !fst && g.q > 0.0f && std::isfinite(g.q)) {
+                w = 1.0f / g.q;
+            }
+            float z = std::min(float(p.shape == PrimitiveShape::sprite ? last.z : g.z), s.zmax);
+            f[0] = ((xg - s.ofx + 0.5f) * (2.0f / GS_W) - 1.0f) * w;
+            f[1] = (1.0f - (yg - s.ofy + 0.5f) * (2.0f / lines_)) * w;
+            f[2] = (z / s.zmax * 2.0f - 1.0f) * w;
+            f[3] = w;
+            f[4] = tu;
+            f[5] = tv;
+            f[6] = float(p.shape == PrimitiveShape::sprite ? last.fog : g.fog) / 255.0f;
+            memcpy(v, f, sizeof(f));
+            uint32_t rgba = smooth ? g.rgba : last.rgba;
+            memcpy(v + 28, &rgba, 4);
+            v += PRIM_VERTEX;
+        };
+        auto tex = [&](const GifVertex &g, float &tu, float &tv) {
+            tu = tv = 0.0f;
+            if (!textured || !s.texture) {
+                return;
+            }
+            if (fst) {
+                tu = float(g.u) / 16.0f / s.texture->w;
+                tv = float(g.v) / 16.0f / s.texture->h;
+            } else {
+                float q = g.q != 0.0f && std::isfinite(g.q) ? g.q : 1.0f;
+                tu = g.s / q * s.texture->sx;
+                tv = g.t / q * s.texture->sy;
+            }
+        };
+        if (p.shape == PrimitiveShape::triangle) {
+            for (int i = 0; i < 3; i++) {
+                float tu, tv;
+                tex(p.vertices[i], tu, tv);
+                put(p.vertices[i], float(p.vertices[i].x) / 16.0f, float(p.vertices[i].y) / 16.0f, tu, tv);
+            }
+        } else {
+            const GifVertex &a = p.vertices[0], &b = p.vertices[1];
+            float x0 = float(a.x) / 16.0f, y0 = float(a.y) / 16.0f, x1 = float(b.x) / 16.0f, y1 = float(b.y) / 16.0f;
+            float u0, v0, u1, v1;
+            tex(a, u0, v0);
+            tex(b, u1, v1);
+            if (!fst && textured && s.texture) { // (a sprite's S and T go by the second corner's Q)
+                float q = b.q != 0.0f && std::isfinite(b.q) ? b.q : 1.0f;
+                u0 = a.s / q * s.texture->sx;
+                v0 = a.t / q * s.texture->sy;
+            }
+            put(b, x0, y0, u0, v0);
+            put(b, x1, y0, u1, v0);
+            put(b, x0, y1, u0, v1);
+            put(b, x1, y0, u1, v0);
+            put(b, x1, y1, u1, v1);
+            put(b, x0, y1, u0, v1);
+        }
+        prim_count_ += n;
+        counts_.prims++;
+    }
+
+    void flush_prims() {
+        if (!prim_first_ || prim_count_ == 0) {
+            prim_first_ = nullptr;
+            prim_count_ = 0;
+            return;
+        }
+        const uint8_t *first = prim_first_;
+        uint32_t count = prim_count_;
+        prim_first_ = nullptr;
+        prim_count_ = 0;
+        struct Timed {
+            uint64_t &into, t0;
+            bool on;
+            ~Timed() { into += on ? now_us() - t0 : 0; }
+        } timed{feed_parts_[1], times_every_ ? now_us() : 0, times_every_ != 0};
+        if (open_ != prim_setup_.screen || !apply(prim_setup_, prim_program_, 0)) {
+            return;
+        }
+        stream(first);
+        checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, count),
+                "sceGxmDraw (primitives)");
+        static const uint64_t log_from = getenv("KF4_VITA_GS_LOG") ? strtoull(getenv("KF4_VITA_GS_LOG"), nullptr, 0) : 0;
+        static int logged;
+        if (log_from && counts_.scenes >= log_from && logged < 60) { // (KF4_VITA_GS_LOG=N: the batches from scene N on)
+            float f[7];
+            uint8_t c[4];
+            const Setup &s = prim_setup_;
+            logged++;
+            fprintf(stderr, "[vita gs] scene %llu batch: %u vertices, prim 0x%x, variant 0x%x, blend 0x%x, z %s%s, alpha %.3f %.0f %.3f",
+                    (unsigned long long)counts_.scenes, count, prim_bits_, s.variant, s.blend,
+                    s.zfunc == SCE_GXM_DEPTH_FUNC_ALWAYS ? "always" : "gequal", s.zwrite ? " write" : "", s.alpha[0], s.alpha[1],
+                    s.alpha[2]);
+            if (s.texture) {
+                fprintf(stderr, ", texture %.0fx%.0f", s.texture->w, s.texture->h);
+            }
+            for (uint32_t i = 0; i < count && i < 6; i += 2) {
+                memcpy(f, first + i * PRIM_VERTEX, sizeof(f));
+                memcpy(c, first + i * PRIM_VERTEX + 28, 4);
+                fprintf(stderr, "; (%.3f %.3f %.3f %.3f) uv %.3f %.3f rgba %u %u %u %u", f[0], f[1], f[2], f[3], f[4], f[5], c[0],
+                        c[1], c[2], c[3]);
+            }
+            fprintf(stderr, "\n");
+        }
+        counts_.prim_batches++;
+    }
+
+    // ---- The native draws -----------------------------------------------------------------------------
+    // A mesh in the chip's memory: 28 bytes a vertex (position and w, normal and wave, S and T, colour), its
+    // triangles as 16-bit numbers, and its runs: the batches in a row that write the same registers, one draw each
+    GpuMesh &mesh_of(const RdMeshData &m) {
+        auto it = meshes_.find(m.id);
+        if (it != meshes_.end()) {
+            return it->second;
+        }
+        GpuMesh &g = meshes_[m.id];
+        uint32_t n = uint32_t(m.vertices.size() / 16), triangles = 0;
+        for (const RdBatch &b : m.batches) {
+            triangles += uint32_t(b.triangles.size() / 3);
+        }
+        if (n == 0 || n > 64000 || triangles == 0) {
+            counts_.meshes_refused += n > 64000;
+            return g;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            const int32_t *v = &m.vertices[size_t(i) * 16];
+            for (int k = 0; k < 7; k++) {
+                if (v[k] < -32768 || v[k] > 32767) {
+                    counts_.meshes_refused++;
+                    return g; // (a position or normal past 16 bits: not 0x000's packed vertices)
+                }
+            }
+        }
+        uint8_t *out = static_cast<uint8_t *>(meshes_arena_.take(n * MESH_VERTEX, 16));
+        uint16_t *index = static_cast<uint16_t *>(meshes_arena_.take(triangles * 6, 4));
+        if (!out || !index) {
+            reset_wanted_ = true;
+            meshes_.erase(m.id);
+            static GpuMesh none;
+            return none;
+        }
+        g.vertices = out;
+        g.indices = index;
+        for (uint32_t i = 0; i < n; i++) {
+            const int32_t *v = &m.vertices[size_t(i) * 16];
+            int16_t pos[4] = {int16_t(v[0]), int16_t(v[1]), int16_t(v[2]), int16_t(v[3])};
+            int16_t nrm[4] = {int16_t(v[4]), int16_t(v[5]), int16_t(v[6]), int16_t(v[11] & 15)};
+            float st[2] = {float(v[8]), float(v[9])};
+            uint8_t col[4];
+            for (int k = 0; k < 4; k++) {
+                col[k] = uint8_t(std::min(std::max(v[12 + k], 0), 255));
+            }
+            memcpy(out, pos, 8);
+            memcpy(out + 8, nrm, 8);
+            memcpy(out + 16, st, 8);
+            memcpy(out + 24, col, 4);
+            out += MESH_VERTEX;
+        }
+        uint32_t at = 0;
+        for (size_t bi = 0; bi < m.batches.size(); bi++) {
+            const RdBatch &b = m.batches[bi];
+            bool joins = false;
+            if (!g.runs.empty()) {
+                const RdBatch &first = m.batches[g.runs.back().batch];
+                joins = b.ad == first.ad && ((b.tag[0] >> 47) & 0x7FF) == ((first.tag[0] >> 47) & 0x7FF);
+            }
+            if (!joins) {
+                g.runs.push_back({uint32_t(bi), at, 0});
+            }
+            Run &run = g.runs.back();
+            for (uint32_t k = 0; k < b.count; k++) {
+                const int32_t *v = &m.vertices[size_t(b.first + k) * 16];
+                run.add(0, float(v[0]), float(v[1]), float(v[2]));
+                run.cullable = run.cullable && v[3] == 1;
+            }
+            for (uint8_t t : b.triangles) {
+                index[at++] = uint16_t(b.first + t);
+            }
+            run.index_count = at - run.first_index;
+        }
+        g.finish(m);
+        g.ok = true;
+        counts_.meshes++;
+        counts_.mesh_bytes += n * MESH_VERTEX + triangles * 6;
+        return g;
+    }
+
+    struct MeshUniforms {
+        float m[4][4];  // the rows of the vertex matrix, to clip space
+        float l[3][4], c[3][4], amb[4], tex[4];
+        float pp[16], pc[16];
+        float wave[64];
+    };
+
+    // (KF4_VITA_GS_TIMES=N: where a native draw's time goes, every N scenes; reading the clock costs most of a microsecond)
+    uint64_t lap(uint64_t &since, int part) {
+        if (times_every_) {
+            uint64_t now = now_us();
+            parts_us_[part] += now - since;
+            since = now;
+        }
+        return since;
+    }
+
+    void draw_native(uint64_t value) {
+        RdDraw d;
+        RdCamera cam;
+        uint64_t at = times_every_ ? now_us() : 0;
+        fetched_.clear();
+        if (!rd_fetch(value, d, cam, fetched_)) {
+            counts_.lost++;
+            return;
+        }
+        if (d.program == 0x280) {
+            draw_skinned(d, cam, at);
+            return;
+        }
+        if (d.program != 0) {
+            counts_.programs_left[d.program]++;
+            fetched_.clear();
+            return;
+        }
+        counts_.draws++;
+        // VU1's set-up in plain floats (vu1_record.cpp's record_000_maths): the vertex matrix, the light directions
+        // in the part's space, the point lights in the part's space
+        float vm[16];
+        const float *ws = &cam.world_screen[0][0], *model = &d.model[0][0], *dir = &d.light_dir[0][0];
+        for (int col = 0; col < 4; col++) {
+            for (int row = 0; row < 4; row++) {
+                const float *v = &model[col * 4];
+                vm[col * 4 + row] = ws[row] * v[0] + ws[4 + row] * v[1] + ws[8 + row] * v[2] + ws[12 + row] * v[3];
+            }
+        }
+        int points = std::max(0, std::min(4, int(int16_t(d.point_count))));
+        bool wave = (d.flags & RD_DRAW_WAVE_UVS) != 0;
+        MeshUniforms u;
+        bool lights_made = false;
+        // (the lights' part of the set-up, made when the draw's first run in view needs it: most draws have none)
+        auto make_lights = [&]() {
+            float ld[16];
+            for (int col = 0; col < 4; col++) {
+                for (int row = 0; row < 4; row++) {
+                    const float *v = &model[col * 4];
+                    ld[col * 4 + row] = dir[row] * v[0] + dir[4 + row] * v[1] + dir[8 + row] * v[2] + dir[12 + row] * v[3];
+                }
+            }
+            memset(&u, 0, sizeof(u));
+            for (int i = 0; i < 3; i++) {
+                u.l[i][0] = ld[i];
+                u.l[i][1] = ld[4 + i];
+                u.l[i][2] = ld[8 + i];
+                memcpy(u.c[i], d.light_col[i], 12);
+            }
+            memcpy(u.amb, d.light_col[3], 12);
+            for (int l = 0; l < points; l++) {
+                float p[3] = {d.point_pos[l][0] - model[12], d.point_pos[l][1] - model[13], d.point_pos[l][2] - model[14]};
+                u.pp[l * 4 + 0] = model[0] * p[0] - model[4] * p[1] - model[8] * p[2];
+                u.pp[l * 4 + 1] = -model[1] * p[0] + model[5] * p[1] - model[9] * p[2];
+                u.pp[l * 4 + 2] = -model[2] * p[0] - model[6] * p[1] + model[10] * p[2];
+                u.pp[l * 4 + 3] = d.point_pos[l][3];
+                memcpy(&u.pc[l * 4], d.point_col[l], 12);
+            }
+            if (wave) {
+                const uint32_t *offsets = reinterpret_cast<const uint32_t *>(&d.parent[0][0]);
+                for (int i = 0; i < 16; i++) {
+                    u.wave[i * 4] = float(offsets[i] & 0xFFFF);
+                    u.wave[i * 4 + 1] = float(offsets[i] >> 16);
+                }
+            }
+            lights_made = true;
+        };
+        ViewPlanes planes;
+        const VertexProgram &program = mesh_programs_[(points ? 1 : 0) | (wave ? 2 : 0)];
+        // the fog: F = fog.z + fog.w / w, of 255
+        fog_ab_[0] = d.fog[2] / 255.0f;
+        fog_ab_[1] = d.fog[3] / 255.0f;
+        float placed[3] = {-1.0f, 0.0f, 0.0f}; // (the Z range and XYOFFSET the matrix was made for)
+        float tex_scale[2] = {0.0f, 0.0f};
+        bool uniforms_set = false;
+        lap(at, 0);
+        for (const auto &mesh : fetched_) {
+            if (mesh->format != RD_VF_PACKED16) {
+                counts_.meshes_refused++;
+                continue;
+            }
+            GpuMesh &g = mesh_of(*mesh);
+            lap(at, 1);
+            if (!g.ok) {
+                continue;
+            }
+            if (cull_ && g.cullable) {
+                view_planes(vm, front_.registers(), planes);
+                if (planes.outside(g.box[0])) {
+                    leave_out(g, d);
+                    lap(at, 3);
+                    continue;
+                }
+            }
+            for (const Run &run : g.runs) {
+                const RdBatch &b = mesh->batches[run.batch];
+                // what the VU1 run kicks before its strip, as the GS gets it (pcr_native.cpp's draw)
+                if (b.start != RD_PROGRAM_CONTINUE) {
+                    front_.write(gs_reg::fogcol, d.fogcol);
+                }
+                for (size_t i = 0; i + 1 < b.ad.size(); i += 2) {
+                    front_.write(uint32_t(b.ad[i]), b.ad[i + 1]);
+                }
+                counts_.ad_writes += b.ad.size() / 2;
+                lap(at, 7);
+                front_.write(gs_reg::prim, (b.tag[0] >> 47) & 0x7FF);
+                lap(at, 2);
+                counts_.runs_seen++;
+                if (run.index_count == 0) {
+                    counts_.runs_empty++;
+                    continue;
+                }
+                uint32_t prim = front_.prim_in_effect();
+                // (out of view: its registers are written as if it were drawn, the rest is saved)
+                if (cull_ && run.cullable && g.runs.size() > 1) { // (a mesh of one run: the mesh's test was this one)
+                    view_planes(vm, front_.registers(), planes);
+                    if (planes.outside(run.box[0])) {
+                        counts_.runs_culled++;
+                        lap(at, 3);
+                        continue;
+                    }
+                }
+                Setup s;
+                make_setup(front_.registers(), prim, true, 0, 0, s);
+                lap(at, 3);
+                if (!s.draw || !apply(s, program, 1)) {
+                    lap(at, 4);
+                    continue;
+                }
+                lap(at, 4);
+                float sx = s.texture ? s.texture->sx / 4096.0f : 0.0f, sy = s.texture ? s.texture->sy / 4096.0f : 0.0f;
+                if (!uniforms_set || !vertex_uniforms_ || placed[0] != s.zmax || placed[1] != s.ofx || placed[2] != s.ofy ||
+                    tex_scale[0] != sx || tex_scale[1] != sy) {
+                    // the vertex matrix on to clip space: X and Y from the GS's pixels (a pixel's middle a half on) to
+                    // -1..1 over the frame, Y up; Z from 0..zmax to -1..1 (so the chip cuts at the GS's far and near
+                    // planes), or at the far plane (the modern sky); w as it is
+                    if (!lights_made) {
+                        make_lights();
+                    }
+                    const float ax = -(s.ofx - 0.5f) * (2.0f / GS_W) - 1.0f, ay = -(s.ofy - 0.5f) * (2.0f / lines_) - 1.0f;
+                    for (int col = 0; col < 4; col++) {
+                        float x = vm[col * 4], y = vm[col * 4 + 1], z = vm[col * 4 + 2], w = vm[col * 4 + 3];
+                        u.m[0][col] = x * (2.0f / GS_W) + w * ax;
+                        u.m[1][col] = -(y * (2.0f / lines_) + w * ay);
+                        u.m[2][col] = (d.flags & RD_DRAW_FAR_Z) ? -w : z * (2.0f / s.zmax) - w;
+                        u.m[3][col] = w;
+                    }
+                    u.tex[0] = sx;
+                    u.tex[1] = sy;
+                    void *buffer = nullptr;
+                    checked(sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer), "sceGxmReserveVertexDefaultUniformBuffer");
+                    for (int i = 0; i < 4; i++) {
+                        set(buffer, program.m[i], 4, u.m[i]);
+                    }
+                    for (int i = 0; i < 3; i++) {
+                        set(buffer, program.l[i], 4, u.l[i]);
+                        set(buffer, program.c[i], 4, u.c[i]);
+                    }
+                    set(buffer, program.amb, 4, u.amb);
+                    set(buffer, program.tex, 4, u.tex);
+                    set(buffer, program.pp, 16, u.pp);
+                    set(buffer, program.pc, 16, u.pc);
+                    set(buffer, program.wave, 64, u.wave);
+                    placed[0] = s.zmax;
+                    placed[1] = s.ofx;
+                    placed[2] = s.ofy;
+                    tex_scale[0] = sx;
+                    tex_scale[1] = sy;
+                    uniforms_set = vertex_uniforms_ = true;
+                    counts_.vertex_uniforms++;
+                }
+                lap(at, 5);
+                stream(g.vertices);
+                checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                                   g.indices + run.first_index, run.index_count),
+                        "sceGxmDraw (a mesh)");
+                counts_.runs++;
+                counts_.triangles += run.index_count / 3;
+                counts_.flat += !bits(prim, 3, 1);
+                lap(at, 6);
+            }
+        }
+        // (the next draw's uniforms are its own, whatever the scene's state)
+        vertex_uniforms_ = false;
+        fetched_.clear();
+    }
+
+    // ---- The skinned models (program 0x280) ---------------------------------------------------------------
+    // A skinned mesh in the chip's memory: 64 bytes a vertex, four of four floats (skin_vertex_source): the place;
+    // the normal and the vertex's number in its batch; S, T, its alpha and the alpha of the batch's second vertex; the
+    // batch's first colour (not read: the shader's note), then twice the vertex's matrix set plus the set of its point
+    // lights. A run: the batches
+    // in a row with the same registers and PRIM for both passes.
+    GpuMesh &skin_mesh_of(const RdMeshData &m) {
+        auto it = meshes_.find(m.id);
+        if (it != meshes_.end()) {
+            return it->second;
+        }
+        GpuMesh &g = meshes_[m.id];
+        uint32_t n = uint32_t(m.vertices.size() / 32), triangles = 0;
+        for (const RdBatch &b : m.batches) {
+            triangles += uint32_t(b.triangles.size() / 3);
+        }
+        if (n == 0 || n > 64000 || triangles == 0) {
+            counts_.meshes_refused += n > 64000;
+            return g;
+        }
+        float *out = static_cast<float *>(meshes_arena_.take(n * SKIN_VERTEX, 16));
+        uint16_t *index = static_cast<uint16_t *>(meshes_arena_.take(triangles * 6, 4));
+        if (!out || !index) {
+            reset_wanted_ = true;
+            meshes_.erase(m.id);
+            static GpuMesh none;
+            return none;
+        }
+        g.vertices = reinterpret_cast<uint8_t *>(out);
+        g.indices = index;
+        uint32_t at = 0;
+        for (size_t bi = 0; bi < m.batches.size(); bi++) {
+            const RdBatch &b = m.batches[bi];
+            const int32_t *first = &m.vertices[size_t(b.first) * 32];
+            float colour0[4], colour1[4];
+            memcpy(colour0, first + 12, 16);
+            memcpy(colour1, first + (b.count > 1 ? 32 : 0) + 12, 16);
+            for (uint32_t k = 0; k < b.count; k++) {
+                const int32_t *v = first + size_t(k) * 32;
+                float f[16];
+                memcpy(f, v, 64);
+                float *o = out + size_t(b.first + k) * 16;
+                counts_.skinned_odd += f[10] != 1.0f;
+                o[0] = f[0];
+                o[1] = f[1];
+                o[2] = f[2];
+                o[3] = f[3]; // (1 but for a few models of one triangle, whose w is 0)
+                o[4] = f[4];
+                o[5] = f[5];
+                o[6] = f[6];
+                o[7] = float(v[16]);
+                o[8] = f[8];
+                o[9] = f[9];
+                o[10] = f[15];
+                o[11] = colour1[3];
+                o[12] = colour0[0];
+                o[13] = colour0[1];
+                o[14] = colour0[2];
+                o[15] = ((uint32_t(v[11]) & 0xFFFF) != 0 ? 2.0f : 0.0f) + (v[17] != 0 ? 1.0f : 0.0f);
+            }
+            bool joins = false;
+            if (!g.runs.empty()) {
+                const RdBatch &head = m.batches[g.runs.back().batch];
+                joins = b.ad == head.ad && ((b.tag[0] >> 47) & 0x7FF) == ((head.tag[0] >> 47) & 0x7FF) &&
+                        b.sphere == head.sphere &&
+                        (!b.sphere || (b.ad2 == head.ad2 && ((b.tag2[0] >> 47) & 0x7FF) == ((head.tag2[0] >> 47) & 0x7FF)));
+            }
+            if (!joins) {
+                g.runs.push_back({uint32_t(bi), at, 0});
+            }
+            Run &run = g.runs.back();
+            for (uint32_t k = 0; k < b.count; k++) {
+                const float *o = out + size_t(b.first + k) * 16;
+                run.add(o[15] >= 2.0f ? 1 : 0, o[0], o[1], o[2]);
+                run.cullable = run.cullable && o[3] == 1.0f;
+            }
+            for (uint8_t t : b.triangles) {
+                index[at++] = uint16_t(b.first + t);
+            }
+            run.index_count = at - run.first_index;
+        }
+        g.finish(m);
+        g.ok = true;
+        counts_.meshes++;
+        counts_.mesh_bytes += n * SKIN_VERTEX + triangles * 6;
+        return g;
+    }
+
+    // VU1's set-up for a model matrix in plain floats. The vertex matrix: world to screen by the model
+    static void vertex_matrix(const RdCamera &cam, const float *model, float vm[16]) {
+        const float *ws = &cam.world_screen[0][0];
+        for (int col = 0; col < 4; col++) {
+            for (int row = 0; row < 4; row++) {
+                const float *v = &model[col * 4];
+                vm[col * 4 + row] = ws[row] * v[0] + ws[4 + row] * v[1] + ws[8 + row] * v[2] + ws[12 + row] * v[3];
+            }
+        }
+    }
+
+    // The light directions' rows in the model's space, the point lights' places in it (falloff in w)
+    static void light_maths(const RdDraw &d, const float *model, int points, float lights[3][4], float pp[16]) {
+        const float *dir = &d.light_dir[0][0];
+        float ld[16];
+        for (int col = 0; col < 4; col++) {
+            for (int row = 0; row < 4; row++) {
+                const float *v = &model[col * 4];
+                ld[col * 4 + row] = dir[row] * v[0] + dir[4 + row] * v[1] + dir[8 + row] * v[2] + dir[12 + row] * v[3];
+            }
+        }
+        for (int i = 0; i < 3; i++) {
+            lights[i][0] = ld[i];
+            lights[i][1] = ld[4 + i];
+            lights[i][2] = ld[8 + i];
+            lights[i][3] = 0.0f;
+        }
+        memset(pp, 0, 16 * sizeof(float));
+        for (int l = 0; l < points; l++) {
+            float p[3] = {d.point_pos[l][0] - model[12], d.point_pos[l][1] - model[13], d.point_pos[l][2] - model[14]};
+            pp[l * 4 + 0] = model[0] * p[0] - model[4] * p[1] - model[8] * p[2];
+            pp[l * 4 + 1] = -model[1] * p[0] + model[5] * p[1] - model[9] * p[2];
+            pp[l * 4 + 2] = -model[2] * p[0] - model[6] * p[1] + model[10] * p[2];
+            pp[l * 4 + 3] = d.point_pos[l][3];
+        }
+    }
+
+    // The view's planes for a vertex matrix vm (ViewPlanes), made again when an XYOFFSET changed: the window is the
+    // frame's by either context's XYOFFSET, with two pixels more on each side; the far and near planes are left to the
+    // chip. A box wholly outside one of them has no pixel in the frame: each is a straight inequality in the GS's x, y
+    // and w, which are straight in the mesh's place.
+    void view_planes(const float vm[16], const GsRegisterFile &r, ViewPlanes &v) const {
+        uint64_t o1 = r.reg[gs_reg::xyoffset_1], o2 = r.reg[gs_reg::xyoffset_2];
+        if (v.offsets[0] == o1 && v.offsets[1] == o2) {
+            return;
+        }
+        v.offsets[0] = o1;
+        v.offsets[1] = o2;
+        const float x1 = float(bits(o1, 0, 16)) / 16.0f, x2 = float(bits(o2, 0, 16)) / 16.0f;
+        const float y1 = float(bits(o1, 32, 16)) / 16.0f, y2 = float(bits(o2, 32, 16)) / 16.0f;
+        const float left = std::min(x1, x2) - 2.0f, top = std::min(y1, y2) - 2.0f;
+        const float right = std::max(x1, x2) + GS_W + 2.0f, bottom = std::max(y1, y2) + lines_ + 2.0f;
+        for (int i = 0; i < 4; i++) {
+            float x = vm[i * 4], y = vm[i * 4 + 1], w = vm[i * 4 + 3];
+            v.n[0][i] = x - left * w;
+            v.n[1][i] = right * w - x;
+            v.n[2][i] = y - top * w;
+            v.n[3][i] = bottom * w - y;
+            v.n[4][i] = w;
+        }
+        for (int k = 0; k < 5; k++) {
+            for (int i = 0; i < 3; i++) {
+                v.a[k][i] = std::fabs(v.n[k][i]);
+            }
+        }
+    }
+
+    // A mesh wholly out of view: the registers as its runs would leave them (GpuMesh::net), nothing drawn
+    void leave_out(const GpuMesh &g, const RdDraw &d) {
+        if (g.fogcol) {
+            front_.write(gs_reg::fogcol, d.fogcol);
+        }
+        for (size_t i = 0; i + 1 < g.net.size(); i += 2) {
+            front_.write(uint32_t(g.net[i]), g.net[i + 1]);
+        }
+        counts_.ad_writes += g.net.size() / 2;
+        counts_.meshes_culled++;
+    }
+
+    // A vertex matrix's rows taken on to clip space, as a mesh's (draw_native)
+    void clip_rows(const float vm[16], const Setup &s, float rows[4][4]) const {
+        const float ax = -(s.ofx - 0.5f) * (2.0f / GS_W) - 1.0f, ay = -(s.ofy - 0.5f) * (2.0f / lines_) - 1.0f;
+        for (int col = 0; col < 4; col++) {
+            float x = vm[col * 4], y = vm[col * 4 + 1], z = vm[col * 4 + 2], w = vm[col * 4 + 3];
+            rows[0][col] = x * (2.0f / GS_W) + w * ax;
+            rows[1][col] = -(y * (2.0f / lines_) + w * ay);
+            rows[2][col] = z * (2.0f / s.zmax) - w;
+            rows[3][col] = w;
+        }
+    }
+
+    // A draw of program 0x280: each run's first pass, lit and tinted, then its sphere pass when it has one, each with
+    // the registers VU1's run kicks before it (pcr_native.cpp's draw_280). VU1 leaves out the triangles with a corner
+    // past its guard band; here the chip cuts them.
+    void draw_skinned(const RdDraw &d, const RdCamera &cam, uint64_t at) {
+        counts_.draws++;
+        counts_.skinned++;
+        int points = std::max(0, std::min(4, int(int16_t(d.point_count))));
+        float vm[2][16], lights[6][4], pp[32], pc[16], sphere[4][4];
+        vertex_matrix(cam, &d.model[0][0], vm[0]);
+        vertex_matrix(cam, &d.parent[0][0], vm[1]);
+        bool lights_made = false;
+        // (the rest of the set-up, made when the draw's first run in view needs it)
+        auto make_lights = [&]() {
+            memset(pc, 0, sizeof(pc));
+            for (int set = 0; set < 2; set++) {
+                const float *model = set ? &d.parent[0][0] : &d.model[0][0];
+                light_maths(d, model, points, &lights[set * 3], &pp[set * 16]);
+                for (int row = 0; row < 2; row++) {
+                    sphere[set * 2 + row][0] = d.turn[set][0][row];
+                    sphere[set * 2 + row][1] = d.turn[set][1][row];
+                    sphere[set * 2 + row][2] = d.turn[set][2][row];
+                    sphere[set * 2 + row][3] = 0.0f;
+                }
+            }
+            for (int l = 0; l < points; l++) {
+                memcpy(&pc[l * 4], d.point_col[l], 12);
+            }
+            lights_made = true;
+        };
+        ViewPlanes planes[2];
+        const float *scale = d.colour[0], *bias = d.colour[1];
+        counts_.skinned_tinted += scale[0] != 0.0f || scale[1] != 0.0f || scale[2] != 0.0f;
+        const VertexProgram &lit = skin_programs_[points ? 1 : 0], &shine = skin_programs_[2];
+        fog_ab_[0] = d.fog[2] / 255.0f;
+        fog_ab_[1] = d.fog[3] / 255.0f;
+        lap(at, 8);
+        for (const auto &mesh : fetched_) {
+            if (mesh->format != RD_VF_FLOAT_SKIN) {
+                counts_.meshes_refused++;
+                continue;
+            }
+            GpuMesh &g = skin_mesh_of(*mesh);
+            lap(at, 9);
+            if (!g.ok) {
+                continue;
+            }
+            if (cull_ && g.cullable) {
+                view_planes(vm[0], front_.registers(), planes[0]);
+                view_planes(vm[1], front_.registers(), planes[1]);
+                if ((!(g.sets & 1) || planes[0].outside(g.box[0])) && (!(g.sets & 2) || planes[1].outside(g.box[1]))) {
+                    leave_out(g, d);
+                    lap(at, 11);
+                    continue;
+                }
+            }
+            for (const Run &run : g.runs) {
+                const RdBatch &b = mesh->batches[run.batch];
+                if (b.start != RD_PROGRAM_CONTINUE) {
+                    front_.write(gs_reg::fogcol, d.fogcol);
+                }
+                for (uint32_t pass = 0; pass < 1u + b.sphere; pass++) {
+                    const std::vector<uint64_t> &ad = pass ? b.ad2 : b.ad;
+                    for (size_t i = 0; i + 1 < ad.size(); i += 2) {
+                        front_.write(uint32_t(ad[i]), ad[i + 1]);
+                    }
+                    counts_.ad_writes += ad.size() / 2;
+                    front_.write(gs_reg::prim, ((pass ? b.tag2[0] : b.tag[0]) >> 47) & 0x7FF);
+                    counts_.runs_seen++;
+                    if (run.index_count == 0) {
+                        counts_.runs_empty++;
+                        continue;
+                    }
+                    uint32_t prim = front_.prim_in_effect();
+                    lap(at, 10);
+                    if (cull_ && run.cullable && g.runs.size() > 1) { // (a mesh of one run: the mesh's test was this one)
+                        view_planes(vm[0], front_.registers(), planes[0]);
+                        view_planes(vm[1], front_.registers(), planes[1]);
+                        if ((!(run.sets & 1) || planes[0].outside(run.box[0])) &&
+                            (!(run.sets & 2) || planes[1].outside(run.box[1]))) {
+                            counts_.skinned_culled++;
+                            lap(at, 11);
+                            continue;
+                        }
+                    }
+                    lap(at, 11);
+                    const VertexProgram &program = pass ? shine : lit;
+                    Setup s;
+                    make_setup(front_.registers(), prim, true, 0, 0, s);
+                    if (!s.draw || !apply(s, program, 1)) {
+                        lap(at, 12);
+                        continue;
+                    }
+                    lap(at, 12);
+                    if (!lights_made) {
+                        make_lights();
+                    }
+                    // (a run's uniforms are set each time: the matrix to clip space and the texture's scale are the set-up's)
+                    float rows[8][4], tex[4] = {s.texture ? s.texture->sx : 0.0f, s.texture ? s.texture->sy : 0.0f, 0.0f, 0.0f};
+                    clip_rows(vm[0], s, &rows[0]);
+                    clip_rows(vm[1], s, &rows[4]);
+                    void *buffer = nullptr;
+                    checked(sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer), "sceGxmReserveVertexDefaultUniformBuffer");
+                    set(buffer, program.sets, 32, &rows[0][0]);
+                    set(buffer, program.set_lights, 24, &lights[0][0]);
+                    for (int i = 0; i < 3; i++) {
+                        set(buffer, program.c[i], 4, d.light_col[i]);
+                    }
+                    set(buffer, program.amb, 4, d.light_col[3]);
+                    set(buffer, program.tex, 4, tex);
+                    set(buffer, program.scale, 4, scale);
+                    set(buffer, program.bias, 4, bias);
+                    set(buffer, program.sphere, 16, &sphere[0][0]);
+                    set(buffer, program.pp, 32, pp);
+                    set(buffer, program.pc, 16, pc);
+                    counts_.vertex_uniforms++;
+                    stream(g.vertices);
+                    checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                                       g.indices + run.first_index, run.index_count),
+                            "sceGxmDraw (a skinned mesh)");
+                    counts_.runs++;
+                    counts_.triangles += run.index_count / 3;
+                    counts_.skinned_sphere += pass;
+                    counts_.flat += !pass && !bits(prim, 3, 1);
+                    lap(at, 13);
+                }
+            }
+        }
+        // (the next draw's uniforms are its own)
+        vertex_uniforms_ = false;
+        fetched_.clear();
+    }
+
+    struct Texels {
+        SceGxmTexture texture;
+        uint32_t w, h;
+        bool indexed;
+    };
+
+    GifFrontEnd front_;
+    TextureStore store_;
+    SceGxmContext *context_ = nullptr;
+    SceGxmRenderTarget *target_ = nullptr;
+    SceGxmShaderPatcher *patcher_ = nullptr;
+    SceGxmDepthStencilSurface depth_;
+    Screen screens_[SCREENS];
+    int open_ = -1, shown_ = 0;
+    uint64_t clock_ = 0, scene_serial_ = 0;
+    Arena meshes_arena_, textures_arena_, prims_[PRIM_ARENAS];
+    int prim_arena_ = 0;
+    volatile unsigned int *notify_ = nullptr;
+    uint32_t notify_want_[PRIM_ARENAS] = {};
+    uint16_t *prim_indices_ = nullptr;
+    VertexProgram mesh_programs_[4], skin_programs_[3], prim_program_;
+    // (KF4_VITA_GS_CULL=0: every run drawn, in view or not)
+    const bool cull_ = !getenv("KF4_VITA_GS_CULL") || atoi(getenv("KF4_VITA_GS_CULL")) != 0;
+    std::unordered_map<uint32_t, FragmentShader> fragment_shaders_;
+    std::unordered_map<uint64_t, FragmentProgram> fragment_programs_;
+    std::unordered_map<RdMesh, GpuMesh> meshes_;
+    std::unordered_map<uint64_t, Texels> texels_;
+    std::unordered_map<uint64_t, void *> palettes_;
+    std::unordered_map<uint64_t, Bound> bound_;
+    uint64_t epoch_ = 1; // moves with each upload or copy that changes the GS's memory
+    bool clut_pending_ = false; // a CLUT load owed (texture_written)
+    uint64_t clut_tex0_ = 0, clut_texclut_ = 0, clut_sig_ = 0, clut_id_ = 0, clut_serial_ = 0;
+    uint32_t cbp_[2] = {0xFFFFFFFFu, 0xFFFFFFFFu}; // CBP0 and CBP1 (texture_written)
+    std::unordered_map<uint64_t, Blocks> rect_blocks_;
+    std::map<uint32_t, Sent> sent_; // the uploads that own blocks, in their order
+    uint32_t sent_serial_ = 0, unapplied_ = 0, copies_waiting_ = 0;
+    std::array<uint32_t, GS_BLOCKS> owner_{}; // each block's upload in sent_, 0 none
+    std::array<uint32_t, GS_BLOCKS> token_ = filled_tokens(); // and its token: 0 not known, 1 never written
+    // (the place of the upload that last wrote a part of the block, 0 when none has since a whole write; and the
+    // block's token before the first upload to that place)
+    std::array<uint32_t, GS_BLOCKS> part_{}, base_{};
+    std::unordered_map<uint64_t, Bound> by_content_; // textures by what their blocks hold (bind)
+    bool reset_wanted_ = false;
+    std::vector<std::shared_ptr<const RdMeshData>> fetched_;
+    std::vector<uint8_t> fifo_;
+    size_t fifo_at_ = 0;
+    // (the batch of primitives being gathered: its state, and its vertices in the scene's memory)
+    bool prim_state_ = false;
+    uint32_t prim_bits_ = 0, prim_cols_ = 0, prim_rows_ = 0, prim_count_ = 0;
+    Setup prim_setup_;
+    uint8_t *prim_first_ = nullptr;
+    // (what the scene has set)
+    const SceGxmVertexProgram *last_vertex_ = nullptr;
+    const SceGxmFragmentProgram *last_fragment_ = nullptr;
+    float lines_ = GS_H; // the lines of the game's frame
+    uint64_t pace_vblanks_ = 0, pace_at_ = 0;
+    uint64_t log_scene_ = getenv("KF4_VITA_GS_LOG2") ? strtoull(getenv("KF4_VITA_GS_LOG2"), nullptr, 0) : 0;
+    int log_lines_ = 0;
+    uint64_t times_every_ = getenv("KF4_VITA_GS_TIMES") ? strtoull(getenv("KF4_VITA_GS_TIMES"), nullptr, 0) : 0;
+    uint64_t parts_us_[16] = {};
+    uint64_t feed_us_[4] = {}, feed_calls_[4] = {}, feed_bytes_[4] = {}, feed_longest_ = 0;
+    size_t feed_longest_bytes_ = 0;
+    int feed_longest_path_ = 0;
+    bool feed_printed_ = false;
+    uint8_t feed_longest_copy_[512] = {};
+    uint64_t feed_parts_[4] = {}, feed_longest_parts_[4] = {};
+    Counts before_;
+    static std::array<uint32_t, GS_BLOCKS> filled_tokens() {
+        std::array<uint32_t, GS_BLOCKS> tokens;
+        tokens.fill(1);
+        return tokens;
+    }
+    SceGxmTexture last_texture_;
+    bool texture_set_ = false;
+    const void *last_stream_ = nullptr;
+    uint32_t last_z_ = 0xFFFFFFFFu;
+    bool fragment_uniforms_ = false, vertex_uniforms_ = false;
+    float last_alpha_[4] = {}, last_fogcol_[4] = {}, fog_ab_[4] = {}, last_fog_ab_[4] = {};
+    Counts counts_;
+};
+
+Renderer *renderer;
+
+} // namespace
+
+extern "C" int vita_gs_open(void) {
+    renderer = new Renderer();
+    if (!renderer->open()) {
+        renderer = nullptr; // (left as it is: GXM's own state is not taken down)
+        return 0;
+    }
+    return 1;
+}
+
+extern "C" void vita_gs_close(void) {
+    if (renderer) {
+        renderer->close();
+    }
+}
+
+extern "C" void vita_gs_gif(int path, const void *data, size_t bytes) {
+    renderer->feed(path, data, bytes);
+}
+
+extern "C" void vita_gs_read_fifo(void *dst, uint32_t qwords) {
+    renderer->read_fifo(dst, qwords);
+}
+
+extern "C" void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank) {
+    (void)vblank;
+    renderer->vsync(privileged);
+}
+
+extern "C" void vita_gs_read_screen(uint32_t *rgba) {
+    renderer->read_screen(rgba);
+}
+
+extern "C" int vita_gs_native_kinds(void) {
+    // (every kind the game can hand over: VU1 emulates none of them. Programs other than 0x000 and 0x280 are not drawn yet)
+    return PORT_ND_ACCEPTED;
+}
+
+extern "C" void vita_gs_print_stats(FILE *out) {
+    if (renderer) {
+        renderer->print(out);
+    }
+}

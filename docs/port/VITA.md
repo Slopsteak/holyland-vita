@@ -1,0 +1,429 @@
+# The PS Vita port
+
+A port to the Vita, in progress. Status (2026-12-13): the game builds with VitaSDK and plays a pad script
+on a Vita. A first renderer draws the menus, the maps' own geometry (walls, floors, objects, the sky) with textures,
+lights and fog, and the creatures; effects, shadows and water are not drawn yet (see "The renderer"). Map 9 runs at 18 ms a
+vblank at its start and 16.7 with creatures around the player at its place 2 (16.7 is full speed); the menus at full speed. The sound chip runs on its own thread into the Vita's sound output
+(written and measured with the output silenced; not listened to yet). No pad, no saves.
+
+## The order of work
+
+1. The game's logic on 32-bit ARM Linux, its logs and geometry the same as a 64-bit build's (this page).
+2. The same on a Vita with nothing drawn: does it start, what memory does it take, and how long is a game frame. The
+   speed is judged here, before a renderer is written.
+3. A renderer for the Vita's GPU; then the pad, sound, saves and the menus.
+
+## Building and running for the Vita
+
+VitaSDK in `~/vitasdk` (or where `VITASDK` says). The build makes `out/vita/kf4.vpk`, title ID HOLY00001:
+
+```sh
+cmake --preset vita
+cmake --build --preset vita
+KF4_DISC=<image.iso> tools/vita_emu.sh --fast --headless "--frames 600" ...   # in Vita3K
+VITA_IP=<address> tools/vita_run.sh --fast --headless "--frames 600" ...      # on a Vita that runs vitacompanion
+```
+
+Everything is in `ux0:data/holyland/`: the disc image (`kf4.iso`; an image over 2 GB is read with the system's own calls,
+since the C library's offsets stop there), `args.txt` (the options, as there is no command line; a line NAME=value is an
+environment variable) and `log.txt` (what the program prints). Both scripts write the first and print the second.
+The first `vita_run.sh` installs the app; later ones replace its program.
+
+After a run `vita_run.sh` starts the app again with `KF4_VITA_WAIT=1`: it draws nothing (a black screen, for an OLED) and
+keeps the Vita from locking, so that the next run needs nobody there. `tools/vita_run.sh --quit` closes it, and the Vita
+goes to standby by itself: do that when the runs are over. `VITA_LEAVE=1` leaves the app closed after a run. Do not edit
+the script while a run of it is going (the shell reads it as it goes).
+
+The renderer compiles its shaders on the Vita, which needs the system's compiler at `ur0:data/libshacccg.suprx` (most
+homebrew set-ups have it). Vita3K needs the same file in its `fs/ur0/data/`.
+
+What the Vita needs of its own is in `port/platform/vita.c` and behind `__vita__`:
+
+- Game RAM is a memory block of its own, wherever the system puts it. There are no fixed addresses, so no save states
+  (quick saves do not need them).
+- The EE threads' stacks are cut from the first thread's own stack. The kernel ends a thread that makes a system call with
+  its stack pointer outside its own stack (the dump's stop reason 0x10006); Vita3K does not check.
+- A thread starts with denormals flushed and default NaNs (FPSCR 0x03000000 in Vita3K): the game's and the DMA thread set
+  their mode themselves.
+- No mod plugins.
+
+In Vita3K the new game's first 2400 vblanks, with map 9 teleported to, log the same as on the Mac, byte for byte. VU1 runs
+the same instructions, but the geometry's hash differs (610ed7d6dd4e17e1 for 918e9a203073d10a, which 32-bit ARM Linux also
+gives). Vita3K 0.2.1 was seen to keep an old rounding mode after FPSCR changes (a division in round-to-nearest gave the
+truncated result); a Vita gives the Mac's hash.
+
+Memory, in Vita3K: 94 MB of main memory are free with the game running, after game RAM (64 MB) and a 96 MB C heap of
+which 4.5 MB are used.
+
+`KF4_TIME_VBLANKS=N` prints every N vblanks the mean time of one: the game's own work, its waits for the DMA thread, and
+VU1 (needs `--stats`; the waits are complete only with `--test-dma-wait`). On an M4 Max at map 9 the game's own work is
+1.3 ms a vblank. Vita3K's times say nothing about a Vita's.
+
+### First timings on a Vita
+
+Nothing drawn, ms a vblank (a game frame at 30 a second is two vblanks: 33 ms):
+
+| | the game's thread, its own work | VU1 |
+|---|---|---|
+| the logos (sound chip only, nearly) | 16 to 17 | 0 |
+| a new game's opening | 24 to 30 | 92 to 132 |
+| map 9, standing at its start | 89 to 91 | 461 to 471 |
+
+- VU1's work cannot stay on the CPU: it is the GPU renderer's.
+- The software SPU2 runs on the game's thread, even with `--no-audio` (`port_audio_sync`): nearly all of the logos' time.
+  It can go to the third core.
+- Where map 9's 90 ms go was only measured on the Mac (its profile, the waits left out): about 60% drawing
+  (`GameLoop_DrawFrame`: `Map_DrawRecords` projects and clips the map's triangles with VU0's maths in C), 10% sound, the
+  rest the game's objects, creatures and collision. Most of it all is the VU0 maths (`Vu_MaddA`, `sceVu0ApplyMatrix`).
+- Reading the clock takes 0.8 us there.
+- These runs wrote `--log`, a line to the memory card each vblank. A run without it (nor `--input` and `--test-dma-wait`) took
+  12.7 ms instead of 18.6 at vblank 201, both meant to be at 444 MHz: the game's times above are probably about 6 ms too
+  high. Time without `--log` from now on.
+- 444 MHz was asked for. An earlier run was 1.11 times faster from just before map 9 on: PSVshellPlus, which that Vita has,
+  can set 500 MHz. `KF4_TIME_VBLANKS` now prints the clock with each line.
+- The whole run (a new game, then map 9: 2400 vblanks) is the Mac's, byte for byte: its log, and the hash of every geometry
+  packet (918e9a203073d10a). So the different hash in Vita3K is the emulator's.
+- The program resets the system's idle timers each vblank (`port_vita_stay_awake`). A run before that stopped at vblank 2375
+  with no crash dump: the Vita had probably locked, which pauses the program.
+
+### Less work on the game's thread (2026-12-13)
+
+The same run and options as the table above (`--log` in both), 444 MHz, ms a vblank:
+
+| | before | after |
+|---|---|---|
+| the logos | 16 to 17 | 8 to 10 |
+| a new game's opening | 24 to 30 | 13 to 18 |
+| map 9, standing at its start | 89 to 91 | 30 to 32 |
+
+Without `--log`: 12.6 before and 5.0 after on the logos, 23 and 11 in the opening; map 9 was not timed without it. A
+game frame is two vblanks, so map 9 still needs about 62 ms (with `--log`) of the 33 there are, before any drawing. The
+log is the Mac's byte for byte and the geometry's hash is the same (918e9a203073d10a).
+
+- The VU's float maths (`port/include/port/vu_float.h`) uses the float unit in the code that always runs in the EE's
+  float mode (the game's files and libvu0, `KF4_EE_FLOAT_MODE`), with the exact version for what the unit does differently
+  (exponent 255, results too large). `Vu_FTransform` does a whole matrix times a vector. NEON only checks the operands'
+  size: its maths always rounds to nearest.
+- `vu_float_test` compares both versions. `-DKF4_VU_FLOAT_CHECK=ON` compares every operation while the game plays (slow).
+- The float mode must be set for any new code that gets `KF4_EE_FLOAT_MODE`. Code in the host's mode must not have it.
+- The software SPU2 no longer decodes a block again when the voice's last decode read the same block and history
+  (`cmake/ico_audio_edits.cmake`): 95% of the silent voices' decodes. Not decoding silent voices at all is wrong: a write to
+  ENVX makes a voice sound again with no key on, and `ico_spu2_render_crc` catches it.
+- The SPU2 still runs on the game's thread. `KF4_SKIP_VU1=1` runs no VU1 program, to time the rest sooner.
+- An inline assembly operand with a missing `&` passed `vu_float_test` and the `arm32-linux` build's tests, and crashed on
+  the Vita and in the `KF4_VU_FLOAT_CHECK` build, where the compiler chose other registers. Run both before trusting any.
+- `KEEP_APP=1` runs the app already on the Vita. Leave it out after a build.
+
+### A second round, and what is left (2026-12-13)
+
+Map 9 without `--log`, 444 MHz, the game's own work in ms a vblank (`KF4_SKIP_VU1=1`, so a run is 3 minutes): 26.5
+before, 20.1 after. The logos went from 5.0 to 3.4. With `--log` and VU1 on, map 9 is 23 to 26 (90 at the very start), and the
+log and the geometry's hash are still the Mac's.
+
+| | ms a vblank |
+|---|---|
+| `-O3` for `-O2` (both 32-bit toolchain files; `-marm` made no difference) | 1.6 |
+| the reverb's filters in NEON, and the SPU2 compiled with `-O3` (`cmake/ico_audio_edits.cmake`) | 1.4 |
+| the search for triangles to cut (`port/include/port/clip_quick.h`), and `sqrtf` by the float unit (`port/sdk/libm_ps2.c`) | about 3.3 |
+
+Where map 9's 20.1 ms go now:
+
+| | ms a vblank | |
+|---|---|---|
+| the SPU2 | 4.8 | on its own thread in play; on the game's only on the game's clock (`--fast`, `--input`, `--no-audio`) |
+| `ModelScreen_CutClippedTriangles` | 4.3 | cuts up triangles the GS could not draw; a renderer that clips does not need it |
+| the rest | 11 | many functions, none above 1 ms |
+
+So about 11 ms a vblank, 22 of a game frame's 33, should be left for the game's thread with sound and cutting gone. That
+is a sum, not a measurement, and the renderer's own CPU work comes on top.
+
+- A block of vertices is skipped when an approximate projection, with a bound on its error, shows that none of its triangles can need cutting:
+  73% of them. With `KF4_VU_FLOAT_CHECK` the exact search runs anyway and a cut in such a block ends the program.
+- GCC makes scalar code of NEON's float comparisons (no `-funsafe-math-optimizations`): the first version was slower than the
+  code it replaced. Compare outside the loop.
+- The PS2's `sqrtf` rounds to nearest, unlike everything else there.
+
+**The profiler**: `cmake --preset vita -B out/vita-profile -DKF4_VITA_PROFILE=ON`, build `kf4.vpk` there, run it with
+`VITA_BUILD=out/vita-profile tools/vita_run.sh KF4_PROFILE_FROM=<vblank> ... > out.txt`, then `tools/vita_profile.py out.txt
+--ms <ms a vblank>`. The game's functions note that they started or returned, and a thread on the third core looks every 0.1 ms
+which one it is. It adds about 1.5 ms a vblank. Platform code counts for the function that called it, and a function inlined into
+another can show as `__call_exitprocs`.
+
+## The renderer
+
+`port/gs/vita/vita_gs.cpp` (library `kf4_vita_gs`, behind `port/platform/gs_api.h` like the others; `port/platform/gs.c`
+starts it when the build has it). It is GXM directly, 960 by 544, the game's frame 726 pixels wide in the middle. Like the
+scene renderer it reads the GS's packets with `GifFrontEnd`, takes textures from `TextureStore` and the native draws from
+`port/render` (`rd_fetch`), all on the DMA thread. Shaders are Cg text in the file, compiled on the Vita by vitaShaRK and
+kept in `ux0:data/holyland/shaders/`.
+
+Drawn: the GS's own triangles and sprites (the menus, the HUD), and native draws of program 0x000 (the maps' records and
+objects, the sky) with their lights, point lights and fog. With this renderer every native kind is on, so VU1 emulates
+nothing, and the game leaves out the CPU's cutting of near triangles (`port_native_clips`, `patches/game/map.patch`): the
+GPU clips.
+
+Skinned models (program 0x280: creatures, people, the player's arm and weapon) are drawn too, since 2026-12-13 ("The
+skinned models", below).
+
+Not drawn yet, each counted in `--stats`: shadows (0x5A0), effects (0x700), the weapon's trail, draws into other
+buffers (the water's reflection at 0x2BC0), draws that read a frame as a texture (the
+brightness pass at each frame's end, screen effects), uploads into a frame (logos, loading pictures, movies), mipmaps, flat
+shading, widescreen.
+
+### What the game does to the GS's memory, and what that costs a Vita
+
+- At map 9 the game sends 128 uploads a frame, 10 MB: texture packs of up to 458 KB swapped in and out of the same
+  places. `TextureStore` takes 0.6 ms an upload and 0.3 ms to find a texture there.
+- So the renderer keeps what each block of the GS's memory holds as a token: an upload the port has a name for
+  (`known_uploads.h`), or a small one by its bytes, gives its blocks a token; an upload over blocks that hold its token
+  already is dropped; a texture is known by its blocks' tokens and its palette's, and found again in a table
+  (`by_content_`). The store is given the uploads, in their order, only when a texture not met before is drawn.
+- TEX0's palette load (CLD 2 and 4 with CBP0, as the game uses them) is kept as owed in the same way.
+- A map's water scrolls its texture with copies inside the GS's memory: the texture sent again, copied whole to a spare
+  place and back in two parts, a pixel further each time (map 9: six copies a frame). The store makes a copy as a read and
+  an upload: 3 ms each. A copy whose source is known by tokens is now kept like an upload, named by what it reads.
+- A 16-colour palette is an upload of 8 by 2 pixels, a part of a block. It is named too, when what the block held is known;
+  a second upload to the same place stands on what the block held before the first.
+- On the Vita `KnownUploads::same_bytes` checks an upload's bytes against its name's only now and then: once in 128
+  names, 16 bytes at 16 places, and all of it every 64th of those looks (every 16th cost map 9 1 ms a vblank). **Not
+  exact**, unlike every other host.
+- On the Vita the game's code asks for a model part's meshes through `rd_meshes_from_blocks` (`port/render/render.cpp`;
+  on other hosts it is the loop over `rd_mesh_from_block` it replaced, and exact). There a part's list of meshes is
+  kept, and given again while the sum of its blocks' first 0x80 bytes (the GS words the game's code writes) is the
+  same; one frame in 8, and for 64 frames after a change, every block is looked up by its hash as elsewhere. **Not
+  exact** either: a change deeper in a block is seen up to 8 frames late. `KF4_ND_LISTS=0` looks every block up at
+  every call. It takes 1.7 ms a vblank off the game's thread at map 9, which does not show in the vblank yet (below).
+- The draw records keep 8 frames on the Vita (`SLOTS`, `port/render/render.cpp`), not 128: a frame's are 350 KB.
+
+### Timings (2026-12-13)
+
+Map 9 standing at its start, the pad script, sound chip on the game's thread, ms a vblank (16.7 is full speed). The
+clock was not read in these runs (PSVshell can change it).
+
+| | ms a vblank |
+|---|---|
+| the first version that drew the map (every upload through the store) | not timed by vblank: the DMA thread needed 84 ms a scene, and a run of 3100 vblanks took 230 s |
+| uploads and palettes kept by token | 39.6 (the run 117 s) |
+| the hash of the models' blocks in NEON (`hash_bytes`, 32-bit ARM) | about 35.5 |
+| that hash one frame in 8 (2.4 MB a vblank were hashed) | 33.5 |
+| copies inside the GS's memory kept by token | 26.7 |
+| 16-colour palettes named | 26.7 (map 22: 28.7 to 25.5) |
+| an upload's bytes compared whole every 64th look, not every 16th | 25.4 |
+| the program's locks and shared counts made real ("Two threads, and a C++ library that saw one") | 27.2 |
+| a lock that spins for the frames' draw records (`SlotsLock`) | 26.1 |
+
+These are runs with `--stats` and `--fast`: the timers of `--stats` read the clock some thousands of times a vblank and
+cost about 3 ms of it. At real speed without `--stats`:
+
+| | ms a vblank |
+|---|---|
+| the last row above (the sound chip on the game's thread, as in every test run) | 23.2 to 23.8 |
+| the sound chip on its own thread ("Sound") | 17.4 to 18.2 |
+
+The menus run at full speed. The opening's logos do not (40 to 80 ms: whole pictures uploaded each frame, through the
+store).
+
+Where map 9's time goes (a trace of both threads' events, 2026-12-13; with `--stats`, a game frame of two vblanks took
+49.4 ms). The two threads work one after the other for a part of each frame:
+
+- The game's thread sends a frame's VIF1 chain and builds the next frame meanwhile (about 32 ms). The DMA thread needs
+  38 ms for the chain: about 20 of them in the renderer, 3 naming uploads, 6 in VU1, and 9 in the rest of the hand-off
+  and of VIF1. The game's thread then waits about 6 ms for it in the game's own loops (`Packet_WaitForSend`, `Packet_SwapBuffers`, which poll the channel).
+- Then the game's thread waits for two vblanks, and with the sound on the game's clock each of them renders the sound
+  chip first: 2 times 5.5 ms during which the DMA thread has nothing to do. Only then is the next chain sent.
+
+So a frame is the DMA thread's 38 ms plus 11 ms of sound and vblank handlers on the game's thread, and what the game's
+thread saves while it builds a frame does not show: four such changes measured no gain. What shows: the sound chip on
+its own thread ("Sound", below: 6 ms a vblank), and anything off the DMA thread's 19 ms a vblank.
+
+Tried with no gain: the game's thread and the DMA thread each put on its own core (they are not on the same one), the
+mesh look-up reading less memory (the head kept in the cache's entry, one look-up by id for a draw), and the parts'
+lists above.
+
+Checks: the pictures at vblanks 650 (a menu) and 2300 (map 9) stayed the same byte for byte through all of the above; the
+menu's picture looks as the Mac's does (compared by eye). A run with `--headless` (no renderer) still gives the Mac's log and geometry
+(918e9a203073d10a). On the other hosts, whose shared code changed too (`rd_meshes_from_blocks`): the Mac's tests pass,
+its pictures at 650 and 2300 with `--renderer pc` are the same byte for byte as before, and `tools/arm32/compare.py`
+finds the 32-bit ARM Linux build's runs the same as the Mac's.
+
+### The skinned models (2026-12-13)
+
+`draw_skinned` and `skin_vertex_source` in `vita_gs.cpp`: VU1's program 0x280 (`port/platform/vu1_hle_280.c` is its
+specification, `port/render/shaders/vu1_280_maths.h` the PC renderers' shader) in plain floats.
+
+- A mesh is kept in the chip's memory as four inputs of four floats a vertex (64 bytes). A vertex is placed and lit
+  by one of two matrix sets, its part's or the part's parent's; the point lights use a set of their own per vertex.
+- A batch's second pass (the sphere-mapped shine) is drawn after the first with its own registers, its texture place
+  from the normal. The chip interpolates it with perspective, where the GS (Q of 1) does not.
+- VU1 gives a vertex the colour `first * scale + bias`, carried on from vertex to vertex. The game's models all keep a
+  scale of 0 (`Model_Init`), so the shader takes the bias alone; a draw with another scale is counted in `--stats`.
+- VU1 leaves out a triangle with a corner past its guard band; here the chip cuts it, as for the maps.
+- Flat-shaded triangles are drawn smooth, as the maps' are (counted).
+
+Checked at map 9's place 2 (`--teleport 1900:9:2 --invincible`, the pad script): creatures walk up and attack.
+The Vita's pictures at vblanks 3100, 3300 and 3650 show them as the Mac's do with `--renderer pc --native-draw on`,
+compared by eye (the Mac's also have the shadows, the effects and the brightness pass). Timings there, ms a vblank:
+18.4 to 20.6 with `--stats --fast` (112002 skinned draws in the run), and 16.68 at real speed with the sound chip on
+its own thread, which is full speed. The menu's picture did not change. Map 9's start did: a pulley and its rope
+there are a skinned model too, of many parts (320 skinned draws a frame, most of them out of view), and that place
+went from 17.4-18.2 ms a vblank at real speed to 23.3-23.9. "Out of view", below, brought it back.
+
+A run at real speed (the sound on the device's clock) does not play out as a `--fast` run does: at the same vblank
+the fight is at another moment. Pictures are compared between runs of the same mode only.
+
+### Out of view (2026-12-13)
+
+The game hands over far more than the view holds: at map 9's start about 2700 meshes a frame, of which about 200
+are in view by the test below (VU1 would have run them all). Each mesh not drawn still cost
+its look-up, its registers and a draw's set-up.
+
+- A mesh keeps a box around its vertices (`Run::box`, `GpuMesh::box`; for a skinned mesh one for each matrix set). A
+  draw makes the view's edges as five planes in the mesh's own space (`view_planes`: the window's four sides by
+  XYOFFSET with two pixels more, and the eye's plane), and a box wholly outside one of them is not drawn
+  (`ViewPlanes::outside`). The far and near planes are left to the chip. Exact: such a box has no pixel in the frame.
+- A mesh left out still writes the GS's registers as its runs would have left them (`GpuMesh::net`): every write to
+  TEX0, TEX2 and TEXCLUT in order (a palette load depends on those before it), then the last value of each other
+  register. A run left out of a mesh partly in view writes its own, as before.
+- The lights' part of a draw's set-up is made when its first run in view needs it.
+- `KF4_VITA_GS_CULL=0` draws everything.
+
+Map 9's start, ms a vblank at real speed (the sound chip on its own thread): 23.3-23.9 with everything drawn, 18.7-19.0
+with a first test (a box's eight corners taken to the screen), 17.8-18.2 with the planes. With `--stats --fast`:
+26.4-28.3, as before the skinned models (26.2-28.0), where everything drawn gave 32.1-33.9. At place 2 with the
+creatures: 15.5-18.3 with `--stats --fast` (18.4-20.6 before), 16.68-16.70 at real speed. The pictures at 650, 2300,
+and place 2's 3100, 3300 and 3650 are the same byte for byte with and without it (runs with `--fast`).
+
+The timers of `--stats` cost more with more draws handed over: read speeds from runs without it.
+
+### Two threads, and a C++ library that saw one (2026-12-13)
+
+GCC's C++ library decides whether a program has threads by whether `pthread_cancel` is linked into it. Nothing here
+calls it, so in the Vita build every `std::mutex` locked nothing and a `shared_ptr`'s count was not atomic, while the
+game's thread and the DMA thread share the meshes (`shared_ptr`) and the frames' draw records (a `std::mutex`). It showed
+once in some tens of runs here: a run stopped at map 9's load with the heap damaged (a count taken down on a block already
+freed). The link now names `pthread_cancel`, `pthread_once` and `pthread_cond_destroy` (`-Wl,--undefined`, in
+`CMakeLists.txt`); `arm-vita-eabi-nm out/vita/kf4 | grep " w pthread"` must print nothing.
+
+With real locks map 9 lost 1.8 ms a vblank: the two threads meet at the draw records' lock 1500 times a vblank, and a
+`std::mutex` that is held puts the other thread to sleep in the kernel. That lock spins on the Vita (`SlotsLock`,
+`port/render/render.cpp`), which gave 1.1 ms back; the other 0.7 ms were not looked into (the atomic counts are the likely part).
+
+The end of a run was the other half: `exit()` ran the C++ objects' destructors on the game's thread while the DMA thread
+still used them, which left a crash dump at the end of many runs (some 35 of them on 2026-12-13). The Vita build now
+ends the process (`sceKernelExitProcess`) once every `atexit` function has run (`print_end`,
+`port/platform/vita.c`).
+
+`cmake/vita_gap.ld`: `vita-elf-create` puts the module's tables in the gap between the code and the data, which start
+at a 64 KB line, and fails when the code ends within a few KB of the line ("Cannot allocate ... for SCE data at end of
+segment 0"). The script keeps the gap at 4 KB or more.
+
+### Sound (2026-12-13)
+
+On the Vita the sound chip has the sound device's clock (`port/audio/output.c`): a thread of its own renders the SPU2,
+runs the driver's tick, and hands 256 frames at a time to the Vita's sound output (`sceAudioOutOutput`, 48 kHz stereo,
+which is the SPU2's rate), whose call paces it. The rule for when is the other hosts': not with a pad script, `--fast`,
+a WAV dump, a recording or `--no-audio`, unless `KF4_AUDIO_DEVICE_CLOCK=1`. A run on the game's clock (every test run)
+has no sound on the Vita.
+
+- `KF4_AUDIO_DEVICE_CLOCK=1 --no-audio`: the thread with no output, paced by the clock.
+- `KF4_VITA_AUDIO_SILENT=1`: the output opened at volume 0 and given silence, to test at night.
+- `--audio-dump FILE` with `KF4_AUDIO_DEVICE_CLOCK=1`: what the thread makes, to a WAV (writing it holds the thread up).
+
+Measured with the output silenced: map 9 went from 23.5 to 17.5 ms a vblank; the thread made 74.6 s of sound in a
+74.8 s run; the first second of sound in its WAV is the Mac's sample for sample. Nobody has listened to it yet. While
+the game runs slower than the PS2 (the opening's logos), a sound the game stops after a number of frames plays for
+longer, as on any host with this clock.
+
+### Crash dumps
+
+A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,
+by the functions and lines of `out/vita/kf4`, which must be the build that crashed.
+
+### Looking into it
+
+`--dump-frames N,... --dump-dir ux0:data/holyland` writes pictures (fetch them by FTP, port 1337). Environment variables,
+as `NAME=value` options of `vita_run.sh`:
+
+- `KF4_VITA_GS_PACE=N`: every N vblanks, the ms a vblank took; with `--stats` also the DMA thread's ms in
+  `port_gs_gif`, in naming uploads and in VU1, the game thread's wait for it, the packets by path, and the DMA thread's
+  whole work by kind (VIF1's transfers, GIF's, calls from the game, the GS's vsync).
+- `KF4_VITA_GS_TIMES=N`: every N scenes, the renderer's time by part and the longest packet. Reading the clock takes
+  0.8 us, so these add about 8 ms a scene at map 9.
+- `KF4_VITA_GS_LOG=N`, `KF4_VITA_GS_LOG2=N`, `KF4_VITA_GS_LOG_COPIES=N`: from scene N, the primitives' batches; the
+  uploads and the textures the store was asked for; the copies inside the GS's memory.
+- `KF4_ND_LISTS=0`: every block of a model part looked up at every call (the parts' lists off).
+- `KF4_VITA_GS_CULL=0`: meshes out of view drawn too ("Out of view").
+- `KF4_VITA_GS_FORCE=bits` (1 no blending, 2 no texture, 4 no depth test, 8 no alpha test), `KF4_VITA_GS_TEST=1` (a green
+  square), `KF4_VITA_GS_MEMORY=N` (the memory left, every N scenes).
+
+## Building and running for 32-bit ARM
+
+The container (`tools/arm32/Dockerfile`) has GCC for 32-bit ARM with hardware floats, as VitaSDK has, and qemu to run what
+it makes. The code is compiled for the Vita's CPU (`cmake/toolchains/arm32-linux.cmake`: a Cortex-A9 with NEON).
+
+```sh
+tools/arm32/run.sh cmake --preset arm32-linux
+tools/arm32/run.sh cmake --build out/arm32-linux
+tools/arm32/run.sh ctest --test-dir out/arm32-linux
+```
+
+`libm_test`, `vu1_test` and `int_divide_test` are not in ctest: run them by hand
+(`tools/arm32/run.sh qemu-arm -cpu cortex-a9 out/arm32-linux/libm_test`).
+
+### Comparing with a 64-bit build
+
+`tools/arm32/compare.py` plays the pad scripts and goes to any maps asked for on both builds, and compares the logs and the
+hash of every geometry packet VU1 made. Its 64-bit side is a build without the renderer, as the 32-bit one is:
+
+```sh
+cmake --preset macos-clang -B out/mac-nogs -DKF4_USE_PARALLEL_GS=OFF -DKF4_USE_SDL=OFF
+cmake --build out/mac-nogs
+KF4_DISC=<image> tools/arm32/compare.py --exe out/mac-nogs/kf4 --maps 0,9,22
+```
+
+The speed under qemu says nothing about a Vita's.
+
+Result (2026-12-12, and again 2026-12-13 after the speed work, against arm64 macOS): the logs and the geometry are the same, byte for byte, in all 83 runs: the 6
+scripts in `tests/`, the 13 cases of `motion_compare.py`, and all 64 maps stood in for about 500 vblanks.
+
+Both sides run with `--test-dma-wait`. Without it a few maps (27, 29, 34, 39, 42) do not have the same geometry from run to
+run, on any build: the game sends a frame, then writes the next frame's wave coordinates (`Wobble_ApplyWaveUvs`) into the
+blocks the DMA thread may still be reading. On map 39 every word that differed was a texture coordinate. It is the PS2
+path's known race (`NativeDraw_TestDmaWait`, `game/native_draw/native_draw.c`); the native draws, which players get, do not
+have it. With the PC renderer, 25 pictures of maps 29, 39 and 42 were the same in six runs with native draws; without them,
+4 to 8 of map 39's 25 differed.
+
+Map 40 had a different hash with every compiler. Its sleeping creatures (entity type 74) have animation keys that take no
+time, and `model/motion.c` divided 0 by 0 to place 22 of their 38 parts. The PS2 gets a number from that; here it is a NaN,
+whose bits depend on the compiler. A key of length 0 is now its own pose (`patches/game/model.patch`). What a PS2 shows there
+is not known; no picture changed in a full turn at six places of the map.
+
+### Where the time goes
+
+On an M4 Max at map 9, with nothing drawn, a game frame takes about 11 ms: 8.5 ms of it VU1's programs on the DMA thread.
+The game's own thread works for about 3.7 ms of it and waits for the DMA thread for the rest. VU1's work has to go to the
+Vita's GPU. How long the game's own part takes on a Vita is step 2's question.
+
+## What 32 bits needed
+
+- **Structs**: none by hand but one check. The decomp's runtime structs are written with `sizeof` and `offsetof`, so with
+  4-byte pointers they are the PS2's sizes again.
+- **128-bit integers**: the compiler has none for 32-bit ARM. The game only copies and clears its `Uint128`, so there it is
+  a struct of four words, and `UINT128_LOW` and `UINT128_TOP` (`port/host.h`) write its constants.
+- **`patches32/headers.patch`**: what the game's headers need on 32 bits, applied by this build alone, after `patches/`. The
+  ID that mods are checked against is a hash of the headers as `patches/` leaves them: a change there would warn every PC
+  player about their mods. Keep 32-bit changes to headers here.
+- **The EE's float mode**: round toward zero, denormals flushed, in FPSCR (`PORT_MXCSR_*`, `port/platform.h`). Only the VFP
+  unit follows it. NEON's float maths always rounds to nearest, so the game's floats must never go to NEON: GCC gives it
+  none without `-funsafe-math-optimizations` (or `-ffast-math`, which turns that on). Do not build with either.
+- **Threads**: a fiber switch of its own (`port/platform/fiber.c`).
+- **Division**: the Cortex-A9 has no divide instruction. The compiler calls `__aeabi_idiv`, and a division by zero ends the
+  program where the PS2 stops, as on the other computers (`port/platform/int_divide.c`).
+- **`char`** is unsigned on ARM by default: the whole build has `-fsigned-char`.
+- **Fixed addresses**: game RAM at 0x60000000 and the threads' stacks at 0x80000000. Save states have not been tried.
+
+## Known to be left for the Vita
+
+- 64 MB of game RAM, twice the PS2's.
+- VU1's programs run their exact, slow way on ARM (the fast way is written for x86's SSE).
+- Plugins and function hooks (mods) are x86-64 only.

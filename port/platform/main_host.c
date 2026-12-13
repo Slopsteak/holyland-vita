@@ -263,6 +263,9 @@
 #include "port/teleport.h"
 #include "port/cheats.h"
 #include "port/crash_note.h"
+#ifdef __vita__
+#include "port/vita.h"
+#endif
 #include "port/stats.h"
 
 static int parse_cheats(const char *list);
@@ -1024,6 +1027,9 @@ int port_arachnophobia(void) {
 }
 
 int port_test_dma_wait(void) {
+    if (port_options.test_dma_wait) {
+        port_dmac_wait(1); /* (what Packet_SendChain does next by polling D1_CHCR: counted here, KF4_TIME_VBLANKS) */
+    }
     return port_options.test_dma_wait;
 }
 
@@ -1251,6 +1257,9 @@ static const char *system_language(void) {
 }
 
 int main(int argc, char **argv) {
+#ifdef __vita__
+    port_vita_start(&argc, &argv); /* (args.txt, log.txt) */
+#endif
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
     port_name_thread("kf4"); /* (the game's thread: Linux names it after the program, Windows not at all) */
@@ -1312,5 +1321,8 @@ int main(int argc, char **argv) {
     port_quick_init();
     port_teleport_init();
     fprintf(stderr, "[port] game RAM at %p, running the game\n", (void *)ee_ram);
+#ifdef __vita__
+    port_vita_print_memory("with everything opened");
+#endif
     return port_kernel_run(kf4_game_main);
 }

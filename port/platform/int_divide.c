@@ -14,6 +14,7 @@
 #endif
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "port/platform.h"
@@ -232,6 +233,25 @@ void port_int_divide_init(void) {
     sa.sa_flags = SA_SIGINFO | SA_NODEFER;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTRAP, &sa, NULL);
+}
+#elif defined(__arm__)
+/* 32-bit ARM: the Cortex-A9 has no divide instruction, so the compiler calls the run-time ABI's __aeabi_idiv and the
+   like, which give INT_MIN and 0 for INT_MIN / -1 and hand a division by zero to these two (the C library's own raise
+   a signal on Linux and go on with 0 on the Vita). */
+int __aeabi_idiv0(int quotient);
+long long __aeabi_ldiv0(long long quotient);
+
+int __aeabi_idiv0(int quotient) {
+    (void)quotient;
+    fprintf(stderr, "[port] integer division by zero: the PS2 stops at this division too (ee-gcc's divide check, break 7)\n");
+    abort();
+}
+
+long long __aeabi_ldiv0(long long quotient) {
+    return __aeabi_idiv0((int)quotient);
+}
+
+void port_int_divide_init(void) {
 }
 #else
 void port_int_divide_init(void) {

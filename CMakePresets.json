@@ -33,6 +33,27 @@
       "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++", "KF4_FRAME_POINTERS": "ON" }
     },
     {
+      "name": "arm32-linux",
+      "displayName": "32-bit ARM Linux, gcc, no renderer: the Vita's CPU to test on (docs/port/VITA.md)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchains/arm32-linux.cmake",
+        "KF4_USE_PARALLEL_GS": "OFF",
+        "KF4_USE_SDL": "OFF"
+      }
+    },
+    {
+      "name": "vita",
+      "displayName": "PS Vita, VitaSDK, no renderer yet (docs/port/VITA.md)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchains/vita.cmake",
+        "KF4_USE_PARALLEL_GS": "OFF",
+        "KF4_USE_SDL": "OFF",
+        "KF4_TESTS": "OFF"
+      }
+    },
+    {
       "name": "release",
       "hidden": true,
       "cacheVariables": { "KF4_FRAME_POINTERS": "OFF", "KF4_LTO": "ON", "KF4_PLAYER_BUILD": "ON" }
@@ -60,6 +81,8 @@
   ],
   "buildPresets": [
     { "name": "windows-clang", "configurePreset": "windows-clang" },
+    { "name": "arm32-linux", "configurePreset": "arm32-linux" },
+    { "name": "vita", "configurePreset": "vita", "targets": [ "kf4.vpk" ] },
     { "name": "linux-gcc", "configurePreset": "linux-gcc" },
     { "name": "linux-clang", "configurePreset": "linux-clang" },
     { "name": "windows-clang-release", "configurePreset": "windows-clang-release" },

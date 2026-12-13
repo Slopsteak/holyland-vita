@@ -54,21 +54,15 @@ void NativeDraw_QueueFixedBlock(ModelInstance *model, const void *matrix_a, cons
    program 0x5A0 (its MSCAL: Model_SetVu1Program) */
 static int part_meshes(ModelPart *part, RdMesh *meshes) {
     ModelPartData *data = EE_PTR(ModelPartData *, part->data_addr);
-    int j;
+    u32 program;
 
     if (part->data_count > ND_MAX_MESHES) {
         return 0;
     }
-    for (j = 0; j < part->data_count; j++) {
-        u32 qwc = *(u32 *)data & 0xFFFF;
-
-        meshes[j] = rd_mesh_from_block((const u8 *)data + 0x10, qwc, (u32)EE_WORD(data), RD_GEN_HASH, RD_VF_SILHOUETTE);
-        if (meshes[j] == 0) {
-            return 0;
-        }
-        data = (ModelPartData *)((char *)data + (qwc + 1) * 16);
+    if (!rd_meshes_from_blocks(data, (u32)part->data_count, (u32)EE_WORD(data), RD_VF_SILHOUETTE, meshes, &program)) {
+        return 0;
     }
-    return part->data_count == 0 || rd_mesh_program(meshes[0]) == 0x5A0;
+    return part->data_count == 0 || program == 0x5A0;
 }
 
 /* (--stats' "models declined": native_draw.c's declined) */

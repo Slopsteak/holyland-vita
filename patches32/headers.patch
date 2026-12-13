@@ -1,0 +1,28 @@
+diff --git a/src/game/common.h b/src/game/common.h
+index e08d712..1f44a23 100644
+--- a/src/game/common.h
++++ b/src/game/common.h
+@@ -15,7 +15,9 @@ typedef int64_t s64;            /* a long on the EE, where long is 64-bit; the P
+ typedef uint64_t u64;
+ typedef float f32;
+ typedef double f64;
+-typedef unsigned __int128 Uint128; /* a 128-bit integer, moved with one lq/sq on the EE */
++typedef struct {
++    u32 words[4];
++} __attribute__((aligned(16), may_alias)) Uint128; /* a 128-bit integer, moved with one lq/sq on the EE: only copied and cleared */
+ 
+ #ifndef NULL
+ #define NULL ((void *)0)
+diff --git a/src/game/model/model.h b/src/game/model/model.h
+index 2aad9b4..8d4d049 100644
+--- a/src/game/model/model.h
++++ b/src/game/model/model.h
+@@ -188,7 +188,7 @@ typedef struct {
+     char pad00[offsetof(ModelPart, sibling) + sizeof(struct ModelPart *)]; /* 0x78 on the PS2 */
+     u64 bit_fields;                 /* 0x78 low word: data pointer; bits 39-45 level, 46-52 parent, 53+ count */
+ } ModelPartWords;
+-_Static_assert(offsetof(ModelPartWords, bit_fields) + 8 + 8 == sizeof(ModelPart), "ModelPartWords.unk78 must be ModelPart's last doubleword");
++_Static_assert(offsetof(ModelPartWords, bit_fields) == 0x78 && sizeof(ModelPart) == 0x80, "ModelPartWords.unk78 must be ModelPart's last doubleword");
+ 
+ #define MODEL_PART_WORD(part) (((ModelPartWords *)(part))->bit_fields)
+ 

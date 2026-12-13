@@ -69,6 +69,12 @@ int main(int argc, char **argv) {
     }
 #if defined(__x86_64__) || defined(__i386__)
     _mm_setcsr(PORT_MXCSR_EE);
+#elif defined(__aarch64__)
+    __asm__ volatile("msr fpcr, %0" : : "r"((uint64_t)PORT_MXCSR_EE));
+#elif defined(__arm__)
+    __asm__ volatile("vmsr fpscr, %0" : : "r"(PORT_MXCSR_EE));
+#else
+#error "libm_test: the EE's float mode is not set here, so the test would compare in the wrong one"
 #endif
     while (fgets(line, sizeof(line), f)) {
         char name[16];
@@ -150,6 +156,23 @@ int main(int argc, char **argv) {
     dtof(0x380FFFFFFFFFFFFFull, 0x007FFFFFu, "below 2^-126: truncated, not rounded");
     dtof(0x0000000000000001ull, 0x00000000u, "a double denormal");
     dtof(0x8000000000000000ull, 0x80000000u, "-0");
+
+#ifdef __arm__
+    { /* sqrtf by the float unit (libm_ps2.c): every fraction with an even and an odd exponent, then every exponent */
+        float ps2_sqrtf_by_bits(float x);
+        uint32_t i, bad = 0;
+
+        for (i = 0x3F800000u; i < 0x40800000u; i++) {
+            bad += fbits(ps2_sqrtf(bitsf(i))) != fbits(ps2_sqrtf_by_bits(bitsf(i)));
+        }
+        for (i = 0; i < 0x7F800000u; i += 997) {
+            bad += fbits(ps2_sqrtf(bitsf(i))) != fbits(ps2_sqrtf_by_bits(bitsf(i)));
+        }
+        checked++;
+        failed += bad != 0;
+        printf("sqrtf by the float unit: %u differ\n", (unsigned)bad);
+    }
+#endif
 
     printf("%d of %d checks failed\n", failed, checked);
     return failed != 0;

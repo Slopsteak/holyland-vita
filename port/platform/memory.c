@@ -6,6 +6,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__vita__)
+#include "port/vita.h"
 #else
 #include <sys/mman.h>
 #endif
@@ -21,6 +23,8 @@
 /* ASan's shadow memory on x86-64 Linux ends at 0x10007FFF7FFF, over the usual address: go above it
    and the fibers' stacks (port/platform/fiber.c) */
 #define EE_RAM_FIXED_ADDRESS ((uintptr_t)0x100400000000ull)
+#elif UINTPTR_MAX == 0xFFFFFFFFu
+#define EE_RAM_FIXED_ADDRESS ((uintptr_t)0x60000000u)
 #else
 #define EE_RAM_FIXED_ADDRESS ((uintptr_t)0x100000000000ull)
 #endif
@@ -40,6 +44,10 @@ static unsigned char gs_privileged[0x2000] __attribute__((aligned(16)));
 static unsigned char *alloc_fixed(uintptr_t address, size_t size) {
 #ifdef _WIN32
     return VirtualAlloc((void *)address, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#elif defined(__vita__)
+    (void)address; /* (a program cannot choose its addresses there) */
+    (void)size;
+    return NULL;
 #else
     void *block = mmap((void *)address, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
@@ -62,7 +70,11 @@ void port_memory_init(void) {
         ram_fixed = 1;
     } else {
         /* 1 MB aligned, so EE addresses keep the alignment the game's 16-byte and 64-byte data expect */
+#ifdef __vita__
+        block = port_vita_alloc("game RAM", EE_RAM_SIZE, 0x100000);
+#else
         block = calloc(1, EE_RAM_SIZE + 0x100000);
+#endif
         if (block == NULL) {
             PORT_FATAL("cannot allocate %u MB of game RAM", EE_RAM_SIZE >> 20);
         }

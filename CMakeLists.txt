@@ -35,8 +35,15 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_EXTENSIONS ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "The PC port is 64-bit only")
+# 32 bits: ARM with hardware floats only (the Vita, and Linux to test it: docs/port/VITA.md), with no renderer yet
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT KF4_ARM32)
+    message(FATAL_ERROR "The PC port is 64-bit only (but for 32-bit ARM: the arm32-linux preset)")
+endif()
+if(KF4_ARM32)
+    add_compile_options(-fsigned-char) # (ARM's char is unsigned; every other computer the port runs on has it signed)
+endif()
+if(KF4_VITA)
+    set(CMAKE_DL_LIBS) # (VitaSDK has no libdl)
 endif()
 if(MSVC AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR "The game code is GNU C: build it with clang or gcc (see docs/port/BUILDING.md)")
@@ -362,8 +369,19 @@ target_compile_options(kf4_port PRIVATE $<$<COMPILE_LANGUAGE:C>:${KF4_GAME_FLAGS
 # across that
 set_source_files_properties(port/platform/vu1.c port/platform/vu1_hle.c port/platform/vu1_hle_280.c port/platform/vu1_hle_5a0.c port/platform/vu1_hle_700.c PROPERTIES COMPILE_OPTIONS "-frounding-math;-falign-functions=64;-falign-loops=64")
 set_source_files_properties(port/sdk/libm_ps2.c port/math/libvu0.c PROPERTIES COMPILE_OPTIONS "${KF4_EE_FLOAT_FLAGS}")
+# 32-bit ARM: the VU's float maths by the float unit, in the code that runs in the EE's float mode (port/vu_float.h);
+# KF4_VU_FLOAT_CHECK checks each result against the exact way's
+option(KF4_VU_FLOAT_CHECK "Check the VU float maths made by the host's float unit (slow)" OFF)
+set(KF4_EE_FLOAT_DEFINITIONS)
+if(KF4_ARM32)
+    set(KF4_EE_FLOAT_DEFINITIONS KF4_EE_FLOAT_MODE)
+    if(KF4_VU_FLOAT_CHECK)
+        list(APPEND KF4_EE_FLOAT_DEFINITIONS KF4_VU_FLOAT_CHECK)
+    endif()
+    set_source_files_properties(port/math/libvu0.c PROPERTIES COMPILE_DEFINITIONS "${KF4_EE_FLOAT_DEFINITIONS}")
+endif()
 # The fibers switch stacks by hand (port/platform/fiber.c), which a shadow stack would refuse
-if(NOT WIN32)
+if(NOT WIN32 AND NOT KF4_ARM32)
     set_source_files_properties(port/platform/fiber.c PROPERTIES COMPILE_OPTIONS "-fcf-protection=none")
 endif()
 find_package(Threads REQUIRED)
@@ -371,6 +389,22 @@ target_link_libraries(kf4_port PUBLIC Threads::Threads)
 # macOS: the Vulkan library Granite and SDL load (MoltenVK: port/platform/vulkan_library_macos.c, docs/port/MACOS.md)
 if(APPLE)
     target_sources(kf4_port PRIVATE port/platform/vulkan_library_macos.c)
+endif()
+# the Vita (port/include/port/vita.h, docs/port/VITA.md)
+if(KF4_VITA)
+    target_sources(kf4_port PRIVATE port/platform/vita.c)
+    target_link_libraries(kf4_port PUBLIC SceSysmem_stub SceKernelModulemgr_stub ScePower_stub SceAudio_stub)
+    # The Vita's renderer (port/gs/vita/vita_gs.cpp): the GS's input drawn through GXM, with the GIF front end, the
+    # texture store and the native draws' records the PC renderer uses (none of which needs Vulkan). Its shaders are
+    # compiled on the Vita by the system's own compiler module through vitaShaRK.
+    add_library(kf4_vita_gs STATIC port/gs/vita/vita_gs.cpp)
+    set_target_properties(kf4_vita_gs PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(kf4_vita_gs PUBLIC port/gs/vita PRIVATE port/include)
+    target_compile_options(kf4_vita_gs PRIVATE -Wall -Wextra)
+    target_link_libraries(kf4_vita_gs PUBLIC kf4_pc_gif PRIVATE kf4_pc_textures kf4_render vitashark SceShaccCgExt
+                          taihen_stub SceShaccCg_stub SceGxm_stub SceDisplay_stub)
+    target_compile_definitions(kf4_port PUBLIC KF4_HAVE_VITA_GS)
+    target_link_libraries(kf4_port PUBLIC kf4_vita_gs)
 endif()
 if(WIN32)
     target_link_libraries(kf4_port PUBLIC winmm pdh powrprof) # (pdh, powrprof: host_load.c)
@@ -452,6 +486,11 @@ if(KF4_TESTS)
     enable_testing()
 endif()
 add_subdirectory(third_party/ico-audio)
+option(KF4_VITA_PROFILE "Vita: count the time of the game's functions (slower; below, at the game's targets)" OFF)
+if(KF4_ARM32)
+    include(cmake/ico_audio_edits.cmake)
+    kf4_ico_audio_edits(ico_audio)
+endif()
 
 option(KF4_USE_PARALLEL_GS "Draw with paraLLEl-GS (third_party/parallel-gs)" ON)
 if(KF4_USE_PARALLEL_GS AND EXISTS ${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Granite/third_party/volk/volk.h)
@@ -700,6 +739,17 @@ endif()
 set_property(SOURCE port/platform/mod_api.c APPEND PROPERTY COMPILE_DEFINITIONS
     "KF4_GAME_INTERFACE=\"${KF4_GAME_INTERFACE}\"")
 
+# 32-bit ARM: what the game's headers need there (patches32/), after the mods' interface above is worked out, which
+# stays the PC's: a change to a header in patches/ would change the ID every PC mod is checked against
+if(KF4_ARM32)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/patches32/headers.patch)
+    execute_process(COMMAND ${GIT_EXECUTABLE} apply --whitespace=nowarn ${CMAKE_SOURCE_DIR}/patches32/headers.patch
+        WORKING_DIRECTORY ${KF4_STAGE} RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "patches32/headers.patch does not apply to the patched decomp:\n${out}")
+    endif()
+endif()
+
 # sync the staging copy into decomp_src/. COPY_FILE leaves a file alone when it is already the same,
 # so its timestamp, and the object built from it, survive. (The .git is at the staging root, not under src.)
 # decomp_src/ is kept read-only between configures (see below), so make it writable for the sync.
@@ -823,8 +873,23 @@ foreach(target ${KF4_GAME_TARGETS} game_host)
     target_include_directories(${target} PRIVATE ${KF4_SRC}/src/game port/include modding/include)
     target_compile_options(${target} PRIVATE ${KF4_GAME_FLAGS} ${KF4_EE_FLOAT_FLAGS} ${KF4_GAME_ERRORS}
         -include ${CMAKE_SOURCE_DIR}/port/include/port/libm_ps2.h)
+    target_compile_definitions(${target} PRIVATE ${KF4_EE_FLOAT_DEFINITIONS})
 endforeach()
 add_custom_target(game DEPENDS ${KF4_GAME_TARGETS} game_host)
+# A Vita build that counts where the game's thread is (port/platform/vita.c, tools/vita_profile.py): the game, its maths
+# and the sound call the profiler as their functions start and return; the rest counts for whoever called it
+if(KF4_VITA AND KF4_VITA_PROFILE)
+    set(KF4_PROFILE_FLAGS -finstrument-functions
+        "-finstrument-functions-exclude-file-list=math/vu0.h,port/vu_float.h,port/host.h,port/clip_quick.h"
+        # (the return of a function inlined into another would name the other's caller)
+        -fno-inline-functions -fno-inline-small-functions -fno-inline-functions-called-once -fno-partial-inlining)
+    foreach(target ${KF4_GAME_TARGETS} game_host)
+        target_compile_options(${target} PRIVATE ${KF4_PROFILE_FLAGS})
+    endforeach()
+    set_property(SOURCE port/math/libvu0.c port/sdk/libm_ps2.c port/audio/output.c port/audio/fsiopsnd.c
+        port/audio/modhsyn.c port/audio/sd.c APPEND PROPERTY COMPILE_OPTIONS ${KF4_PROFILE_FLAGS})
+    set_property(SOURCE port/platform/vita.c APPEND PROPERTY COMPILE_DEFINITIONS KF4_VITA_PROFILE)
+endif()
 
 # ---- The PS2's math library -----------------------------------------------------------------------
 # newlib's libm as the SDK built it, from the decomp's own sources (read, never edited), its names made
@@ -879,6 +944,21 @@ if(WIN32)
 elseif(APPLE)
     # arm64 macOS links every program position independent, with ASLR: save states, which need the program at a
     # fixed address, are off there (port/platform/savestate.c); quick saves work (docs/port/MACOS.md)
+elseif(KF4_VITA)
+    # the package to install: kf4.vpk (installed to ux0:app/HOLY00001, its title ID)
+    include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+    set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1")
+    # GCC's C++ library takes a program to have threads only when pthread_cancel is linked into it, and nothing here
+    # calls that. Without it every std::mutex locked nothing and a shared_ptr's count was not atomic, with the meshes
+    # shared by the game's thread and the renderer's: the heap was found damaged at a map's load (2026-12-13). The
+    # other two are the library's thread functions that nothing else pulls in, which it calls once it sees threads.
+    target_link_options(kf4 PRIVATE -Wl,--undefined=pthread_cancel -Wl,--undefined=pthread_once
+        -Wl,--undefined=pthread_cond_destroy)
+    # (room for the packager's tables after the code: see the file)
+    target_link_options(kf4 PRIVATE -Wl,-T,${CMAKE_SOURCE_DIR}/cmake/vita_gap.ld)
+    set_property(TARGET kf4 APPEND PROPERTY LINK_DEPENDS ${CMAKE_SOURCE_DIR}/cmake/vita_gap.ld)
+    vita_create_self(eboot.bin kf4)
+    vita_create_vpk(kf4.vpk HOLY00001 eboot.bin VERSION 00.01 NAME Holyland)
 else()
     target_link_options(kf4 PRIVATE -no-pie)
 endif()
@@ -973,6 +1053,17 @@ if(KF4_TESTS)
     add_test(NAME zones COMMAND zones_test)
 endif()
 
+# 32-bit ARM: the VU's float maths by the float unit against the exact way (port/include/port/vu_float.h)
+if(KF4_ARM32 AND NOT KF4_VITA)
+    add_executable(vu_float_test tests/vu_float_test.c)
+    target_include_directories(vu_float_test PRIVATE port/include)
+    target_compile_definitions(vu_float_test PRIVATE KF4_EE_FLOAT_MODE)
+    target_link_libraries(vu_float_test PRIVATE m)
+    if(KF4_TESTS)
+        add_test(NAME vu_float COMMAND vu_float_test)
+    endif()
+endif()
+
 # Program 0x280's skins and shines grouped in the scene (port/gs/scene/scn_group.h)
 add_executable(scn_group_test tests/scn_group_test.cpp)
 target_include_directories(scn_group_test PRIVATE port/gs/scene)
@@ -991,7 +1082,7 @@ target_link_libraries(sampler_test PRIVATE kf4_sampler)
 if(NOT WIN32)
     target_compile_options(sampler_test PRIVATE -Wall -Wextra -Wshadow)
 endif()
-if(KF4_TESTS)
+if(KF4_TESTS AND NOT KF4_ARM32) # (the profiler reads 64-bit programs only)
     add_test(NAME sampler COMMAND sampler_test)
 endif()
 
@@ -1176,6 +1267,7 @@ endif()
 
 # Instant mouse look's turn of the pictures between (port/platform/mouse_lead.c)
 add_executable(mouse_lead_test tests/mouse_lead_test.c port/platform/mouse_lead.c port/math/libvu0.c)
+target_compile_definitions(mouse_lead_test PRIVATE KF4_HOST_FLOAT_MODE)
 target_include_directories(mouse_lead_test PRIVATE port/include)
 if(NOT WIN32)
     target_link_libraries(mouse_lead_test PRIVATE m pthread)
@@ -1226,6 +1318,7 @@ endif()
 # The pictures between's cameras: cuts, and the camera between (port/platform/interp_camera.c)
 add_executable(interp_camera_test tests/interp_camera_test.c port/platform/interp_camera.c port/platform/mouse_lead.c
     port/math/libvu0.c)
+target_compile_definitions(interp_camera_test PRIVATE KF4_HOST_FLOAT_MODE)
 target_include_directories(interp_camera_test PRIVATE port/include)
 if(NOT WIN32)
     target_link_libraries(interp_camera_test PRIVATE m pthread)
@@ -1345,15 +1438,17 @@ if(KF4_TESTS)
 endif()
 
 # The synchronization2 layer's choices: the loader's variable, its value, which GPUs need the layer (port/gs/pc/pcr_sync2.h)
-add_executable(pcr_sync2_test tests/pcr_sync2_test.cpp)
-target_include_directories(pcr_sync2_test PRIVATE port/gs/pc
-                           ${CMAKE_CURRENT_SOURCE_DIR}/third_party/parallel-gs/Granite/third_party/khronos/vulkan-headers/include)
-set_target_properties(pcr_sync2_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-if(NOT MSVC)
-    target_compile_options(pcr_sync2_test PRIVATE -Wall -Wextra -Wshadow)
-endif()
-if(KF4_TESTS)
-    add_test(NAME pcr_sync2 COMMAND pcr_sync2_test)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/parallel-gs/Granite/third_party/khronos/vulkan-headers/include/vulkan/vulkan.h) # (not in a checkout without the renderers' submodules)
+    add_executable(pcr_sync2_test tests/pcr_sync2_test.cpp)
+    target_include_directories(pcr_sync2_test PRIVATE port/gs/pc
+                               ${CMAKE_CURRENT_SOURCE_DIR}/third_party/parallel-gs/Granite/third_party/khronos/vulkan-headers/include)
+    set_target_properties(pcr_sync2_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(NOT MSVC)
+        target_compile_options(pcr_sync2_test PRIVATE -Wall -Wextra -Wshadow)
+    endif()
+    if(KF4_TESTS)
+        add_test(NAME pcr_sync2 COMMAND pcr_sync2_test)
+    endif()
 endif()
 
 # --frame-rate unlocked: which pictures the PC renderer's pump leaves out as too late (port/gs/pc/pcr_late.h)
@@ -1589,15 +1684,17 @@ if(KF4_TESTS)
 endif()
 
 # The GS's blend as Vulkan's (port/gs/shared/pcr_blend.h, header only)
-add_executable(pcr_blend_test tests/pcr_blend_test.cpp)
-target_include_directories(pcr_blend_test PRIVATE port/gs/shared
-                           ${CMAKE_CURRENT_SOURCE_DIR}/third_party/parallel-gs/Granite/third_party/khronos/vulkan-headers/include)
-set_target_properties(pcr_blend_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-if(NOT MSVC)
-    target_compile_options(pcr_blend_test PRIVATE -Wall -Wextra -Wshadow)
-endif()
-if(KF4_TESTS)
-    add_test(NAME pcr_blend COMMAND pcr_blend_test)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/parallel-gs/Granite/third_party/khronos/vulkan-headers/include/vulkan/vulkan.h) # (not in a checkout without the renderers' submodules)
+    add_executable(pcr_blend_test tests/pcr_blend_test.cpp)
+    target_include_directories(pcr_blend_test PRIVATE port/gs/shared
+                               ${CMAKE_CURRENT_SOURCE_DIR}/third_party/parallel-gs/Granite/third_party/khronos/vulkan-headers/include)
+    set_target_properties(pcr_blend_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(NOT MSVC)
+        target_compile_options(pcr_blend_test PRIVATE -Wall -Wextra -Wshadow)
+    endif()
+    if(KF4_TESTS)
+        add_test(NAME pcr_blend COMMAND pcr_blend_test)
+    endif()
 endif()
 
 # The watch for a GPU that has stopped answering (port/gs/pc/pcr_hang_notes.h, pcr_hang_watch.h): the notes kept, the
@@ -1697,6 +1794,7 @@ target_compile_options(libm_test PRIVATE ${KF4_GAME_FLAGS} ${KF4_EE_FLOAT_FLAGS}
 
 # The VU1 interpreter's self-test: hand-written microcode run on port/platform/vu1.c alone
 add_executable(vu1_test tests/vu1_test.c port/platform/vu1.c port/platform/vu1_hle.c port/platform/vu1_hle_280.c port/platform/vu1_hle_5a0.c port/platform/vu1_hle_700.c port/math/libvu0.c)
+target_compile_definitions(vu1_test PRIVATE KF4_HOST_FLOAT_MODE)
 target_include_directories(vu1_test PRIVATE port/include)
 target_link_libraries(vu1_test PRIVATE kf4_profile) # (vu1.c times its programs as the frame profiler's zones)
 target_compile_options(vu1_test PRIVATE -frounding-math -ffp-contract=off)
@@ -1708,6 +1806,7 @@ endif()
 add_executable(vu1_record_test tests/vu1_record_test.cpp port/render/vu1_record.cpp port/platform/vu1.c
                port/platform/vu1_hle.c port/platform/vu1_hle_280.c port/platform/vu1_hle_5a0.c port/platform/vu1_hle_700.c
                port/math/libvu0.c)
+target_compile_definitions(vu1_record_test PRIVATE KF4_HOST_FLOAT_MODE)
 target_include_directories(vu1_record_test PRIVATE port/include)
 target_link_libraries(vu1_record_test PRIVATE kf4_profile)
 target_compile_options(vu1_record_test PRIVATE -frounding-math -ffp-contract=off)
@@ -1730,12 +1829,14 @@ add_test(NAME ripple COMMAND ripple_test)
 
 # Exact Z's plane (port/render/shaders/plane_z.h, the PC renderer's fragment stage's arithmetic, compiled as C++)
 # against 128-bit integers
-add_executable(plane_z_test tests/plane_z_test.cpp)
-set_target_properties(plane_z_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-if(NOT MSVC)
-    target_compile_options(plane_z_test PRIVATE -Wall -Wextra)
+if(NOT KF4_ARM32) # (its 128-bit integers)
+    add_executable(plane_z_test tests/plane_z_test.cpp)
+    set_target_properties(plane_z_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(NOT MSVC)
+        target_compile_options(plane_z_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME plane_z COMMAND plane_z_test)
 endif()
-add_test(NAME plane_z COMMAND plane_z_test)
 
 # The native draws' moves in the pictures between (port/render/part_moves.cpp): the parts' moves against their matrices
 # at t 0 and 1, the sections, the pairing by identity, the trail's pairs

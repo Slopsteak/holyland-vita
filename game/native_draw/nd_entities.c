@@ -67,21 +67,15 @@ static int part_drawn(ModelPart *part) {
    qwords after its first); 0 if one cannot be drawn natively or the part does not start program 0x280 */
 static int skinned_part_meshes(ModelPart *part, RdMesh *meshes) {
     ModelPartData *data = EE_PTR(ModelPartData *, part->data_addr);
-    int j;
+    u32 program;
 
     if (part->data_count > ND_MAX_MESHES) {
         return 0;
     }
-    for (j = 0; j < part->data_count; j++) {
-        u32 qwc = *(u32 *)data & 0xFFFF;
-
-        meshes[j] = rd_mesh_from_block((const u8 *)data + 0x10, qwc, (u32)EE_WORD(data), RD_GEN_HASH, RD_VF_FLOAT_SKIN);
-        if (meshes[j] == 0) {
-            return 0;
-        }
-        data = (ModelPartData *)((char *)data + (qwc + 1) * 16);
+    if (!rd_meshes_from_blocks(data, (u32)part->data_count, (u32)EE_WORD(data), RD_VF_FLOAT_SKIN, meshes, &program)) {
+        return 0;
     }
-    return part->data_count == 0 || rd_mesh_program(meshes[0]) == 0x280;
+    return part->data_count == 0 || program == 0x280;
 }
 
 u32 NativeDraw_CurrentCamera(void);

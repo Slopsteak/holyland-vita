@@ -46,6 +46,9 @@
 #include "port/teleport.h"
 #include "port/render.h"
 #include "port/zones.h"
+#ifdef __vita__
+#include "port/vita.h"
+#endif
 
 #define MAX_THREADS 64
 #define MAX_SEMAS 64
@@ -54,7 +57,11 @@
 /* the host stack each EE thread gets: the PC's code needs more than the EE's */
 #define MIN_FIBER_STACK 0x40000
 /* the main thread's (the game's main runs on a fiber too, so that a save state can hold it) */
+#ifdef __vita__
+#define MAIN_FIBER_STACK 0x100000 /* (a stack takes its whole size in memory there) */
+#else
 #define MAIN_FIBER_STACK 0x400000
+#endif
 
 /* NTSC interlaced: 59.94 fields a second, 262.5 lines a field */
 #define FIELD_CYCLES_X5 12300288u /* 5 x 147456000 / (60000 / 1001) */
@@ -373,6 +380,69 @@ static void zone_resume(void) {
     }
 }
 
+/* ---- KF4_TIME_VBLANKS=N ------------------------------------------------------------------------
+   Every N vblanks a line with the mean time of one: the game's own work, its waits for the DMA controller's thread,
+   its time in the vblank, and (with --stats) that thread's time in VU1. For a run with nothing drawn, which the frame
+   profiler (KF4_PROFILE) has no pictures to count in: the Vita's first timings (docs/port/VITA.md). The game's frame
+   is two vblanks long at 30 a second. */
+static int time_every = -1;
+static struct {
+    uint64_t resumed, vblank, work, in_vblank, longest; /* port_ticks */
+    uint64_t wait0, vu10;                               /* port_stats' counts when the line before was printed */
+    uint64_t wait_resumed;                              /* and the waits' when the game last resumed */
+    int count;
+} timing;
+
+static void time_vblank(void) {
+    uint64_t now, work;
+
+    if (time_every < 0) {
+        const char *value = getenv("KF4_TIME_VBLANKS");
+
+        time_every = value != NULL ? atoi(value) : 0;
+    }
+    if (time_every <= 0) {
+        return;
+    }
+    now = port_ticks();
+    if (timing.resumed != 0) {
+        work = now - timing.resumed - (port_stats.game_wait_ticks - timing.wait_resumed);
+        timing.work += work;
+        timing.longest = work > timing.longest ? work : timing.longest;
+        timing.count++;
+    }
+    timing.vblank = now;
+}
+
+static void time_resume(void) {
+    uint32_t mode;
+    double ms;
+
+    if (time_every <= 0) {
+        return;
+    }
+    timing.resumed = port_ticks();
+    timing.in_vblank += timing.resumed - timing.vblank;
+    if (timing.count >= time_every) {
+        ms = 1000.0 / port_ticks_per_second() / timing.count;
+        mode = port_host_float_begin();
+        fprintf(stderr, "[time] vblank %llu: game %.2f ms (longest %.2f), waiting %.2f, in the vblank %.2f, VU1 %.2f\n",
+                (unsigned long long)vblank_count, (double)timing.work * ms, (double)timing.longest * ms * timing.count,
+                (double)(port_stats.game_wait_ticks - timing.wait0) * ms, (double)timing.in_vblank * ms,
+                (double)(port_stats.vu1_ticks - timing.vu10) * ms);
+#ifdef __vita__
+        fprintf(stderr, "[time] CPU at %d MHz\n", port_vita_mhz());
+#endif
+        port_host_float_end(mode);
+        timing.work = timing.in_vblank = timing.longest = 0;
+        timing.count = 0;
+        timing.wait0 = port_stats.game_wait_ticks;
+        timing.vu10 = port_stats.vu1_ticks;
+        timing.resumed = port_ticks();
+    }
+    timing.wait_resumed = port_stats.game_wait_ticks;
+}
+
 /* Until `until` (the wall time): asleep, the mouse read every half millisecond meanwhile with --frame-rate above 30
    (instant mouse look's readings: port_controls_sample_mouse) */
 static void wait_reading_mouse(double until) {
@@ -396,6 +466,10 @@ static void vblank_start(void) {
 
     hitch_vblank();
     zone_vblank();
+    time_vblank();
+#ifdef __vita__
+    port_vita_stay_awake();
+#endif
     vblank_count++;
     port_profile_run_vblank(vblank_count);
     /* the GS scans out the field the display registers say, alongside the game. It is the field
@@ -513,6 +587,7 @@ static void vblank_start(void) {
         pace_start_wall = port_wall_seconds() - host_seconds((double)ee_cycle / (double)EE_BUS_HZ);
     }
     zone_resume();
+    time_resume();
     /* A save state is taken here, between two fields, with every thread in a kernel call: the host's
        thread takes it while this one waits (port_kernel_run), and a state loaded later goes on from
        this point. */

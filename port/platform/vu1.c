@@ -47,6 +47,7 @@
 #include <fenv.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1368,7 +1369,16 @@ static void run(uint32_t pc, uint32_t top, uint32_t itop) {
     int hle = 0;
     ZoneId zone;
     int zone_hle, zoned;
+    static int skip = -1; /* KF4_SKIP_VU1=1: no program runs, to time the rest of the game (docs/port/VITA.md) */
 
+    if (skip < 0) {
+        const char *value = getenv("KF4_SKIP_VU1");
+
+        skip = value != NULL && value[0] == '1';
+    }
+    if (skip) {
+        return;
+    }
     port_vu1_run_pc = pc;
     if (port_options.stats) {
         start = port_ticks();

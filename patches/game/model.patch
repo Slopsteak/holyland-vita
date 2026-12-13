@@ -1415,14 +1415,15 @@ index 7b0dbb7560de4032f9a76cae8843975c56e184ba..f24e3165308d2b13c73d05100e430a24
              part->rotation_x += (vectors[key->rotation].x - part->rotation_x) / divisor;
              part->rotation_y += (vectors[key->rotation].y - part->rotation_y) / divisor;
 diff --git a/src/game/model/model_screen.c b/src/game/model/model_screen.c
-index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2bf33caf51917c37985d1fa55b3835e961aa389e 100644
+index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2516ca8fc8c825fafa04176ffd233171135428e9 100644
 --- a/src/game/model/model_screen.c
 +++ b/src/game/model/model_screen.c
-@@ -1,6 +1,10 @@
+@@ -1,6 +1,11 @@
  #include "model/model.h"
 +#include <eekernel.h>
 +#include "libvu0.h"
 +#include "math/vu0.h"
++#include "port/clip_quick.h" /* PC */
  
 -/* which sides of the screen a point is beyond */
 +/* which sides of the screen a point is beyond (bits 0-3); PC: and of the window ModelScreen_CutWindow gives (bits 4-7:
@@ -1430,7 +1431,7 @@ index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2bf33caf51917c37985d1fa55b3835e9
  #define CLIP_SIDES(point, sides)                                                                   \
      if ((point)->x < 0x6C00) {                                                                   \
          (sides) |= 1;                                                                              \
-@@ -13,10 +17,17 @@
+@@ -13,10 +18,17 @@
      }                                                                                              \
      if ((point)->y > 0x8E00) {                                                                   \
          (sides) |= 8;                                                                              \
@@ -1450,7 +1451,7 @@ index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2bf33caf51917c37985d1fa55b3835e9
  /* copies a quadword and steps both pointers past it */
  #define COPY_QWORD(to, from)                                                                       \
      *(u_long128 *)(to) = *(u_long128 *)(from);                                                               \
-@@ -42,25 +53,17 @@ typedef u32 u_long128 __attribute__((mode(TI)));
+@@ -42,25 +54,17 @@ typedef u32 u_long128 __attribute__((mode(TI)));
      (to).colour[1] = (from)->colour[1];                                                             \
      (to).colour[2] = (from)->colour[2];                                                             \
      (to).colour[3] = (from)->colour[3]
@@ -1478,18 +1479,28 @@ index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2bf33caf51917c37985d1fa55b3835e9
  
  /* Looks for the triangles of a model that the GS could not draw as they are (a corner out of its
     range) but that are partly on the screen, and queues each cut up into smaller ones. */
-@@ -75,7 +78,9 @@ void ModelScreen_CutClippedTriangles(ModelInstance *model) {
+@@ -75,7 +79,14 @@ void ModelScreen_CutClippedTriangles(ModelInstance *model) {
      s32 i = 0;
      s32 part_count = model->part_count;
      ModelPart *part = model->parts;
 +    s32 cut_window[4]; /* PC */
++
++#ifdef CLIP_QUICK
++    ClipQuick quick; /* PC: 32-bit ARM (port/clip_quick.h) */
++    s32 nothing_to_cut;
++#endif
  
 +    ModelScreen_CutWindow(cut_window);
      for (; i < part_count; i++, part++) {
          s32 j;
          s32 count;
-@@ -87,7 +92,7 @@ void ModelScreen_CutClippedTriangles(ModelInstance *model) {
+@@ -85,9 +96,12 @@ void ModelScreen_CutClippedTriangles(ModelInstance *model) {
+         sceVu0MulMatrix(local_matrix, model->model_matrix, part);
+         sceVu0MulMatrix(screen_matrix, world_screen_matrix, local_matrix);
          Vu0_LoadMatrix(screen_matrix);
++#ifdef CLIP_QUICK
++        ClipQuick_Start(&quick, screen_matrix, cut_window);
++#endif
          j = 0;
          count = (s32)(MODEL_PART_WORD(part) >> 53);
 -        block = *(ModelPartData **)&MODEL_PART_WORD(part);
@@ -1497,7 +1508,23 @@ index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2bf33caf51917c37985d1fa55b3835e9
          for (; j < count; j++) {
              s32 vertex_count = block->vertex_count & 0x7FFF;
              ModelPartVertexWords *vertex = (ModelPartVertexWords *)block->vertices;
-@@ -115,7 +120,9 @@ void ModelScreen_CutClippedTriangles(ModelInstance *model) {
+@@ -97,6 +111,15 @@ void ModelScreen_CutClippedTriangles(ModelInstance *model) {
+             s32 k;
+ 
+             length = block->length;
++#ifdef CLIP_QUICK
++            nothing_to_cut = ClipQuick_NothingToCut(&quick, vertex, sizeof(*vertex), vertex_count);
++#ifndef KF4_VU_FLOAT_CHECK
++            if (nothing_to_cut) {
++                block = (ModelPartData *)((char *)block + (length + 1) * 16);
++                continue;
++            }
++#endif
++#endif
+             screen = MODEL_CLIP_SCREEN_POINTS;
+ 
+             for (k = vertex_count / 3; --k != -1;) { // match: this form of the countdown
+@@ -115,7 +138,9 @@ void ModelScreen_CutClippedTriangles(ModelInstance *model) {
                  point2[2] = vertex->z;
                  point2[3] = 1.0f;
                  vertex++;
@@ -1508,7 +1535,7 @@ index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2bf33caf51917c37985d1fa55b3835e9
              }
              for (k = vertex_count % 3; --k != -1;) {
                  point0[0] = vertex->x;
-@@ -147,8 +154,8 @@ void ModelScreen_CutClippedTriangles(ModelInstance *model) {
+@@ -147,8 +172,13 @@ void ModelScreen_CutClippedTriangles(ModelInstance *model) {
                      outside |= 1;
                  }
                  if (vertex->cut_flag == 0 && outside != 0 && outside != 7) {
@@ -1516,10 +1543,15 @@ index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2bf33caf51917c37985d1fa55b3835e9
 -                        if (clip[0] | clip[1] | clip[2]) {
 +                    if (CUT_BY(clip[0], clip[1], clip[2], 0) || CUT_BY(clip[0], clip[1], clip[2], 4)) { /* PC */
 +                        {
++#if defined(CLIP_QUICK) && defined(KF4_VU_FLOAT_CHECK)
++                            if (nothing_to_cut) {
++                                PORT_FATAL("clip_quick.h missed a cut");
++                            }
++#endif
                              ModelScreen_QueueCutTriangle((u32 *)block, vertex, first, setup, local_matrix);
                              first = FALSE;
                              if (setup != 0) {
-@@ -199,16 +206,14 @@ void ModelScreen_QueueCutTriangle(u32 *data, ModelPartVertexWords *vertex, int f
+@@ -199,16 +229,14 @@ void ModelScreen_QueueCutTriangle(u32 *data, ModelPartVertexWords *vertex, int f
          *packet = 0x10000005;
          packet += 7;
          *packet++ = 0x6C040004;
@@ -1544,7 +1576,7 @@ index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2bf33caf51917c37985d1fa55b3835e9
          packet += 0x10;
      }
      *packet = (size - 2) | 0x10000000;
-@@ -424,16 +429,14 @@ void ModelScreen_QueueCutFloatTriangle(u32 *data, ModelPartVertexWords *vertex,
+@@ -424,16 +452,14 @@ void ModelScreen_QueueCutFloatTriangle(u32 *data, ModelPartVertexWords *vertex,
          *packet = 0x10000005;
          packet += 7;
          *packet++ = 0x6C040004;
@@ -1569,7 +1601,26 @@ index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2bf33caf51917c37985d1fa55b3835e9
          packet += 0x10;
          *packet = 0x10000003;
          packet += 4;
-@@ -605,7 +608,7 @@ void ModelScreen_SetUvsFromScreen(ModelInstance *model) {
+@@ -451,15 +477,15 @@ void ModelScreen_QueueCutFloatTriangle(u32 *data, ModelPartVertexWords *vertex,
+     packet += 4;
+     data += 4;
+     if (setup) {
+-        *(u_long128 *)packet = 0x6C06C0A0;
++        *(u_long128 *)packet = UINT128_LOW(0x6C06C0A0);
+         packet += 4;
+         COPY_QWORD(packet, data);
+         COPY_QWORD(packet, data);
+         COPY_QWORD(packet, data);
+         COPY_QWORD(packet, data);
+-        *(u_long128 *)packet = 0;
++        *(u_long128 *)packet = UINT128_LOW(0);
+         packet += 4;
+-        *(u_long128 *)packet = 0;
++        *(u_long128 *)packet = UINT128_LOW(0);
+         packet += 4;
+     } else {
+         data += 20;
+@@ -605,7 +631,7 @@ void ModelScreen_SetUvsFromScreen(ModelInstance *model) {
  
      screen_uv_frame_copy = screen_uv_frame = (screen_uv_frame + 1) % 60;
      for (i = 0; i < 60; i++) {
@@ -1578,7 +1629,7 @@ index e7a0a153a5609bb86d4007ce9a267be54eedfed8..2bf33caf51917c37985d1fa55b3835e9
      }
      part = model->parts;
      part_count = model->part_count;
-@@ -613,9 +616,9 @@ void ModelScreen_SetUvsFromScreen(ModelInstance *model) {
+@@ -613,9 +639,9 @@ void ModelScreen_SetUvsFromScreen(ModelInstance *model) {
          FlushCache(0);
          sceVu0MulMatrix(matrix, world_screen_matrix, part);
          Vu0_LoadMatrix(matrix);
@@ -1636,7 +1687,7 @@ index c42a21ff7f50e7b5edd8b006bfc054ecd993ed45..5f207e2bb2bbe65ca1151cc1e4760ee5
              case 3:
                  Map_QueuePacket((int *)model->texture_data);
 diff --git a/src/game/model/motion.c b/src/game/model/motion.c
-index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8dac0e022 100644
+index 47b0e5bcc915db6242dbac63264b920996364920..b559eb37c1124d76e76fe1179a4b0b68b76bcaf3 100644
 --- a/src/game/model/motion.c
 +++ b/src/game/model/motion.c
 @@ -3,11 +3,8 @@
@@ -1762,7 +1813,17 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
              level = (u32)(MODEL_PART_WORD(part) >> 39) & 0x7F;
              while (level < record->count && frame >= key->frame) {
                  level++;
-@@ -334,17 +329,16 @@ s32 Motion_BlendSlotToPose(ModelInstance *model, s32 type, s32 table, s16 frame,
+@@ -251,7 +246,8 @@ static s32 Motion_PoseSlot(ModelInstance *model, s32 type, s32 table, s32 frame_
+             length = key->length;
+             elapsed = frame_fixed - (elapsed << 8);
+             length <<= 8;
+-            ratio = (f32)elapsed / (f32)length;
++            /* PC: a key of length 0 (map 040's sleeping creatures have them) is its own pose: 0 / 0 is a NaN here */
++            ratio = length != 0 ? (f32)elapsed / (f32)length : 0.0f;
+ 
+             *(MotionVector *)point0 = vectors[key->rotation];
+             point0->w = 1.0f;
+@@ -334,17 +330,16 @@ s32 Motion_BlendSlotToPose(ModelInstance *model, s32 type, s32 table, s16 frame,
      f32 tilt;
      f32 spin;
  
@@ -1785,7 +1846,17 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
                      level = (u32)(MODEL_PART_WORD(part) >> 39) & 0x7F;
                      while (level < record->count && frame >= key->frame) {
                          level++;
-@@ -458,24 +452,24 @@ s32 Motion_MixSlotFirstKeys(ModelInstance *model, s32 type, s32 table_a, s32 tab
+@@ -356,7 +351,8 @@ s32 Motion_BlendSlotToPose(ModelInstance *model, s32 type, s32 table, s16 frame,
+                         part->level = level - 1;
+                         next = key;
+                         key = next - 1;
+-                        ratio = (f32)(frame - key->frame) / (f32)key->length;
++                        /* PC: as in Motion_PoseSlot */
++                        ratio = key->length != 0 ? (f32)(frame - key->frame) / (f32)key->length : 0.0f;
+ 
+                         *(MotionVector *)point0 = vectors[key->rotation];
+                         point0->w = 1.0f;
+@@ -458,24 +454,24 @@ s32 Motion_MixSlotFirstKeys(ModelInstance *model, s32 type, s32 table_a, s32 tab
      f32 angle;
      f32 angle_alt;
  
@@ -1818,7 +1889,7 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
          if (key_b == NULL) {
              continue;
          }
-@@ -568,14 +562,13 @@ int Motion_SeekKeys(ModelInstance *model, int table_index, int value) {
+@@ -568,14 +564,13 @@ int Motion_SeekKeys(ModelInstance *model, int table_index, int value) {
      int i, passed;
      u16 *threshold;
  
@@ -1836,7 +1907,7 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
          for (passed = 0; passed < levels->count; passed++, threshold += 9) {
              if (value < *threshold) {
                  break;
-@@ -724,7 +717,7 @@ s32 Motion_StepModel(ModelInstance *model, s32 step, s32 backwards) {
+@@ -724,7 +719,7 @@ s32 Motion_StepModel(ModelInstance *model, s32 step, s32 backwards) {
      motion = (MotionData *)channel->tables[channel->motion_index];
      record = (ModelPartLevels *)motion;
      motion = (MotionData *)((ModelPartLevels *)motion - 1);
@@ -1845,7 +1916,7 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
      if (backwards != 0) {
          channel->frame_fixed -= step;
          target = channel->frame_fixed;
-@@ -742,11 +735,11 @@ s32 Motion_StepModel(ModelInstance *model, s32 step, s32 backwards) {
+@@ -742,11 +737,11 @@ s32 Motion_StepModel(ModelInstance *model, s32 step, s32 backwards) {
          if (target < 0) {
              part->level = record->count - 1;
          }
@@ -1859,7 +1930,17 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
              level = (u32)(MODEL_PART_WORD(part) >> 39) & 0x7F;
              while (level < record->count && channel->frame >= key->frame) {
                  level++;
-@@ -860,7 +853,7 @@ s32 Motion_StepModelBlended(ModelInstance *model, s32 step, s32 backwards, f32 w
+@@ -766,7 +761,8 @@ s32 Motion_StepModel(ModelInstance *model, s32 step, s32 backwards) {
+             length = key->length;
+             elapsed = channel->frame_fixed - (elapsed << 8);
+             length <<= 8;
+-            ratio = (f32)elapsed / (f32)length;
++            /* PC: as in Motion_PoseSlot */
++            ratio = length != 0 ? (f32)elapsed / (f32)length : 0.0f;
+ 
+             *(MotionVector *)point0 = vectors[key->rotation];
+             point0->w = 1.0f;
+@@ -860,7 +856,7 @@ s32 Motion_StepModelBlended(ModelInstance *model, s32 step, s32 backwards, f32 w
      motion = (MotionData *)channel->tables[channel->motion_index];
      motion = (MotionData *)((ModelPartLevels *)motion - 1);
      record = channel->tables[channel->motion_index];
@@ -1868,7 +1949,7 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
      if (backwards != 0) {
          channel->frame_fixed -= step;
          target = channel->frame_fixed;
-@@ -878,11 +871,11 @@ s32 Motion_StepModelBlended(ModelInstance *model, s32 step, s32 backwards, f32 w
+@@ -878,11 +874,11 @@ s32 Motion_StepModelBlended(ModelInstance *model, s32 step, s32 backwards, f32 w
          if (target < 0) {
              part->level = record->count - 1;
          }
@@ -1882,7 +1963,17 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
              level = (u32)(MODEL_PART_WORD(part) >> 39) & 0x7F;
              while (level < record->count && channel->frame >= key->frame) {
                  level++;
-@@ -999,7 +992,7 @@ s32 Motion_StepModelBlended(ModelInstance *model, s32 step, s32 backwards, f32 w
+@@ -902,7 +898,8 @@ s32 Motion_StepModelBlended(ModelInstance *model, s32 step, s32 backwards, f32 w
+             length = key->length;
+             elapsed = channel->frame_fixed - (elapsed << 8);
+             length <<= 8;
+-            ratio = (f32)elapsed / (f32)length;
++            /* PC: as in Motion_PoseSlot */
++            ratio = length != 0 ? (f32)elapsed / (f32)length : 0.0f;
+ 
+             *(MotionVector *)point0 = vectors[key->rotation];
+             point0->w = 1.0f;
+@@ -999,7 +996,7 @@ s32 Motion_StepModelBlended(ModelInstance *model, s32 step, s32 backwards, f32 w
  
  /* Eases every part toward the pose between the motion keys around the channel's frame, then counts the blend
     frames down. */
@@ -1891,7 +1982,7 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
      Vector4 *point0 = &MOTION_SCRATCH[0];
      Vector4 *point1 = &MOTION_SCRATCH[1];
      Vector4 *tangent0 = &MOTION_SCRATCH[2];
-@@ -1023,11 +1016,11 @@ void Motion_BlendToPose(ModelInstance *model, f32 weight) {
+@@ -1023,11 +1020,11 @@ void Motion_BlendToPose(ModelInstance *model, f32 weight) {
      motion = (MotionData *)channel->tables[channel->motion_index];
      motion = (MotionData *)((ModelPartLevels *)motion - 1);
      record = channel->tables[channel->motion_index];
@@ -1906,7 +1997,17 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
              level = (u32)(MODEL_PART_WORD(part) >> 39) & 0x7F;
              while (level < record->count && channel->frame >= key->frame) {
                  level++;
-@@ -1117,7 +1110,7 @@ void Motion_BlendToPose(ModelInstance *model, f32 weight) {
+@@ -1039,7 +1036,8 @@ void Motion_BlendToPose(ModelInstance *model, f32 weight) {
+                 part->level = level - 1;
+                 next = key;
+                 key = next - 1;
+-                ratio = (f32)(channel->frame - key->frame) / (f32)key->length;
++                /* PC: as in Motion_PoseSlot */
++                ratio = key->length != 0 ? (f32)(channel->frame - key->frame) / (f32)key->length : 0.0f;
+ 
+                 *(MotionVector *)point0 = vectors[key->rotation];
+                 point0->w = 1.0f;
+@@ -1117,7 +1115,7 @@ void Motion_BlendToPose(ModelInstance *model, f32 weight) {
              }
          }
      }
@@ -1915,7 +2016,7 @@ index 47b0e5bcc915db6242dbac63264b920996364920..69306642a90665d5eb50d31001b870e8
  }
  
  /* Poses every part between the first keys of two motions: ratio 0 gives the first motion's, 1 the second's.
-@@ -1139,21 +1132,21 @@ s32 Motion_MixFirstKeys(ModelInstance *model, s32 table_a, s32 table_b, f32 rati
+@@ -1139,21 +1137,21 @@ s32 Motion_MixFirstKeys(ModelInstance *model, s32 table_a, s32 table_b, f32 rati
      f32 angle;
      f32 angle_alt;
  

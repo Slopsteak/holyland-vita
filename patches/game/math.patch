@@ -63,10 +63,10 @@ index 8e32a4a39a2cb79ce7211af882d6e12e70b14f33..2a971d9fa0e2c2fef7e44185d4732ce5
      Vector_Subtract(offset, point, origin);
      return atan2f(offset[1], sqrtf(offset[0] * offset[0] + offset[2] * offset[2]));
 diff --git a/src/game/math/vu0.c b/src/game/math/vu0.c
-index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..17f0fbf9d50d9aa7fb09233f272b29f0e9769a28 100644
+index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..13158de6fa8428b6731f7f4fea5c0340362f8368 100644
 --- a/src/game/math/vu0.c
 +++ b/src/game/math/vu0.c
-@@ -6,502 +6,354 @@
+@@ -6,502 +6,351 @@
  
  /* Copies one 16-byte vector (the same code as libvu0's sceVu0CopyVector). */
  void Vector_Copy(void *dst, void *src) {
@@ -536,10 +536,7 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..17f0fbf9d50d9aa7fb09233f272b29f0
 +    Vu_Lqc2(23, (u8 *)src + 0x10);
 +    Vu_Lqc2(24, (u8 *)src + 0x20);
 +    Vu_Lqc2(25, (u8 *)src + 0x30);
-+    Vu_FTransform(VF(22), ee_vu0.acc, VF(1), VF(22)); /* vmulax, vmadday, vmaddaz, vmaddw */
-+    Vu_FTransform(VF(23), ee_vu0.acc, VF(1), VF(23)); /* vmulax, vmadday, vmaddaz, vmaddw */
-+    Vu_FTransform(VF(24), ee_vu0.acc, VF(1), VF(24)); /* vmulax, vmadday, vmaddaz, vmaddw */
-+    Vu_FTransform(VF(25), ee_vu0.acc, VF(1), VF(25)); /* vmulax, vmadday, vmaddaz, vmaddw */
++    Vu_FTransformRows(VF(22), ee_vu0.acc, VF(1), VF(22), 4); /* vmulax, vmadday, vmaddaz, vmaddw of vf22 to vf25 */
 +    Vu_Sqc2((u8 *)dst + 0x0, 22);
 +    Vu_Sqc2((u8 *)dst + 0x10, 23);
 +    Vu_Sqc2((u8 *)dst + 0x20, 24);

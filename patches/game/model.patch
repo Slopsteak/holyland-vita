@@ -15,10 +15,10 @@ index a633f2f657b9e59fbc7f7554e5a709ba122fed02..8ef6ea72763d65a2dcadd2a0125e8cf6
  
  static LinkedPoint *linked_point_heads[2]; /* 0x4470C8 two active lists */
 diff --git a/src/game/model/model.c b/src/game/model/model.c
-index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43bdf1c3ca5 100644
+index 33debb979a352ebd869af82a61d754e835621e47..d1cfb485b112e784ceb979fbf619c9d583c74770 100644
 --- a/src/game/model/model.c
 +++ b/src/game/model/model.c
-@@ -1,118 +1,79 @@
+@@ -1,118 +1,68 @@
  #include "model/model.h"
 +#include "entity/entity.h" /* linked_point_pool */
  #include "map/map.h"
@@ -98,20 +98,9 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
 +    } while (0)
 +/* multiplies the matrix at `matrix` by the one loaded in vf1..vf4, in place (through vf22..vf25) */
 +static void multiply_by_parent(void *matrix) {
-+    int row;
-+
-+    for (row = 0; row < 4; row++) {
-+        Vu_Lqc2(22 + row, (u8 *)matrix + row * 0x10);
-+    }
-+    for (row = 22; row < 26; row++) {
-+        Vu_MulA(VU_XYZW, 1, VF(row)[0]);
-+        Vu_MaddA(VU_XYZW, 2, VF(row)[1]);
-+        Vu_MaddA(VU_XYZW, 3, VF(row)[2]);
-+        Vu_Madd(VU_XYZW, row, 4, VF(row)[3]);
-+    }
-+    for (row = 0; row < 4; row++) {
-+        Vu_Sqc2((u8 *)matrix + row * 0x10, 22 + row);
-+    }
++    memcpy(VF(22), matrix, 0x40);
++    Vu_FTransformRows(VF(22), ee_vu0.acc, VF(1), VF(22), 4); /* (vmulax, vmadday, vmaddaz, vmaddw) of each row */
++    memcpy(matrix, VF(22), 0x40);
 +}
 +#define MULTIPLY_BY_PARENT(matrix) multiply_by_parent(matrix)
  char *Model_GetSkinnedBonePoint(char *, u32);
@@ -181,7 +170,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
      ModelPart *child;
  
      matrix = part;
-@@ -135,7 +96,7 @@ void Model_MultiplyChildMatrices(ModelPart *part) {
+@@ -135,7 +85,7 @@ void Model_MultiplyChildMatrices(ModelPart *part) {
  
  /* Sets a skinned model up from a model file (vertices can follow their part or its parent): its parts and
     bone points are carved out of *memory, and both cursors move past what was used. */
@@ -190,7 +179,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
      ModelFile *file;
      ModelFilePart *file_part;
      ModelPart *memory_base;
-@@ -150,7 +111,7 @@ void Model_SetUpSkinned(ModelInstance *model, int *file_cursor, int *memory) {
+@@ -150,7 +100,7 @@ void Model_SetUpSkinned(ModelInstance *model, int *file_cursor, int *memory) {
      s32 j;
  
      model->model_flags |= 0x4000;
@@ -199,7 +188,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
      memory_base = (ModelPart *)*memory;
      model->file = (ModelFile *)cursor;
      file = (ModelFile *)cursor;
-@@ -162,15 +123,15 @@ void Model_SetUpSkinned(ModelInstance *model, int *file_cursor, int *memory) {
+@@ -162,15 +112,15 @@ void Model_SetUpSkinned(ModelInstance *model, int *file_cursor, int *memory) {
      positions = (Vector4 *)&memory_base[part_count];
      model->parts = memory_base;
      model->bone_positions = positions;
@@ -218,7 +207,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          for (j = 0; j < file_part->data_count; j++) {
              length = data->length;
              data = (ModelPartData *)((char *)data + length * 16);
-@@ -187,7 +148,7 @@ void Model_SetUpSkinned(ModelInstance *model, int *file_cursor, int *memory) {
+@@ -187,7 +137,7 @@ void Model_SetUpSkinned(ModelInstance *model, int *file_cursor, int *memory) {
      model->draw_parts = Model_DrawSkinned;
      *file_cursor += file->size;
      model->update_bone_points = Model_UpdateSkinnedBonePoints;
@@ -227,7 +216,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
      first = TRUE;
      model->unk160[0] = 0;
      model->unk160[1] = 0;
-@@ -199,7 +160,7 @@ void Model_SetUpSkinned(ModelInstance *model, int *file_cursor, int *memory) {
+@@ -199,7 +149,7 @@ void Model_SetUpSkinned(ModelInstance *model, int *file_cursor, int *memory) {
      model->alpha = 128.0f;
      /* the first block with a nonzero unk37 in the whole model gets unk61 = 2 */
      for (i = 0, part = model->parts; i < file->part_count; i++, part++) {
@@ -236,7 +225,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          for (j = 0; j < part->data_count; j++) {
              length = data->length;
              if (first && data->texture_word.clut_base != 0) {
-@@ -287,10 +248,10 @@ void Model_DrawSkinned(ModelInstance *model) {
+@@ -287,10 +237,10 @@ void Model_DrawSkinned(ModelInstance *model) {
      light_out = packet;
      light_out_b = packet + 0x10;
      for (i = 0; i < model->hit_count; i++) {
@@ -250,7 +239,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          light_out += 4;
      }
      packet += 0x20;
-@@ -342,12 +303,12 @@ void Model_DrawSkinned(ModelInstance *model) {
+@@ -342,12 +292,12 @@ void Model_DrawSkinned(ModelInstance *model) {
              *packet++ = 0x6C040028;
              COPY_MATRIX(packet, part_turns[MODEL_PART_PARENT_ANY(part)]);
          }
@@ -265,7 +254,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
              packet += 3;
              data = (ModelPartData *)((char *)data + ((word & 0xFFFF) + 1) * 16);
          }
-@@ -424,10 +385,10 @@ void Model_DrawSkinnedTwoPass(ModelInstance *model) {
+@@ -424,10 +374,10 @@ void Model_DrawSkinnedTwoPass(ModelInstance *model) {
      light_out = packet;
      light_out_b = packet + 0x10;
      for (i = 0; i < model->hit_count; i++) {
@@ -279,7 +268,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          light_out += 4;
      }
      packet += 0x20;
-@@ -449,8 +410,8 @@ void Model_DrawSkinnedTwoPass(ModelInstance *model) {
+@@ -449,8 +399,8 @@ void Model_DrawSkinnedTwoPass(ModelInstance *model) {
              Packet_AddGsRegister(GS_REG_ZBUF_1, 0xA000118);
              Packet_AddGsRegister(GS_REG_ZBUF_2, 0xA000118);
          } else {
@@ -290,7 +279,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          }
          Packet_EndGsRegisters();
          part = model->parts;
-@@ -494,12 +455,12 @@ void Model_DrawSkinnedTwoPass(ModelInstance *model) {
+@@ -494,12 +444,12 @@ void Model_DrawSkinnedTwoPass(ModelInstance *model) {
                  *packet++ = 0x6C040028;
                  COPY_MATRIX(packet, part_turns[MODEL_PART_PARENT_ANY(part)]);
              }
@@ -305,7 +294,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
                  packet += 3;
                  data = (ModelPartData *)((char *)data + ((word & 0xFFFF) + 1) * 16);
              }
-@@ -564,7 +525,7 @@ void Model_SetBlockGsWords(ModelInstance *model, s64 unk30, s64 unk40, s64 unk50
+@@ -564,7 +514,7 @@ void Model_SetBlockGsWords(ModelInstance *model, s64 unk30, s64 unk40, s64 unk50
      part = model->parts;
      for (i = 0; i < part_count; i++, part++) {
          count = part->data_count;
@@ -314,7 +303,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          for (j = 0; j < count; j++) {
              block = cursor;
              length = ((ModelPartData *)block)->length;
-@@ -626,7 +587,7 @@ void Model_SetUvsFromScreen(void *model_arg) {
+@@ -626,7 +576,7 @@ void Model_SetUvsFromScreen(void *model_arg) {
          count = (s32)(MODEL_PART_WORD(part) >> 53);
          last = -1;
          j = 0;
@@ -323,7 +312,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          for (; j < count; j++) {
              ModelWideData *block = (ModelWideData *)cursor;
              u16 length = block->length;
-@@ -673,7 +634,7 @@ s64 *Model_SaveGsWordsAndUvs(ModelInstance *model, s64 *save) {
+@@ -673,7 +623,7 @@ s64 *Model_SaveGsWordsAndUvs(ModelInstance *model, s64 *save) {
      for (i = 0; i < part_count; i++, part++) {
          int j = 0;
          int count = (int)(MODEL_PART_WORD(part) >> 53);
@@ -332,7 +321,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
  
          for (; j < count; j++) {
              s64 *block = cursor;
-@@ -712,7 +673,7 @@ void Model_RestoreGsWordsAndUvs(ModelInstance *model) {
+@@ -712,7 +662,7 @@ void Model_RestoreGsWordsAndUvs(ModelInstance *model) {
      for (; i < part_count; i++, part++) {
          int j = 0;
          int count = (int)(MODEL_PART_WORD(part) >> 53);
@@ -341,7 +330,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
  
          for (; j < count; j++) {
              char *block = cursor;
-@@ -768,8 +729,8 @@ void Model_SetUpPosed(ModelInstance *model, char **file_cursor, char **memory) {
+@@ -768,8 +718,8 @@ void Model_SetUpPosed(ModelInstance *model, char **file_cursor, char **memory) {
      model->file = (ModelFile *)base;
      file = (PosedModelFile *)base;
      model->parts = (ModelPart *)memory_base;
@@ -352,7 +341,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
      model->part_count = model->file_part_count; // match: copied from the store above, not from the file
      part = (ModelPart *)memory_base;
      file_part = file->parts;
-@@ -777,7 +738,7 @@ void Model_SetUpPosed(ModelInstance *model, char **file_cursor, char **memory) {
+@@ -777,7 +727,7 @@ void Model_SetUpPosed(ModelInstance *model, char **file_cursor, char **memory) {
          do {
              part->data_count = file_part->data_count;
              memory_base = *file_cursor + file_part->data_offset;
@@ -361,7 +350,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
              blended = is_blended(((ModelPartData *)memory_base)->gif_tag_high);
              data = (ModelPartData *)memory_base;
              opaque = FALSE;
-@@ -787,7 +748,7 @@ void Model_SetUpPosed(ModelInstance *model, char **file_cursor, char **memory) {
+@@ -787,7 +737,7 @@ void Model_SetUpPosed(ModelInstance *model, char **file_cursor, char **memory) {
              MODEL_PART_FLAG_BITS(part)->bit41 = opaque;
              if (first) {
                  count = file_part->data_count;
@@ -370,7 +359,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
                  for (j = 0; j < count; j++) {
                      length = data->length;
                      if (((ModelPartDataBits30 *)&data->tex0)->clut_base != 0) {
-@@ -825,7 +786,7 @@ void Model_SetUpPosed(ModelInstance *model, char **file_cursor, char **memory) {
+@@ -825,7 +775,7 @@ void Model_SetUpPosed(ModelInstance *model, char **file_cursor, char **memory) {
      model->draw_parts = Model_DrawPosed;
      *file_cursor += file->size;
      model->update_bone_points = Model_UpdateBonePoints;
@@ -379,7 +368,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
  }
  
  /* Draws a model (ModelInstance.draw_parts of the models Model_SetUpPosed sets up): queues a packet with
-@@ -846,6 +807,9 @@ void Model_DrawPosed(ModelInstance *model) {
+@@ -846,6 +796,9 @@ void Model_DrawPosed(ModelInstance *model) {
      u32 word;
      f32 unused[4];
  
@@ -389,7 +378,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
      if (model->parts != NULL && model->part_count != 0) {
          ModelMatrix_BuildDrawMatrices(model, model->light_block, model->light_block + 0x40, matrix_a, matrix_b);
          if (model->model_flags & 0x800) {
-@@ -884,10 +848,10 @@ void Model_DrawPosed(ModelInstance *model) {
+@@ -884,10 +837,10 @@ void Model_DrawPosed(ModelInstance *model) {
          light_out = packet;
          light_out_b = packet + 0x10;
          for (i = 0; i < model->hit_count; i++) {
@@ -403,7 +392,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
              light_out += 4;
          }
          packet += 0x20;
-@@ -910,18 +874,18 @@ void Model_DrawPosed(ModelInstance *model) {
+@@ -910,18 +863,18 @@ void Model_DrawPosed(ModelInstance *model) {
              if (MODEL_PART_FLAG_WORD(part) & MODEL_PART_BIT40) {
                  continue;
              }
@@ -425,7 +414,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
                  packet += 3;
                  data = (ModelPartData *)((char *)data + ((word & 0xFFFF) + 1) * 16);
              }
-@@ -986,10 +950,10 @@ void Model_DrawPosedPrebuilt(ModelInstance *model) {
+@@ -986,10 +939,10 @@ void Model_DrawPosedPrebuilt(ModelInstance *model) {
          light_out = packet;
          light_out_b = packet + 0x10;
          for (i = 0; i < model->hit_count; i++) {
@@ -439,7 +428,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
              light_out += 4;
          }
          packet += 0x20;
-@@ -1021,11 +985,11 @@ void Model_DrawPosedPrebuilt(ModelInstance *model) {
+@@ -1021,11 +974,11 @@ void Model_DrawPosedPrebuilt(ModelInstance *model) {
              *packet++ = 0x6C040004;
              COPY_MATRIX(packet, part);
              packet += 0x10;
@@ -453,7 +442,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
                  packet += 3;
                  data = (ModelPartData *)((char *)data + ((word & 0xFFFF) + 1) * 16);
              }
-@@ -1089,10 +1053,10 @@ void Model_DrawPosedDepthByPart(ModelInstance *model) {
+@@ -1089,10 +1042,10 @@ void Model_DrawPosedDepthByPart(ModelInstance *model) {
          light_out = packet;
          light_out_b = packet + 0x10;
          for (i = 0; i < model->hit_count; i++) {
@@ -467,7 +456,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
              light_out += 4;
          }
          packet += 0x20;
-@@ -1124,7 +1088,7 @@ void Model_DrawPosedDepthByPart(ModelInstance *model) {
+@@ -1124,7 +1077,7 @@ void Model_DrawPosedDepthByPart(ModelInstance *model) {
                  Packet_AddGsRegister(GS_REG_ZBUF_1, 0xA000118);
                  Packet_AddGsRegister(GS_REG_TEST_1, 0x5000D);
              } else {
@@ -476,7 +465,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
                  Packet_AddGsRegister(GS_REG_TEST_1, 0x5000D);
              }
              Packet_EndGsRegisters();
-@@ -1134,11 +1098,11 @@ void Model_DrawPosedDepthByPart(ModelInstance *model) {
+@@ -1134,11 +1087,11 @@ void Model_DrawPosedDepthByPart(ModelInstance *model) {
              *packet++ = 0x6C040004;
              Matrix_Multiply(packet, model->model_matrix, part);
              packet += 0x10;
@@ -490,7 +479,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
                  packet += 3;
                  data = (ModelPartData *)((char *)data + ((word & 0xFFFF) + 1) * 16);
              }
-@@ -1163,6 +1127,9 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
+@@ -1163,6 +1116,9 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
      s32 j;
      u32 word;
  
@@ -500,7 +489,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
      if (model->parts != NULL && model->part_count != 0) {
          ModelMatrix_BuildDrawMatrices(model, model->light_block, model->light_block + 0x40, matrix_a, matrix_b);
          /* the packet below is 0x1C quadwords either way: with the flag set the last 5 are never written */
-@@ -1202,10 +1169,10 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
+@@ -1202,10 +1158,10 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
          light_out = packet;
          light_out_b = packet + 0x10;
          for (i = 0; i < model->hit_count; i++) {
@@ -514,7 +503,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
              light_out += 4;
          }
          Packet_AppendToChain(packet_start, Packet_Alloc(1)); /* the packet ends where the next one would start */
-@@ -1225,12 +1192,12 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
+@@ -1225,12 +1181,12 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
                  if (MODEL_PART_FLAG_WORD(part) & MODEL_PART_BIT41) {
                      Packet_AddGsRegister(GS_REG_ZBUF_1, 0xA000118);
                  } else {
@@ -529,7 +518,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
                  Packet_AddGsRegister(0x15, *(s64 *)&data->texture_word);
                  Packet_AddGsRegister(0x07, data->tex0);
                  Packet_AddGsRegister(GS_REG_ALPHA_2,
-@@ -1240,7 +1207,7 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
+@@ -1240,7 +1196,7 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
                  if ((s16)model->fade_alpha >= 0x80) {
                      Packet_AddGsRegister(GS_REG_ZBUF_2, 0xA000118);
                  } else {
@@ -538,7 +527,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
                  }
              }
              Packet_EndGsRegisters();
-@@ -1250,11 +1217,11 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
+@@ -1250,11 +1206,11 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
              *packet++ = 0x6C040004;
              Matrix_Multiply(packet, model->model_matrix, part);
              packet += 0x10;
@@ -552,7 +541,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
                  packet += 3;
                  data = (ModelPartData *)((char *)data + ((word & 0xFFFF) + 1) * 16);
              }
-@@ -1262,8 +1229,8 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
+@@ -1262,8 +1218,8 @@ void Model_DrawPosedWithAlpha(ModelInstance *model) {
          }
          Packet_BeginGsRegisters();
          Packet_AddGsRegister(0x1A, 1);
@@ -563,7 +552,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          Packet_EndGsRegisters();
      }
  }
-@@ -1315,17 +1282,17 @@ void Model_SetPrimBits(ModelInstance *model, s64 clear_mask, s64 set_value) {
+@@ -1315,17 +1271,17 @@ void Model_SetPrimBits(ModelInstance *model, s64 clear_mask, s64 set_value) {
      int set_bits;
      int clear_bits;
  
@@ -584,7 +573,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          for (j = 0; j < count; j++) {
              base = record;
              length = *(u16 *)base;
-@@ -1355,7 +1322,7 @@ void Model_SetTexture(ModelInstance *model, u64 unk40, s64 unk30) {
+@@ -1355,7 +1311,7 @@ void Model_SetTexture(ModelInstance *model, u64 unk40, s64 unk30) {
      part_count = model->part_count;
      for (i = 0; i < part_count; i++, part++) {
          count = part->data_count;
@@ -593,7 +582,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          for (j = 0; j < count; j++) {
              block = data;
              length = block->length;
-@@ -1379,7 +1346,7 @@ void Model_SetAlphaBlend(ModelInstance *model, s64 value) {
+@@ -1379,7 +1335,7 @@ void Model_SetAlphaBlend(ModelInstance *model, s64 value) {
      for (; i < part_count; i++, part++) {
          s32 j = 0;
          s32 count = (s32)(MODEL_PART_WORD(part) >> 53);
@@ -602,7 +591,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
  
          for (; j < count; j++) {
              ModelPartData *block = (ModelPartData *)cursor;
-@@ -1402,7 +1369,7 @@ void Model_SetVu1Program(ModelInstance *model, s32 value) {
+@@ -1402,7 +1358,7 @@ void Model_SetVu1Program(ModelInstance *model, s32 value) {
  
      part = model->parts;
      for (i = 0; i < model->part_count; i++, part++) {
@@ -611,7 +600,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          last_qword = (u32 *)((char *)data + data->length * 16);
          last_qword[3] = value | 0x15000000;
      }
-@@ -1424,7 +1391,7 @@ void Model_SetVertexColour(void *model_arg, int red, int green, int blue, int al
+@@ -1424,7 +1380,7 @@ void Model_SetVertexColour(void *model_arg, int red, int green, int blue, int al
      for (; i < part_count; i++, part++) {
          s32 j = 0;
          s32 count = (s32)(MODEL_PART_WORD(part) >> 53);
@@ -620,7 +609,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
  
          for (; j < count; j++) {
              ModelPartData *block = (ModelPartData *)cursor;
-@@ -1457,7 +1424,7 @@ void Model_SetVertexColour(void *model_arg, int red, int green, int blue, int al
+@@ -1457,7 +1413,7 @@ void Model_SetVertexColour(void *model_arg, int red, int green, int blue, int al
  
  /* Step the colour of every vertex within `radius` of `centre` towards `targets`, one component at
     a time by `steps`. Returns how many components have not arrived yet. */
@@ -629,7 +618,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
      ModelInstance *model = (ModelInstance *)model_arg;
      f32 *centre = centre_arg;
      // match: the order of these declarations decides the stack slots of the four loop cursors (gcse hashes
-@@ -1487,7 +1454,7 @@ int Model_FadeVertexColoursNear(int model_arg, void *centre_arg, int *steps, int
+@@ -1487,7 +1443,7 @@ int Model_FadeVertexColoursNear(int model_arg, void *centre_arg, int *steps, int
      for (; i < part_count; i++, part++) {
          j = 0;
          count = (s32)(MODEL_PART_WORD(part) >> 53);
@@ -638,7 +627,7 @@ index 33debb979a352ebd869af82a61d754e835621e47..f770dd666fbdbb666fd0e2996a00b43b
          for (; j < count; j++) {
              block = (ModelPartData *)cursor;
              length = block->length;
-@@ -1549,7 +1516,7 @@ void Model_SetTextureBase(ModelInstance *model, int texture_base, int clut_base)
+@@ -1549,7 +1505,7 @@ void Model_SetTextureBase(ModelInstance *model, int texture_base, int clut_base)
      for (; i < part_count; i++, part++) {
          int j = 0;
          int count = (int)(MODEL_PART_WORD(part) >> 53);
@@ -1236,7 +1225,7 @@ index bf2bf5a1b248f2480bfdd9b2bccdc8ef99498a7b..2aad9b4c37e5f32494cd9c192cbfc9fc
  } ChannelOwner;
  
 diff --git a/src/game/model/model_matrix.c b/src/game/model/model_matrix.c
-index 37eb92479a39d6281ddeda2c90b3e59d9cfc4301..865b9a7d8a90af6e7fd3ff411ca4e77d008723fa 100644
+index 37eb92479a39d6281ddeda2c90b3e59d9cfc4301..a8d982309002ef093ca1ea1417782f527d9468a1 100644
 --- a/src/game/model/model_matrix.c
 +++ b/src/game/model/model_matrix.c
 @@ -3,6 +3,9 @@
@@ -1266,7 +1255,22 @@ index 37eb92479a39d6281ddeda2c90b3e59d9cfc4301..865b9a7d8a90af6e7fd3ff411ca4e77d
  float atan2f(float, float);
  float sqrtf(float);
  float sinf(float);
-@@ -271,28 +266,20 @@ static void Matrix_BuildEulerRotation(f32 (*matrix)[4], f32 *angles) {
+@@ -34,7 +29,14 @@ float cosf(float);
+ 
+ /* Brings an angle back into -pi..pi. */
+ static inline f32 ModelMatrix_WrapAngle(f32 angle) {
++    /* PC: an angle within a turn of the range needs no division, the whole turns taken from it being none */
++    if (angle == 0.0f) {
++        return 0.0f;
++    }
+     angle += 3.1415927f;
++    if (angle < 6.2831855f && angle > -6.2831855f) {
++        return angle - 3.1415927f;
++    }
+     return angle - (f32)(s32)(angle / 6.2831855f) * 6.2831855f - 3.1415927f;
+ }
+ 
+@@ -271,28 +273,20 @@ static void Matrix_BuildEulerRotation(f32 (*matrix)[4], f32 *angles) {
  
  /* Rotates the three axis rows of a matrix by the rotation part of another (3x3 product) with VU0. */
  static void Matrix_MultiplyRotation(void *dest, void *rotation, void *matrix) {
@@ -1309,7 +1313,7 @@ index 37eb92479a39d6281ddeda2c90b3e59d9cfc4301..865b9a7d8a90af6e7fd3ff411ca4e77d
  }
  
  /* Transforms src_vec by src_matrix without its translation, into dst. */
-@@ -308,7 +295,7 @@ static void Matrix_RotateVector(void *dst, void *src_matrix, void *src_vec) {
+@@ -308,7 +302,7 @@ static void Matrix_RotateVector(void *dst, void *src_matrix, void *src_vec) {
  
  /* Makes the two matrices a model is drawn with: the first with its rows divided by the model's scale;
     the second, for models flagged 0x400, emptied but for the model's colour times its alpha. */

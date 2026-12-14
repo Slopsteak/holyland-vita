@@ -368,4 +368,103 @@ static inline void Vu_FTransform(float *out, float *acc, const float *m, const f
     vu_float_transform_lanes(out, acc, m, v);
 }
 
+/* Operations whose operands are known to stay far from the largest float: on 32-bit ARM the float unit's alone, with no
+   look at the result. (That look moves each result to the integer side, which a Cortex-A9 waits some twenty cycles
+   for, where the operation itself is one.) Elsewhere the ordinary ones. */
+#if VU_FLOAT_HOST && !defined(KF4_VU_FLOAT_CHECK)
+static inline float Vu_FAddIn(float a, float b) { float r; __asm__("vadd.f32 %0, %1, %2" : "=t"(r) : "t"(a), "t"(b)); return r; }
+static inline float Vu_FSubIn(float a, float b) { float r; __asm__("vsub.f32 %0, %1, %2" : "=t"(r) : "t"(a), "t"(b)); return r; }
+static inline float Vu_FMulIn(float a, float b) { float r; __asm__("vmul.f32 %0, %1, %2" : "=t"(r) : "t"(a), "t"(b)); return r; }
+static inline float Vu_FSqrtIn(float a) { float r; __asm__("vabs.f32 %0, %1\n\tvsqrt.f32 %0, %0" : "=t"(r) : "t"(a)); return r; }
+#else
+#define Vu_FAddIn Vu_FAdd
+#define Vu_FSubIn Vu_FSub
+#define Vu_FMulIn Vu_FMul
+#define Vu_FSqrtIn Vu_FSqrt
+#endif
+
+/* Vu_FTransform of `count` (1 or more) vectors one after the other, each by the same matrix; acc is left as the last
+   one leaves it. out may be v, but not lie over it at another place, nor over m. On 32-bit ARM the operands are looked
+   at once for all. */
+static inline void Vu_FTransformRows(float *out, float *acc, const float *m, const float *v, int count) {
+    int i;
+
+#if VU_FLOAT_HOST && !defined(KF4_VU_FLOAT_CHECK)
+    const float *from = v;
+    float *to = out;
+    uint32_t largest;
+    int left = count;
+
+    __asm__("vld1.32 {d16-d19}, [%[m]]!\n\t"
+            "vld1.32 {d20-d23}, [%[m]]\n\t"
+            "vshl.i32 q8, q8, #1\n\t"
+            "vshl.i32 q9, q9, #1\n\t"
+            "vshl.i32 q10, q10, #1\n\t"
+            "vshl.i32 q11, q11, #1\n\t"
+            "vmax.u32 q8, q8, q9\n\t"
+            "vmax.u32 q10, q10, q11\n\t"
+            "vmax.u32 q8, q8, q10\n"
+            "1:\n\t"
+            "vld1.32 {d18-d19}, [%[v]]!\n\t"
+            "subs %[n], %[n], #1\n\t"
+            "vshl.i32 q9, q9, #1\n\t"
+            "vmax.u32 q8, q8, q9\n\t"
+            "bne 1b\n\t"
+            "vmax.u32 d16, d16, d17\n\t"
+            "vpmax.u32 d16, d16, d16\n\t"
+            "vmov.32 %[largest], d16[0]"
+            : [largest] "=r"(largest), [v] "+r"(from), [n] "+r"(left), [m] "+r"(m)
+            :
+            : "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", "cc", "memory");
+    m -= 8;
+    if (__builtin_expect(largest < 0xBD000000u, 1)) {
+        from = v;
+        left = count;
+        __asm__ __volatile__("vldmia %[m], {d0-d7}\n" /* (volatile: what it writes is memory, which keeps no asm) */
+                "1:\n\t"
+                "vldmia %[v]!, {d8-d9}\n\t"
+                "subs %[n], %[n], #1\n\t"
+                "vmul.f32 s20, s0, s16\n\t"
+                "vmul.f32 s21, s1, s16\n\t"
+                "vmul.f32 s22, s2, s16\n\t"
+                "vmul.f32 s23, s3, s16\n\t"
+                "vmul.f32 s24, s4, s17\n\t"
+                "vmul.f32 s25, s5, s17\n\t"
+                "vmul.f32 s26, s6, s17\n\t"
+                "vmul.f32 s27, s7, s17\n\t"
+                "vmul.f32 s28, s8, s18\n\t"
+                "vadd.f32 s20, s20, s24\n\t"
+                "vadd.f32 s21, s21, s25\n\t"
+                "vadd.f32 s22, s22, s26\n\t"
+                "vadd.f32 s23, s23, s27\n\t"
+                "vmul.f32 s29, s9, s18\n\t"
+                "vmul.f32 s30, s10, s18\n\t"
+                "vmul.f32 s31, s11, s18\n\t"
+                "vmul.f32 s24, s12, s19\n\t"
+                "vadd.f32 s20, s20, s28\n\t"
+                "vadd.f32 s21, s21, s29\n\t"
+                "vadd.f32 s22, s22, s30\n\t"
+                "vadd.f32 s23, s23, s31\n\t"
+                "vmul.f32 s25, s13, s19\n\t"
+                "vmul.f32 s26, s14, s19\n\t"
+                "vmul.f32 s27, s15, s19\n\t"
+                "vadd.f32 s28, s20, s24\n\t"
+                "vadd.f32 s29, s21, s25\n\t"
+                "vadd.f32 s30, s22, s26\n\t"
+                "vadd.f32 s31, s23, s27\n\t"
+                "vstmia %[to]!, {d14-d15}\n\t"
+                "bne 1b\n\t"
+                "vstmia %[acc], {d10-d11}"
+                : [v] "+r"(from), [to] "+r"(to), [n] "+r"(left)
+                : [m] "r"(m), [acc] "r"(acc)
+                : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15",
+                  "cc", "memory");
+        return;
+    }
+#endif
+    for (i = 0; i < count; i++) {
+        Vu_FTransform(out + i * 4, acc, m, v + i * 4);
+    }
+}
+
 #endif

@@ -514,11 +514,61 @@ to 40 are byte for byte the ones before):
 - **The clock read only when times are asked for** (`clock_us()`: `--stats` or `KF4_VITA_GS_TIMES`), and
   `KF4_VITA_GS_SLOW`'s sums only with it.
 
-These are all small costs taken off a fixed design. What is left is the design's own: every native draw still goes
-down the PS2's whole path as a mark (VIF1, VU1, GIF, reader: 3.5 ms), every mesh's registers are written and read back
-into a set-up every frame though they are the same as the frame before (register writes, set-up, texture: 5.2 ms), the
-out-of-view tests are done a mesh at a time in plain C (2.9 ms), and all of it is one thread's work while a core
-stands free.
+These are all small costs taken off a fixed design. What was left was the design's own: every mesh's registers
+written and read back into a set-up every frame, every mesh tested and fetched one by one, all of it one thread's work.
+
+### Set-ups kept, and what a Vita's memory costs (2026-12-13)
+
+The second round changed what a native draw does, not how fast it does it. Map 110 went from 20.1 to 16.8 ms a vblank
+(full speed is 16.7) and map 0, on its own in a run, from 24.0 to 20.6. `KF4_VITA_GS_KEEP=0` turns the first three
+off: the pictures of 40 maps' tour saves are byte for byte the same with and without.
+
+- **A run's register writes, sorted once** (`RegOp`, `Renderer::put_ops`). A run's A+D writes and a mesh's net writes
+  are sorted when the mesh is made: most are registers the front end stores as they are, and go into the register
+  file with a compare and a store (`GifFrontEnd::put`), the renderer doing once for the run what the event did for
+  each. TEX0 and TEX2, which load a palette, go as before.
+- **A run's set-up kept** (`Renderer::setup_of`). A set-up is made from twelve registers, the PRIM in effect and the
+  palette loaded, and a run's are the same frame after frame; so the last set-ups made are kept with what they were
+  made from, and a run looks for its own. FRAME's FBP is left out of the comparison: the game draws each frame into
+  the other of its two, and nothing of a set-up but the screen's number follows it. Looked at again each time: the
+  buffer drawn into, that the texture's memory is not a buffer the game drew into, and the texture's contents after
+  the uploads since. At map 110, 98% of the runs' set-ups are kept ones.
+- **A draw's meshes kept as a list** (`DrawList`, `Renderer::list_of`). A model part's meshes are the same frame
+  after frame: the list holds each one's box, w and net writes side by side, and, when every mesh can be left out by
+  its box, the box around them all and what they all leave in the registers. A part wholly out of view is one test
+  and one list of writes: 44% of the draws at the tour's views.
+- **A draw's record read where it is** (`rd_hold`, `render.cpp`). The DMA thread holds the frame's slot for the draw
+  and reads the record, camera and meshes in place; copying them, and counting each mesh in and out, read thirty
+  cache lines that another core wrote, of which a draw out of view needs four.
+- VIF1 passes its NOP codes without a call each: a model's packets pad every UNPACK to its quadword with them, ten
+  thousand a frame at map 110.
+
+What the first try of the kept set-ups taught: it kept a record of 230 bytes for each run, 98% of them were found
+again, and the stage took longer than making the set-up had. A Vita's Cortex-A9 has 32 KB of first cache, lines of 32
+bytes and a small table of pages, and reading memory that is in neither takes a quarter of a microsecond, the price of
+a hundred instructions. So the kept things are shared and small: the runs of one material have one list of writes
+(`OpPool`) and one set-up (1024 places), which a map's few hundred materials keep in the cache. For the same reason the
+box test with NEON (five planes at once) was no faster than plain C and was taken out: the time is in reaching the
+box. Whatever is tried next on this thread should be judged by the memory it reads for each mesh and run, not by its
+instructions.
+
+| ms a vblank at map 110 | first round | now |
+| --- | --- | --- |
+| VIF1 | 1.96 | 1.74 |
+| VU1, the GIF's paths, naming uploads, the packet reader | 2.42 | 2.32 |
+| native draws: the record fetched, the matrices, meshes found | 2.48 | 1.00 |
+| native draws: out-of-view tests, and a mesh out of view's registers | 2.94 | 1.9 |
+| native draws: register writes | 2.26 | 1.49 |
+| native draws: set-up from the registers, the texture found | 2.35 | 1.8 |
+| native draws: set-up given to the chip, uniforms, the draw call | 3.23 | 3.61 |
+| uploads and copies | 1.58 | 1.56 |
+| the whole vblank | 20.13 | 16.77 |
+
+(The stages' edges are where the memory is first read, so a stage can grow when the one before it stops reading
+something: the register writes now pay for reaching the run.) What is left on this thread is the same list, shorter:
+the mark of every native draw still goes down VIF1, VU1, the GIF and the packet reader; a mesh in view is still
+reached through its own memory and its runs'; and the chip's calls (the set-up given, the uniforms, the draw) are now
+the largest part. At map 0 the DMA thread now waits for work 6% of the time, so the game's thread is next to it there.
 
 ### Crash dumps
 
@@ -533,6 +583,8 @@ as `NAME=value` options of `vita_run.sh`:
 - `KF4_VITA_GS_PACE=N`: every N vblanks, the ms a vblank took; with `--stats` also the DMA thread's ms in
   `port_gs_gif`, in naming uploads and in VU1, the game thread's wait for it, the packets by path, and the DMA thread's
   whole work by kind (VIF1's transfers, GIF's, calls from the game, the GS's vsync).
+- `KF4_VITA_GS_KEEP=0`: every run's registers written one by one, its set-up made from them, and a draw's meshes
+  fetched and tested one by one ("Set-ups kept").
 - `KF4_VITA_STAGES=N`: from vblank N, where the DMA thread's and the game thread's time goes, sampled ("Where the DMA
   thread's time goes"). The one to trust for shares: it costs the two threads a byte written a stage.
 - `KF4_VITA_GS_TIMES=N`: every N scenes, the renderer's time by part and the longest packet. Reading the clock takes

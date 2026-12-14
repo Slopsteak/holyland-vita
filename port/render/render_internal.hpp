@@ -68,5 +68,19 @@ bool rd_batch_5a0_from_vu(const uint32_t (*mem)[4], uint32_t top, uint32_t start
 // The draw a PORT_GS_REG_NATIVE_DRAW value names, its camera and meshes, if its frame's slot still
 // holds it (any thread)
 bool rd_fetch(uint64_t value, RdDraw &draw, RdCamera &camera, std::vector<std::shared_ptr<const RdMeshData>> &meshes);
+// The same where they are, nothing copied, the draw's frame's slot held until rd_release (the Vita renderer: a
+// draw's record, camera and eight meshes copied and counted were thirty cache lines read from another core's
+// memory, of which a draw out of view needs four). The game's thread writes only its own frame's slot, and waits for
+// the consumer before it takes an old one again, so it does not wait for this. Not to be held across another rd_
+// call.
+struct RdHeld {
+    const RdDraw *draw = nullptr;
+    const RdCamera *camera = nullptr;
+    const std::shared_ptr<const RdMeshData> *meshes = nullptr;
+    uint32_t count = 0;
+    void *slot = nullptr;
+};
+bool rd_hold(uint64_t value, RdHeld &held);
+void rd_release(RdHeld &held);
 // A pass's words (rd_pass) out of the draw that carries them (RD_PROGRAM_PASS)
 void rd_pass_of(const RdDraw &d, RdPass &p);

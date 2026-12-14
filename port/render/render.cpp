@@ -1152,6 +1152,28 @@ bool rd_fetch(uint64_t value, RdDraw &draw, RdCamera &camera, std::vector<std::s
     return true;
 }
 
+bool rd_hold(uint64_t value, RdHeld &held) {
+    uint32_t want = uint32_t(value >> 32) & 0xFFFFFF, index = uint32_t(value);
+    Slot &s = slots[want % SLOTS];
+    s.lock.lock();
+    if (s.serial != want || index >= s.draws.size()) {
+        rd_stats.lost++;
+        s.lock.unlock();
+        return false;
+    }
+    held.draw = &s.draws[index];
+    held.camera = &s.cameras[held.draw->camera];
+    held.meshes = s.meshes.data() + s.first_mesh[index];
+    held.count = held.draw->mesh_count;
+    held.slot = &s;
+    return true;
+}
+
+void rd_release(RdHeld &held) {
+    static_cast<Slot *>(held.slot)->lock.unlock();
+    held = RdHeld();
+}
+
 // ---- Captures (render.h, gs_capture_format.h) -----------------------------------------------------
 static_assert(sizeof(Kf4GsNdDraw) + sizeof(RdDraw::turn) == sizeof(RdDraw),
               "Kf4GsNdDraw is RdDraw's fields, in order, but the turns (after the mesh ids, for 0x280 only)");

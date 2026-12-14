@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <span>
@@ -584,7 +585,8 @@ void display_callback(const void *data) {
 // the event, what the event does) for what is a compare and a store. STATE: one the renderer's set-ups read
 // (state_register), QUIET: any other stored as it is, PRIM, and SLOW: the rest, written as before (TEX0 and TEX2,
 // which load a palette, and what a model's list should never hold).
-enum : uint32_t { OP_STATE, OP_QUIET, OP_PRIM, OP_SLOW };
+// FOGCOL_OF_DRAW: FOGCOL written with the draw's own (a kept list of meshes out of view, DrawList).
+enum : uint32_t { OP_STATE, OP_QUIET, OP_PRIM, OP_SLOW, OP_FOGCOL_OF_DRAW };
 struct RegOp {
     uint64_t value;
     uint32_t address, kind;
@@ -830,6 +832,28 @@ struct GpuMesh {
     }
 };
 
+// A native draw's meshes, kept from the last time the same ones were drawn together (Renderer::list_of): a model
+// part's are the same frame after frame. With them, what the draw needs of each without reading the mesh's own
+// memory, and, when every one can be left out by its box (whole), the box around them all and what they all leave
+// in the registers (GpuMesh::net's making, over them all): a part wholly out of view costs one test and one list.
+struct ListMesh {
+    GpuMesh *g = nullptr; // (null: a mesh of another format, refused)
+    // (the mesh's own, here side by side for the draw's test of each: its box, w and net writes)
+    bool ok = false, cullable = false, fogcol = false;
+    float box[6] = {0, 0, 0, 0, 0, 0}, w = 0.0f;
+    OpSpan net;
+    uint32_t net_count = 0;
+};
+struct DrawList {
+    bool valid = false, whole = false, shadow = false;
+    uint32_t used = 0; // the scene it was last asked for in
+    std::vector<std::shared_ptr<const RdMeshData>> meshes; // (held: their addresses are theirs while they are)
+    std::vector<ListMesh> gpu;
+    float box[6] = {0, 0, 0, 0, 0, 0}, w = 0.0f;
+    OpSpan net;
+    uint32_t net_count = 0, culled = 0, refused = 0;
+};
+
 // A set-up kept (Renderer::setup_of), with what it was made from: the registers a set-up reads, the PRIM in effect,
 // the lines of the frame, the palette loaded
 struct Kept {
@@ -852,7 +876,7 @@ struct Counts {
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
-    uint64_t setups_kept = 0, setups_made = 0;
+    uint64_t setups_kept = 0, setups_made = 0, lists_kept = 0, lists_made = 0, lists_culled = 0;
     uint64_t us_native = 0, us_prims = 0, us_scene = 0, us_uploads = 0, us_setup = 0;
     std::map<uint32_t, uint64_t> programs_left, targets_left;
 };
@@ -1162,6 +1186,14 @@ public:
         for (int i = SCREENS; i < SURFACES; i++) {
             screens_[i].depth_kept = false;
         }
+        if ((++list_sweeps_ & 255) == 0) {
+            // (a kept list holds its meshes: one not asked for in a while lets them go)
+            for (DrawList &l : lists_) {
+                if (l.valid && uint32_t(counts_.scenes) - l.used > 300) {
+                    l = DrawList();
+                }
+            }
+        }
         if (bound_.size() > 4096 || by_content_.size() > 8192) { // (the old ones are not asked for again)
             state_changed();
             bound_.clear();
@@ -1189,6 +1221,7 @@ public:
             sceGxmFinish(context_);
             meshes_.clear();
             meshes_recent_.forget();
+            lists_forget();
             texels_.clear();
             palettes_.clear();
             bound_.clear();
@@ -1260,8 +1293,10 @@ public:
         fprintf(out, "[stats] vita gs out of view and not drawn: %llu whole meshes; of the others, %llu runs of the maps' "
                      "meshes, %llu of the skinned models'\n",
                 (unsigned long long)c.meshes_culled, (unsigned long long)c.runs_culled, (unsigned long long)c.skinned_culled);
-        fprintf(out, "[stats] vita gs runs' set-ups: %llu kept from the time before, %llu made\n",
-                (unsigned long long)c.setups_kept, (unsigned long long)c.setups_made);
+        fprintf(out, "[stats] vita gs runs' set-ups: %llu kept from the time before, %llu made; draws' lists of meshes: %llu "
+                     "kept, %llu made, %llu out of view whole\n",
+                (unsigned long long)c.setups_kept, (unsigned long long)c.setups_made, (unsigned long long)c.lists_kept,
+                (unsigned long long)c.lists_made, (unsigned long long)c.lists_culled);
         fprintf(out,
                 "[stats] vita gs skinned models: %llu draws, %llu with a colour scale (drawn as 0), %llu shine passes, %llu vertices "
                 "whose Q is not 1 (drawn as 1)\n",
@@ -1330,7 +1365,7 @@ public:
 
     // A run's or a mesh's kept writes (RegOp), as GifFrontEnd::write would make them one by one: true when a register
     // that a set-up reads changed (the caller's state_changed, once)
-    bool put_ops(OpSpan span) {
+    bool put_ops(OpSpan span, uint64_t fogcol = 0) {
         bool changed = false;
         for (uint32_t i = 0; i < span.count; i++) {
             const RegOp &op = op_pool_.ops[span.at + i];
@@ -1344,12 +1379,164 @@ public:
             case OP_PRIM:
                 front_.put_prim(op.value);
                 break;
+            case OP_FOGCOL_OF_DRAW:
+                changed |= front_.put(gs_reg::fogcol, fogcol);
+                break;
             default:
                 front_.write(op.address, op.value);
                 break;
             }
         }
         return changed;
+    }
+
+    // ---- The draws' kept lists of meshes (DrawList) -----------------------------------------------------------
+    void lists_forget() {
+        for (DrawList &l : lists_) {
+            l = DrawList();
+        }
+    }
+
+    // The list of a held draw's meshes: a kept one, or made. shadow: the draw is of silhouettes (program 0x5A0).
+    DrawList &list_of(const RdHeld &held, bool shadow) {
+        uint32_t h = held.count * 0x9E3779B1u + (shadow ? 1 : 0);
+        for (uint32_t i = 0; i < held.count; i++) {
+            h = (h ^ uint32_t(uintptr_t(held.meshes[i].get()) >> 3)) * 0x85EBCA6Bu;
+        }
+        const uint32_t place = (h ^ (h >> 15)) & (LISTS - 1);
+        auto these = [&](const DrawList &l) {
+            if (!l.valid || l.shadow != shadow || l.meshes.size() != held.count) {
+                return false;
+            }
+            for (uint32_t i = 0; i < held.count; i++) {
+                if (l.meshes[i].get() != held.meshes[i].get()) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        DrawList &a = lists_[place], &b = lists_[place ^ 1];
+        if (DrawList *kept = these(a) ? &a : these(b) ? &b : nullptr) {
+            kept->used = uint32_t(counts_.scenes);
+            counts_.lists_kept++;
+            return *kept;
+        }
+        DrawList &l = !a.valid ? a : !b.valid ? b : uint32_t(counts_.scenes) - a.used >= uint32_t(counts_.scenes) - b.used ? a : b;
+        fetched_.assign(held.meshes, held.meshes + held.count);
+        make_list(l, shadow);
+        fetched_.clear();
+        counts_.lists_made++;
+        return l;
+    }
+
+    // l from fetched_'s meshes: each one's GpuMesh, and whether they can all be left out as one
+    void make_list(DrawList &l, bool shadow) {
+        l = DrawList();
+        l.shadow = shadow;
+        l.used = uint32_t(counts_.scenes);
+        l.meshes = fetched_;
+        l.gpu.resize(fetched_.size());
+        l.valid = true;
+        l.whole = true;
+        std::vector<uint64_t> textures, others;
+        float least[3] = {0, 0, 0}, most[3] = {0, 0, 0};
+        bool any = false;
+        for (size_t i = 0; i < fetched_.size(); i++) {
+            const RdMeshData &mesh = *fetched_[i];
+            if (mesh.format != uint32_t(shadow ? RD_VF_SILHOUETTE : RD_VF_PACKED16)) {
+                l.refused++;
+                continue;
+            }
+            PORT_STAGE(ST_MESH);
+            GpuMesh &g = mesh_of(mesh);
+            ListMesh &e = l.gpu[i];
+            e.g = &g;
+            e.ok = g.ok;
+            e.cullable = g.cullable;
+            e.fogcol = g.fogcol;
+            memcpy(e.box, g.box[0], sizeof(e.box));
+            e.w = g.w;
+            e.net = g.net;
+            e.net_count = g.net_count;
+            if (&g == &no_mesh_) {
+                l.valid = false; // (no memory for it now: made again when the list is next asked for)
+            }
+            if (!g.ok) {
+                continue; // (nothing of it is drawn or written)
+            }
+            if (!g.cullable || (any && g.w != l.w)) {
+                l.whole = false;
+                continue;
+            }
+            l.w = g.w;
+            l.culled++;
+            l.net_count += g.net_count;
+            for (int k = 0; k < 3; k++) {
+                const float lo = g.box[0][k] - g.box[0][k + 3], hi = g.box[0][k] + g.box[0][k + 3];
+                least[k] = any ? std::min(least[k], lo) : lo;
+                most[k] = any ? std::max(most[k], hi) : hi;
+            }
+            any = true;
+            // (what the meshes leave in the registers one after the other: each the draw's FOGCOL, when it has one,
+            // then its net writes. As GpuMesh::finish makes a mesh's from its runs': the textures' writes in order
+            // but a repeat of the one before, then the last value of each other register)
+            auto write = [&](uint64_t reg, uint64_t value, bool texture) {
+                if (texture) {
+                    size_t n = textures.size();
+                    if (n < 2 || textures[n - 2] != reg || textures[n - 1] != value) {
+                        textures.push_back(reg);
+                        textures.push_back(value);
+                    }
+                    return;
+                }
+                for (size_t k = 0; k < others.size(); k += 2) {
+                    if (others[k] == reg) {
+                        others[k + 1] = value;
+                        return;
+                    }
+                }
+                others.push_back(reg);
+                others.push_back(value);
+            };
+            if (g.fogcol) {
+                write(gs_reg::fogcol, FOGCOL_OF_DRAW, false);
+            }
+            for (uint32_t k = 0; k < g.net.count; k++) {
+                const RegOp op = op_pool_.ops[g.net.at + k];
+                const uint32_t reg = op.address;
+                // (a window's registers written: the next mesh's test would be against another window)
+                if (reg == gs_reg::xyoffset_1 || reg == gs_reg::xyoffset_2 || reg == gs_reg::frame_1 || reg == gs_reg::frame_2 ||
+                    reg == gs_reg::scissor_1 || reg == gs_reg::scissor_2 || (reg == gs_reg::fogcol && op.value == FOGCOL_OF_DRAW)) {
+                    l.whole = false;
+                }
+                write(reg, op.value, reg == gs_reg::tex0_1 || reg == gs_reg::tex0_2 || reg == gs_reg::tex2_1 || reg == gs_reg::tex2_2 ||
+                                         reg == gs_reg::texclut);
+            }
+        }
+        if (!any) {
+            l.whole = false;
+        }
+        if (!l.whole) {
+            return;
+        }
+        for (int k = 0; k < 3; k++) {
+            l.box[k] = (least[k] + most[k]) * 0.5f;
+            l.box[k + 3] = (most[k] - least[k]) * 0.5f;
+            // (the halves rounded: no smaller than the meshes' own boxes reach)
+            while (l.box[k] - l.box[k + 3] > least[k] || l.box[k] + l.box[k + 3] < most[k]) {
+                l.box[k + 3] = std::nextafter(l.box[k + 3], std::numeric_limits<float>::infinity());
+            }
+        }
+        std::vector<RegOp> list;
+        textures.insert(textures.end(), others.begin(), others.end());
+        for (size_t k = 0; k + 1 < textures.size(); k += 2) {
+            if (textures[k] == gs_reg::fogcol && textures[k + 1] == FOGCOL_OF_DRAW) {
+                list.push_back(RegOp{0, gs_reg::fogcol, OP_FOGCOL_OF_DRAW});
+            } else {
+                add_op(list, textures[k], textures[k + 1]);
+            }
+        }
+        l.net = op_pool_.keep(list);
     }
 
     // TEX0 written: its load of the CLUT buffer. Each batch of a map writes TEX0, so the load is not made here: it
@@ -3566,8 +3753,7 @@ private:
             reset_wanted_ = true;
             meshes_.erase(m.id);
             meshes_recent_.forget();
-            static GpuMesh none;
-            return none;
+            return no_mesh_; // (in no kept list: it was made in this call)
         }
         g.vertices = out;
         g.indices = index;
@@ -3634,17 +3820,32 @@ private:
 
     void draw_native(uint64_t value) {
         Stage stage(ST_FETCH);
-        RdDraw d;
-        RdCamera cam;
         uint64_t at = times_every_ ? now_us() : 0;
         fetched_.clear();
         PORT_STAGE(ST_RECORD);
-        if (!rd_fetch(value, d, cam, fetched_)) {
+        static const bool slow = getenv("KF4_VITA_GS_SLOW") != nullptr; // (what a slow draw is said to be: only then)
+        // The draw's record, camera and meshes where the game's thread left them, held until the draw is done
+        // (rd_hold): read as they are needed, not copied
+        RdHeld held;
+        if (!rd_hold(value, held)) {
             counts_.lost++;
             return;
         }
+        struct Release {
+            RdHeld &held;
+            ~Release() { rd_release(held); }
+        } release{held};
+        const RdDraw &d = *held.draw;
+        const RdCamera &cam = *held.camera;
+        // (the meshes' kept list, for the programs drawn below: without their memory read. The others' draws, and
+        // all with KF4_VITA_GS_KEEP=0 or KF4_VITA_GS_SLOW, have their meshes fetched)
+        DrawList *list = nullptr;
+        if (keep_ && !slow && (d.program == 0 || d.program == 0x700 || d.program == 0x5A0)) {
+            list = &list_of(held, d.program == 0x5A0);
+        } else {
+            fetched_.assign(held.meshes, held.meshes + held.count);
+        }
         PORT_STAGE(ST_FETCH);
-        static const bool slow = getenv("KF4_VITA_GS_SLOW") != nullptr; // (what a slow draw is said to be: only then)
         slow_program_ = d.program;
         slow_meshes_ = fetched_.size();
         for (size_t i = 0; slow && i < fetched_.size(); i++) {
@@ -3754,31 +3955,60 @@ private:
         bool uniforms_set = false;
         Setup made;
         lap(at, 0);
-        for (const auto &mesh : fetched_) {
-            if (mesh->format != uint32_t(shadow ? RD_VF_SILHOUETTE : RD_VF_PACKED16)) {
+        if (!list) {
+            make_list(scratch_list_, shadow);
+            scratch_list_.whole = false;
+            list = &scratch_list_;
+            fetched_.clear();
+        }
+        PORT_STAGE(ST_CULL);
+        if (list->whole && cull_ && !effect) {
+            // (every mesh of the draw out of view at once: the box around them all outside a plane)
+            bool out = unseen;
+            if (!out) {
+                view_planes(vm, front_.registers(), planes);
+                out = planes.outside(list->box, list->w);
+            }
+            if (out) {
+                Stage leaving(ST_LEAVE);
+                if (put_ops(list->net, d.fogcol)) {
+                    state_changed();
+                }
+                counts_.ad_writes += list->net_count;
+                counts_.meshes_culled += list->culled;
+                counts_.meshes_refused += list->refused;
+                counts_.reflection_skipped += unseen ? list->culled : 0;
+                counts_.lists_culled++;
+                vertex_uniforms_ = false;
+                return;
+            }
+        }
+        for (size_t at_mesh = 0; at_mesh < list->gpu.size(); at_mesh++) {
+            const ListMesh &e = list->gpu[at_mesh];
+            if (!e.g) {
                 counts_.meshes_refused++;
                 continue;
             }
-            PORT_STAGE(ST_MESH);
-            GpuMesh &g = mesh_of(*mesh);
             lap(at, 1);
-            if (!g.ok) {
+            if (!e.ok) {
                 continue;
             }
             PORT_STAGE(ST_CULL);
-            if (cull_ && g.cullable && !effect) { // (an effect's registers are not the mesh's own: its flipbook)
+            if (cull_ && e.cullable && !effect) { // (an effect's registers are not the mesh's own: its flipbook)
                 if (unseen) {
-                    leave_out(g, d);
+                    leave_out(e.fogcol, e.net, e.net_count, d);
                     counts_.reflection_skipped++;
                     continue;
                 }
                 view_planes(vm, front_.registers(), planes);
-                if (planes.outside(g.box[0], g.w)) {
-                    leave_out(g, d);
+                if (planes.outside(e.box, e.w)) {
+                    leave_out(e.fogcol, e.net, e.net_count, d);
                     lap(at, 3);
                     continue;
                 }
             }
+            GpuMesh &g = *e.g;
+            const RdMeshData *mesh = list->meshes[at_mesh].get(); // (read only for an effect's batches)
             for (const Run &run : g.runs) {
                 PORT_STAGE(ST_REGS);
                 // what the VU1 run kicks before its strip, as the GS gets it (pcr_native.cpp's draw): the draw's
@@ -4263,8 +4493,7 @@ private:
             reset_wanted_ = true;
             meshes_.erase(m.id);
             meshes_recent_.forget();
-            static GpuMesh none;
-            return none;
+            return no_mesh_; // (in no kept list: it was made in this call)
         }
         g.vertices = reinterpret_cast<uint8_t *>(out);
         g.indices = index;
@@ -4427,24 +4656,25 @@ private:
     }
 
     // A mesh wholly out of view: the registers as its runs would leave them (GpuMesh::net), nothing drawn
-    void leave_out(const GpuMesh &g, const RdDraw &d) {
+    void leave_out(const GpuMesh &g, const RdDraw &d) { leave_out(g.fogcol, g.net, g.net_count, d); }
+    void leave_out(bool fogcol, OpSpan net, uint32_t net_count, const RdDraw &d) {
         Stage stage(ST_LEAVE);
         if (keep_) {
-            bool changed = g.fogcol && front_.put(gs_reg::fogcol, d.fogcol);
-            changed |= put_ops(g.net);
+            bool changed = fogcol && front_.put(gs_reg::fogcol, d.fogcol);
+            changed |= put_ops(net);
             if (changed) {
                 state_changed();
             }
         } else {
-            if (g.fogcol) {
+            if (fogcol) {
                 front_.write(gs_reg::fogcol, d.fogcol);
             }
-            for (uint32_t i = 0; i < g.net.count; i++) {
-                const RegOp op = op_pool_.ops[g.net.at + i];
+            for (uint32_t i = 0; i < net.count; i++) {
+                const RegOp op = op_pool_.ops[net.at + i];
                 front_.write(op.address, op.value);
             }
         }
-        counts_.ad_writes += g.net_count;
+        counts_.ad_writes += net_count;
         counts_.meshes_culled++;
     }
 
@@ -4675,6 +4905,14 @@ private:
     std::vector<Kept> kept_ = std::vector<Kept>(KEPT);
     uint32_t bound_serial_ = 0; // (bound_ emptied: the kept set-ups' textures are gone)
     OpPool op_pool_;
+    // (the draws' kept lists of meshes, each in one of the two places its meshes' addresses name; FOGCOL_OF_DRAW: a
+    // value no FOGCOL has, its top bits set, for the draw's own while a list's net writes are made)
+    static constexpr uint32_t LISTS = 1024;
+    static constexpr uint64_t FOGCOL_OF_DRAW = ~uint64_t(0);
+    std::vector<DrawList> lists_ = std::vector<DrawList>(LISTS);
+    DrawList scratch_list_;
+    uint32_t list_sweeps_ = 0;
+    GpuMesh no_mesh_; // (what mesh_of gives when there is no memory for a mesh: not ok)
     // (KF4_VITA_GS_KEEP=0: every run's registers written one by one and its set-up made from them each time. Not
     // with KF4_VITA_GS_FORCE, which changes a set-up after its texture is found)
     const bool keep_ = !(getenv("KF4_VITA_GS_KEEP") && atoi(getenv("KF4_VITA_GS_KEEP")) == 0) && !getenv("KF4_VITA_GS_FORCE");

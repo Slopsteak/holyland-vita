@@ -415,6 +415,13 @@ void port_vif1_feed(const uint32_t *words, size_t count) {
         if (!vif.active) {
             uint32_t code = words[i++];
 
+            /* (NOP, as begin() takes it: a model's packets pad every UNPACK to its quadword with them, ten thousand a
+               frame in a full map) */
+            if ((code & 0x7F000000u) == 0) {
+                vif.code = code;
+                vif.have = 0;
+                continue;
+            }
             if (begin(code)) {
                 vif.active = 1;
             }

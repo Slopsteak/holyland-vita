@@ -94,6 +94,12 @@ int port_quick_file_info(const char *path, PortQuickInfo *info);
 
 /* The last thing a request did, for the overlay and the log */
 const char *port_quick_message(void);
+/* The same for a host with no text to show it in (the Vita's renderer colours the bars beside the picture): how many
+   requests have ended so far, and how the last one did */
+#define PORT_QUICK_SAVED 1
+#define PORT_QUICK_LOADED 2
+#define PORT_QUICK_FAILED 3
+unsigned int port_quick_outcome(int *kind);
 
 /* The slot F2 and F4 use (the overlay's Quick saves choice) */
 int port_quick_slot(void);

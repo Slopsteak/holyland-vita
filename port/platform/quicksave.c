@@ -96,6 +96,8 @@ static SaveAt load_at[MAX_LOAD_AT];
 static int load_at_count, load_at_next;
 
 static void set_message(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static int outcome_kind;
+static unsigned int outcome_count;
 
 static void set_message(const char *fmt, ...) {
     char text[sizeof(message)];
@@ -110,6 +112,16 @@ static void set_message(const char *fmt, ...) {
         memcpy(message, text, sizeof(message));
         fprintf(stderr, "[quick] %s\n", message);
     }
+    /* (port_quick_outcome: what the message says, from its English) */
+    if (strncmp(fmt, "saved", 5) == 0 || strncmp(fmt, "loaded", 6) == 0 || strncmp(fmt, "cannot", 6) == 0) {
+        outcome_kind = fmt[0] == 's' ? PORT_QUICK_SAVED : fmt[0] == 'l' ? PORT_QUICK_LOADED : PORT_QUICK_FAILED;
+        outcome_count++;
+    }
+}
+
+unsigned int port_quick_outcome(int *kind) {
+    *kind = outcome_kind;
+    return outcome_count;
 }
 
 const char *port_quick_message(void) {

@@ -537,8 +537,13 @@ static int use_sdl;
 /* The Vita has every button of the PS2's pad but L2, R2, L3 and R3: those are the corners of the front screen
    (L2 top left, R2 top right, L3 bottom left, R3 bottom right), each a third of its width and two fifths of its
    height. With a controller that has them (a PlayStation TV's), its own count too. The buttons' bits are the PS2
-   pad's own (the system's "2" reads give L and R as L1 and R1). KF4_VITA_TOUCH=0: the screen is not read. */
+   pad's own (the system's "2" reads give L and R as L1 and R1). KF4_VITA_TOUCH=0: the screen is not read.
+
+   The middle third of the screen is the quick saves' (port/include/port/quicksave.h), held for a second: its top
+   saves, its bottom loads. The renderer says how it went with the bars beside the picture (port/gs/vita/vita_gs.cpp:
+   green saved, blue loaded, red neither). */
 static int vita_touch = 1;
+#define VITA_HOLD_VBLANKS 60
 
 static void vita_pad_start(void) {
     const char *touch = getenv("KF4_VITA_TOUCH");
@@ -551,8 +556,9 @@ static void vita_pad_start(void) {
 }
 
 static void vita_read(void) {
+    static int held, wanted;
     SceCtrlData data;
-    int i;
+    int i, middle = 0;
 
     memset(&live, 0, sizeof(live));
     live.axis[0] = live.axis[1] = live.axis[2] = live.axis[3] = 0x80;
@@ -585,6 +591,17 @@ static void vita_read(void) {
 
                 live.buttons |= (left && top ? BUTTON_L2 : 0) | (right && top ? BUTTON_R2 : 0) |
                                 (left && bottom ? BUTTON_L3 : 0) | (right && bottom ? BUTTON_R3 : 0);
+                middle |= !left && !right ? (top ? 1 : bottom ? 2 : 0) : 0;
+            }
+        }
+        /* (one request a hold, at its sixtieth vblank; both ends held at once ask for nothing) */
+        held = middle == wanted && (middle == 1 || middle == 2) ? held + 1 : 0;
+        wanted = middle;
+        if (held == VITA_HOLD_VBLANKS) {
+            if (middle == 1) {
+                port_quick_request_save(port_quick_slot());
+            } else {
+                port_quick_request_load(port_quick_slot());
             }
         }
     }

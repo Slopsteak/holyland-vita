@@ -56,6 +56,7 @@
 
 extern "C" {
 #include "port/host.h"
+#include "port/quicksave.h"
 }
 
 namespace {
@@ -96,6 +97,31 @@ uint32_t bits(uint64_t v, uint32_t at, uint32_t n) {
 uint64_t mix(uint64_t h, uint64_t v) {
     h = (h ^ v) * 0xFF51AFD7ED558CCDull;
     return h ^ (h >> 32);
+}
+
+// An upload's bytes as one number: four 32-bit sums side by side, each a rotate and two multiplies a word (xxHash's
+// round). A Vita's CPU multiplies 32 bits at a time and the sums do not wait for each other: mix() a 64-bit word at a
+// time took most of 10 ms for the title screen's 1.5 MB, sent every vblank.
+uint64_t hash_upload(const uint8_t *p, size_t n) {
+    uint32_t a = 0x9E3779B1u, b = 0x85EBCA77u, c = 0xC2B2AE3Du, d = 0x27D4EB2Fu;
+    auto round = [](uint32_t sum, uint32_t word) {
+        sum += word * 0x85EBCA77u;
+        return (sum << 13 | sum >> 19) * 0x9E3779B1u;
+    };
+    size_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        uint32_t w[4];
+        memcpy(w, p + i, 16);
+        a = round(a, w[0]);
+        b = round(b, w[1]);
+        c = round(c, w[2]);
+        d = round(d, w[3]);
+    }
+    uint64_t h = mix(mix(uint64_t(a) | uint64_t(b) << 32, uint64_t(c) | uint64_t(d) << 32), n);
+    for (; i < n; i++) {
+        h = mix(h, p[i]);
+    }
+    return h;
 }
 
 uint64_t hash_words(const uint32_t *p, size_t n) {
@@ -670,7 +696,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
@@ -897,6 +923,23 @@ public:
             note_once(mix(mix(pmode, d1), d2), "shown: PMODE 0x%llx, DISPFB1 FBP %u FBW %u PSM 0x%x, DISPFB2 FBP %u FBW %u PSM 0x%x, "
                       "SMODE2 0x%llx", (unsigned long long)pmode, bits(d1, 0, 9), bits(d1, 9, 6), bits(d1, 15, 5), bits(d2, 0, 9),
                       bits(d2, 9, 6), bits(d2, 15, 5), (unsigned long long)privileged[0x20 / 8]);
+        }
+        // How the last quick save or load went (the Vita's own request: port/sdk/libpad.c): the bars beside the
+        // picture in a colour for two thirds of a second, fading; there is no text to say it in
+        {
+            int kind = 0;
+            unsigned int count = port_quick_outcome(&kind);
+            if (count != outcomes_) {
+                outcomes_ = count;
+                notice_kind_ = kind;
+                notice_left_ = NOTICE_VBLANKS;
+            }
+            static const uint8_t colours[4][3] = {{0, 0, 0}, {0, 150, 40}, {20, 70, 190}, {170, 20, 20}};
+            const uint8_t *c = colours[notice_left_ > 0 && notice_kind_ >= 1 && notice_kind_ <= 3 ? notice_kind_ : 0];
+            for (int i = 0; i < 3; i++) {
+                bar_colour_[i] = uint8_t(c[i] * std::max(notice_left_, 0) / NOTICE_VBLANKS);
+            }
+            notice_left_ -= notice_left_ > 0;
         }
         if (!(pmode & 3)) {
             return; // (neither circuit on: the screen stays as it is)
@@ -1601,14 +1644,9 @@ private:
         }
         uint64_t h = block;
         if (block == 0xFFFFFFFFu) {
-            h = bytes.size();
-            for (size_t i = 0; i + 8 <= bytes.size(); i += 8) {
-                uint64_t word;
-                memcpy(&word, bytes.data() + i, 8);
-                h = mix(h, word);
-            }
-            h |= uint64_t(1) << 63;
+            h = hash_upload(bytes.data(), bytes.size()) | uint64_t(1) << 63;
         }
+        const uint64_t bytes_name = h;
         h = mix(mix(mix(h, t.bitbltbuf >> 32), t.trxpos >> 32), t.trxreg);
         uint32_t token = std::max(uint32_t(h ^ h >> 32), 2u); // (0: not known, 1: never written)
         const uint64_t op = blocks.whole ? 0 : h | uint64_t(1) << 63;
@@ -1635,7 +1673,24 @@ private:
             sent.bytes = process_known_blocks().find(block);
         }
         if (!sent.bytes || sent.bytes->data() != bytes.data()) {
-            sent.bytes = std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end());
+            // (a large picture with these bytes sent a moment ago is kept: the title screen sends two in turn, 1.5 MB
+            // each vblank, and a copy of each took as long as the hash)
+            const bool large = block == 0xFFFFFFFFu && bytes.size() >= 16384;
+            auto kept = large ? recent_.find(bytes_name) : recent_.end();
+            if (kept != recent_.end() && kept->second->size() == bytes.size()) {
+                sent.bytes = kept->second;
+                counts_.uploads_kept++;
+            } else {
+                sent.bytes = std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end());
+                if (large) {
+                    if (recent_bytes_ + bytes.size() > RECENT_BYTES) {
+                        recent_.clear();
+                        recent_bytes_ = 0;
+                    }
+                    recent_[bytes_name] = sent.bytes;
+                    recent_bytes_ += bytes.size();
+                }
+            }
         }
         if (op) {
             // what the store must have had first: the blocks' owners, or for one that is an upload to this same place
@@ -2306,8 +2361,7 @@ private:
             for (int i = 0; i < 6; i++) {
                 float f[7] = {x[side * 2 + corner[i][0]], corner[i][1] ? 1.0f : -1.0f, 0.0f, 1.0f, 0, 0, 1};
                 memcpy(v, f, sizeof(f));
-                memset(v + 28, 0, 4);
-                v[31] = 255;
+                memcpy(v + 28, bar_colour_, 4);
                 v += PRIM_VERTEX;
             }
         }
@@ -4023,6 +4077,10 @@ private:
     std::unordered_map<uint64_t, std::array<float, 6>> ripple_boxes_; // the water's blocks' boxes (draw_ripple)
     std::vector<RipplePlace> ripple_places_;
     uint64_t slow_program_ = 0, slow_mesh_ = 0, slow_meshes_ = 0, slow_batches_ = 0, slow_ad_ = 0;
+    static constexpr int NOTICE_VBLANKS = 40;
+    unsigned int outcomes_ = 0;
+    int notice_kind_ = 0, notice_left_ = 0;
+    uint8_t bar_colour_[4] = {0, 0, 0, 255};
     uint32_t *vis_base_ = nullptr;
     Vis vis_[SCREENS];
     std::vector<WaterBatch> water_batches_;
@@ -4063,6 +4121,10 @@ private:
     std::unordered_map<uint64_t, Blocks> rect_blocks_;
     std::map<uint32_t, Sent> sent_; // the uploads that own blocks, in their order
     uint32_t sent_serial_ = 0, unapplied_ = 0, copies_waiting_ = 0, fresh_serial_ = 0;
+    // the bytes of the large uploads of no known block sent last, by their hash (uploaded)
+    static constexpr size_t RECENT_BYTES = 4u * 1024u * 1024u;
+    std::unordered_map<uint64_t, std::shared_ptr<const std::vector<uint8_t>>> recent_;
+    size_t recent_bytes_ = 0;
     std::array<uint32_t, GS_BLOCKS> owner_{}; // each block's upload in sent_, 0 none
     std::array<uint32_t, GS_BLOCKS> token_ = filled_tokens(); // and its token: 0 not known, 1 never written
     // (the place of the upload that last wrote a part of the block, 0 when none has since a whole write; and the

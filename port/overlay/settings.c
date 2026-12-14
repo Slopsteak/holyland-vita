@@ -150,7 +150,14 @@ PortSettings port_settings = {
     .glyphs = PORT_GLYPHS_AUTO, /* what the player used last */
     .native_layer_z = 1, /* GSN_LAYER_Z_TOLERANT */
     .native_draw = 1, /* on: PORT_ND_ACCEPTED */
+#ifdef __vita__
+    /* (a Vita: the sky as the scripted runs that the renderer there was checked with have it; and the picture as wide
+       as the screen, which is 16:9 but for 4 pixels) */
+    .native_sky = PORT_SKY_MODERN,
+    .widescreen = PORT_SHAPE_16_9,
+#else
     .native_sky = PORT_SKY_PS2,
+#endif
     .reflection_clip = 1,
 };
 
@@ -317,7 +324,7 @@ static void read_controls(const cJSON *controls) {
     port_controls_set_mouse(read_number(controls, "mouse_sensitivity", 1.0, 0.05, 10.0),
                             read_bool(controls, "invert_y", 0));
     port_controls_set_mouse_lead(read_bool(controls, "instant_mouse_look", 0));
-    port_twin_stick_set(read_bool(controls, "twin_stick", 0));
+    port_twin_stick_set(read_bool(controls, "twin_stick", port_twin_stick_setting())); /* (the build's own: on for a Vita) */
     port_twin_stick_set_view_speed((int)read_number(controls, "stick_turn_speed", PORT_TWIN_STICK_VIEW_SPEED_MIN,
                                                     PORT_TWIN_STICK_VIEW_SPEED_MIN, PORT_TWIN_STICK_VIEW_SPEED_MAX));
     port_right_stick_set_invert_x(read_bool(controls, "invert_stick_x", 0));
@@ -365,9 +372,11 @@ void port_settings_load(void) {
     long size = 0;
     FILE *file;
 
-#ifdef KF4_HAVE_SDL
+#if defined(KF4_HAVE_SDL) || defined(__vita__)
     /* KF4_READ_SETTINGS=1: a run with a pad script reads settings.json too, in its window on the screen (tests of
        speed and GPU memory as the owner plays; CLAUDE.md, "Testing graphics") */
+    /* (a Vita has no menu to change them in: the file, ux0:data/holyland/settings.json, is edited by hand, and written
+       once with the defaults so that it is there to edit: docs/port/VITA.md) */
     active = (!port_options.headless && port_options.input == NULL) || getenv("KF4_OVERLAY_SHOT") != NULL ||
              getenv("KF4_READ_SETTINGS") != NULL; /* (headless too: a recording replayed with the player's settings) */
 #endif
@@ -788,6 +797,11 @@ void port_settings_load(void) {
     if (file == NULL) {
         dirty = 1; /* the first run writes the defaults, so the file is there to find */
     }
+#ifdef __vita__
+    if (dirty && getenv("KF4_READ_SETTINGS") == NULL) {
+        port_settings_save(); /* (now: nothing polls for it there) */
+    }
+#endif
     if (controls_migrated && active == 1) {
         dirty = 1;
         fprintf(stderr, "[settings] controls: one set of controls now (the layouts are gone); the changed keys kept\n");

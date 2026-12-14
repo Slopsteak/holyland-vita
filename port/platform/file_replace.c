@@ -33,6 +33,13 @@ int port_replace_file(const char *temp, const char *path) {
 }
 #else
 int port_replace_file(const char *temp, const char *path) {
+#ifdef __vita__
+    /* (a Vita's rename does not replace a file that is there) */
+    if (rename(temp, path) == 0) {
+        return 1;
+    }
+    remove(path);
+#endif
     return rename(temp, path) == 0;
 }
 #endif

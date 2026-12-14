@@ -788,7 +788,11 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
 
     image_run_count = 0;
     noting_image_runs = (have_pc || have_vita) && known_uploads_wanted() && ee_ram_address_of(data, bytes, &ee_address);
-    if (port_widescreen()) {
+    if (port_widescreen() && gif_paths[path].flg >= 2 && gif_paths[path].left >= bytes / 16) {
+        /* all of it the data of an IMAGE tag met in an earlier feed (a picture sent in pieces: the title's are 1.5 MB
+           a vblank): nothing in it to squeeze, so it is read where it is */
+        read_gif(path, (uint64_t *)data, bytes / 16, 0);
+    } else if (port_widescreen()) {
         /* a copy, squeezed (the game's packets are its own, and may be sent again) */
         static uint64_t *copy;
         static size_t copy_bytes;

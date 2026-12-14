@@ -168,8 +168,9 @@ namespace {
 
 pcr::KnownUploads &process_known_uploads() {
 #ifdef __vita__
-    // (a Vita has 512 MB in all: the copies kept of the game's upload blocks stay small)
-    static pcr::KnownUploads uploads(pcr::process_known_blocks(), size_t(24) << 20);
+    // (a Vita's heap is 112 MB for everything: the copies kept of the game's upload blocks stay small. A map's are 2
+    // to 4 MB.)
+    static pcr::KnownUploads uploads(pcr::process_known_blocks(), size_t(12) << 20);
 #else
     static pcr::KnownUploads uploads(pcr::process_known_blocks());
 #endif

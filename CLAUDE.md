@@ -27,8 +27,10 @@ out/linux-clang/kf4 --help                 # every option
 - The game code is GNU C: MSVC `cl` cannot build it.
 - macOS (Apple Silicon, MoltenVK): `docs/port/MACOS.md` (Homebrew's cmake ninja glslang sdl3 molten-vk; everything
   for it is behind `__APPLE__`/`__aarch64__` or `if(APPLE)`, so Windows and Linux build as without it).
-- PS Vita (in progress; its own renderer, `port/gs/vita/`, draws the menus, the maps' geometry and the creatures): `docs/port/VITA.md`;
-  `cmake --preset vita`, `cmake --build --preset vita`, `tools/vita_emu.sh`, `tools/vita_run.sh`, `tools/vita_dump.py` (crash dumps).
+- PS Vita (in progress; its own renderer, `port/gs/vita/`; plays from the home screen with the Vita's buttons, no menu of the
+  port's own): `docs/port/VITA.md`; `cmake --preset vita`, `cmake --build --preset vita`, `tools/vita_emu.sh`, `tools/vita_run.sh`
+  (a test's options go in `run.txt`, the player's own are `args.txt`), `tools/vita_tour.py` (every map pictured there, beside
+  this computer's), `tools/vita_dump.py` (crash dumps).
 - 32-bit ARM (towards a PS Vita port): `docs/port/VITA.md`. It builds in a container (`tools/arm32/run.sh`), behind
   `KF4_ARM32`/`__arm__`; 32-bit changes to the game's headers go in `patches32/`, never `patches/` (the mods' interface ID).
 - SDL3 (3.2 or newer; releases pin 3.4.20 in `packaging/toolchain.lock`): Fedora's `SDL3-devel`, or `-DSDL3_DIR=<its lib/cmake/SDL3>`

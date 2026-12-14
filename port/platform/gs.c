@@ -1210,6 +1210,25 @@ int port_native_clips(void) {
     return have_vita;
 }
 
+int port_reflection_unseen(void) {
+    static int wanted = -1; /* 0 never, 1 as the renderer says, 2 always (KF4_REFLECTION_SOURCE=always: a test that the
+                               game's log is the same without the mirrored world, on any host) */
+
+    if (wanted < 0) {
+        const char *v = getenv("KF4_REFLECTION_SOURCE");
+
+        wanted = v == NULL ? 1 : strcmp(v, "0") == 0 ? 0 : strcmp(v, "always") == 0 ? 2 : 1;
+    }
+    if (wanted == 2) {
+        return 1;
+    }
+#ifdef KF4_HAVE_VITA_GS
+    return have_vita && wanted && vita_gs_water_unseen();
+#else
+    return 0;
+#endif
+}
+
 void port_gs_set_native_draw(int kinds) {
     port_options.native_draw = 0;
 #ifdef KF4_HAVE_VITA_GS

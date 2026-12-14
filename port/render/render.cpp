@@ -983,8 +983,16 @@ extern "C" uint64_t rd_begin_frame(void) {
     s.cameras.clear();
     // meshes not asked for in a while leave the cache (a slot that still names one keeps it alive)
     if (frame_count % 64 == 0) {
+#ifdef __vita__
+        // (a Vita's heap is 112 MB for everything: past 8 MB of meshes, as after a change of map, only the last 96
+        // frames' stay. A list of parts is looked up again within 16 frames, so a mesh in use is never that old. On
+        // 2026-12-13 twelve maps loaded one after another held 25 MB of them, and the heap ran out.)
+        const uint64_t keep_frames = rd_stats.mesh_bytes > (8u << 20) ? 96 : 600;
+#else
+        const uint64_t keep_frames = 600;
+#endif
         for (auto it = cache.begin(); it != cache.end();) {
-            if (frame_count - it->second.frame > 600) {
+            if (frame_count - it->second.frame > keep_frames) {
                 if (it->second.mesh) {
                     mesh_ended(it->second.mesh->id);
                     by_id.erase(it->second.mesh->id);
@@ -995,6 +1003,14 @@ extern "C" uint64_t rd_begin_frame(void) {
             }
         }
         rd_stats.meshes_held = by_id.size();
+        uint64_t bytes = 0;
+        for (const auto &m : by_id) {
+            bytes += m.second->vertices.capacity() * sizeof(int32_t) + m.second->block.capacity() + sizeof(RdMeshData);
+            for (const RdBatch &b : m.second->batches) {
+                bytes += sizeof(RdBatch) + b.ad.capacity() * sizeof(b.ad[0]);
+            }
+        }
+        rd_stats.mesh_bytes = bytes;
     }
     return (uint64_t(RD_ND_FRAME) << 56) | serial;
 }

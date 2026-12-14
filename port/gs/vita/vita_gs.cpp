@@ -26,6 +26,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <array>
+#include <atomic>
 #include <malloc.h>
 #include <new>
 #include <vitashark.h>
@@ -61,6 +62,10 @@ extern "C" {
 namespace {
 
 using namespace pcr;
+
+// Whether the water of a map with a reflection was out of sight in the frames last shown (Renderer::water_unseen),
+// written at each vblank by the DMA thread and read by the game's (vita_gs_water_unseen)
+std::atomic<bool> water_unseen_now{false};
 
 constexpr uint32_t SCREEN_W = VITA_GS_WIDTH, SCREEN_H = VITA_GS_HEIGHT, SCREEN_STRIDE = 1024;
 constexpr float GS_W = 640.0f, GS_H = 448.0f; // the game's frame
@@ -729,6 +734,20 @@ public:
                 (unsigned long long)t.chunks_kept, double(t.chunk_bytes_kept) / 1048576.0,
                 double(t.decoded_bytes_kept) / 1048576.0, double(meshes_arena_.used) / 1048576.0,
                 double(textures_arena_.used) / 1048576.0);
+        size_t waiting = 0, runs = 0;
+        for (const auto &s : sent_) {
+            waiting += s.second.bytes ? s.second.bytes->size() : 0;
+        }
+        for (const auto &g : meshes_) {
+            runs += g.second.runs.capacity() * sizeof(Run) + g.second.net.capacity() * sizeof(uint64_t) + sizeof(GpuMesh);
+        }
+        fprintf(stderr,
+                "[vita gs] memory %s: the game's meshes %llu, %.1f MB; the renderer's %u, %.1f MB; uploads %u with %.1f "
+                "MB waiting, %.1f MB of recent ones; bound %u, by content %u, palettes %u, texels %u, rects %u\n",
+                when, (unsigned long long)rd_stats.meshes_held, double(rd_stats.mesh_bytes) / 1048576.0,
+                unsigned(meshes_.size()), double(runs) / 1048576.0, unsigned(sent_.size()), double(waiting) / 1048576.0,
+                double(recent_bytes_) / 1048576.0, unsigned(bound_.size()), unsigned(by_content_.size()),
+                unsigned(palettes_.size()), unsigned(texels_.size()), unsigned(rect_blocks_.size()));
         pcr_known_uploads_print(stderr);
     }
 
@@ -737,6 +756,7 @@ public:
             if (renderer_for_handler) {
                 renderer_for_handler->print_memory("when an allocation failed");
             }
+            fprintf(stderr, "[fatal] out of memory\n"); // (tools/vita_run.sh ends its wait at this line)
             fflush(stderr);
             abort();
         });
@@ -985,6 +1005,7 @@ public:
             shown_ = slot;
             counts_.shown++;
         }
+        water_unseen_now.store(water_unseen(), std::memory_order_relaxed); // (for the game: vita_gs_water_unseen)
         screens_[slot].drawn = false;
         screens_[slot].used = ++clock_;
         for (int i = SCREENS; i < SURFACES; i++) {
@@ -2767,6 +2788,13 @@ private:
         uint64_t offset = r.reg[gs_reg::xyoffset_1 + c];
         s.ofx = float(bits(offset, 0, 16)) / 16.0f;
         s.ofy = float(bits(offset, 32, 16)) / 16.0f;
+        // A screen the game draws as fields (the title, the menus: 224 lines, every other one drawn half a line
+        // higher for the TV's lower field, sceGsSetHalfOffset): shown one after the other here, every other picture
+        // was 1.2 of the Vita's lines higher and the menus shook. Both are drawn at the upper field's place: they
+        // are the same picture then, and each has the Vita's own lines. (KF4_VITA_GS_FIELDS=1: as the game places them)
+        if (steady_fields_ && s.screen < SCREENS && lines_ < GS_H) {
+            s.ofy = floorf(s.ofy);
+        }
         // the depth test and the alpha test
         bool zmsk = bits(zbuf, 32, 1) != 0;
         uint32_t ztst = bits(test, 16, 1) ? bits(test, 17, 2) : 1;
@@ -3609,7 +3637,16 @@ private:
     // water's first frames in view have the reflection's buffer as the game cleared it.
     bool reflection_unseen() {
         uint64_t frame = front_.registers().reg[gs_reg::frame_1];
-        if (!skip_reflection_ || bits(frame, 0, 9) != 350 || bits(frame, 16, 6) != 4) {
+        if (bits(frame, 0, 9) != 350 || bits(frame, 16, 6) != 4) {
+            return false;
+        }
+        return water_unseen();
+    }
+
+    // (the same, whatever is drawn into now: the game asks too, and leaves the mirrored world out at its source,
+    // port_reflection_unseen)
+    bool water_unseen() {
+        if (!skip_reflection_) {
             return false;
         }
         if (counts_.shown > water_seen_ + 3) {
@@ -4299,6 +4336,7 @@ private:
     const SceGxmVertexProgram *last_vertex_ = nullptr;
     const SceGxmFragmentProgram *last_fragment_ = nullptr;
     float lines_ = GS_H; // the lines of the game's frame
+    const bool steady_fields_ = !(getenv("KF4_VITA_GS_FIELDS") && atoi(getenv("KF4_VITA_GS_FIELDS")) != 0);
     uint64_t pace_vblanks_ = 0, pace_at_ = 0;
     uint64_t log_scene_ = getenv("KF4_VITA_GS_LOG2") ? strtoull(getenv("KF4_VITA_GS_LOG2"), nullptr, 0) : 0;
     int log_lines_ = 0;
@@ -4367,6 +4405,10 @@ extern "C" void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank) {
 
 extern "C" void vita_gs_read_screen(uint32_t *rgba) {
     renderer->read_screen(rgba);
+}
+
+extern "C" int vita_gs_water_unseen(void) {
+    return water_unseen_now.load(std::memory_order_relaxed);
 }
 
 extern "C" int vita_gs_native_kinds(void) {

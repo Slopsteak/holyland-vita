@@ -27,6 +27,8 @@ void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank);
 void vita_gs_read_screen(uint32_t *rgba);
 /* The --native-draw kinds it takes (port/include/port/host.h's PORT_ND_*) */
 int vita_gs_native_kinds(void);
+/* (any thread) 1 while no frame of the last few shown had any of the reflection's water in sight (port_reflection_unseen) */
+int vita_gs_water_unseen(void);
 void vita_gs_print_stats(FILE *out);
 
 #ifdef __cplusplus

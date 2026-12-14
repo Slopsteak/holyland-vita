@@ -287,6 +287,13 @@ int port_native_draw(int kind);
    game's own cutting of a map record's triangles on the CPU (ModelScreen_CutClippedTriangles) is then left out for
    the records drawn natively. 0 with the other renderers, which draw the game's pieces. */
 int port_native_clips(void);
+/* 1 while the renderer says that none of the water of a map with a reflection (GameLoop_DrawFrame's mode 2: maps 008,
+   009 and 014) is on the screen: the game then leaves the mirrored world out of its frame, which is a second world to
+   make each frame, and only clears the reflection's buffer. The PS Vita's renderer alone says so (port/gs/vita/,
+   reflection_unseen: a frame or two after the fact, so the water's first frames in view have no reflection); 0 with
+   the others, and with KF4_REFLECTION_SOURCE=0 (=always: 1 on any host, for tests). Nothing but drawing is left out: the game's state and its log are the
+   same either way. */
+int port_reflection_unseen(void);
 #define PORT_GS_REG_NATIVE_DRAW 0x7B
 #define PORT_ND_MAP 0x1          /* map records (P1; in work: Map_DrawRecords, Map_DrawLateRecords) */
 #define PORT_ND_OBJECTS 0x2      /* map objects (P2-1: Model_DrawPosedWithAlpha) */

@@ -1,10 +1,14 @@
 # The PS Vita port
 
-A port to the Vita, in progress. Status (2026-12-13): the game builds with VitaSDK and plays a pad script
-on a Vita. A first renderer draws the menus, the maps' own geometry (walls, floors, objects, the sky) with textures,
-lights and fog, and the creatures; effects, shadows and water are not drawn yet (see "The renderer"). Map 9 runs at 18 ms a
-vblank at its start and 16.7 with creatures around the player at its place 2 (16.7 is full speed); the menus at full speed. The sound chip runs on its own thread into the Vita's sound output
-(written and measured with the output silenced; not listened to yet). No pad, no saves.
+A port to the Vita, in progress. Status (2026-12-13): the game builds with VitaSDK, starts from the Vita's home screen
+and plays there: the title, a new game or a save, with the Vita's buttons, sticks and front screen ("Playing", below).
+Its renderer draws the menus, the maps, the creatures, the effects, the shadows, the water and its reflection, and the
+screen passes (see "The renderer"), at 4:3 or over the whole screen. The menus, the title and the first map's start run
+at full speed (16.7 ms a vblank); the first cave, with its fire, at about 20. The sound chip runs on its own thread into
+the Vita's sound output (written and measured; nobody has listened to it yet). Saves are files, as on the other hosts.
+There is no menu of the port's own (the PC's F1): settings are a file.
+
+Not checked by a person yet: the buttons and the front screen by hand, the sound by ear, a save made at a save point.
 
 ## The order of work
 
@@ -25,8 +29,10 @@ VITA_IP=<address> tools/vita_run.sh --fast --headless "--frames 600" ...      # 
 ```
 
 Everything is in `ux0:data/holyland/`: the disc image (`kf4.iso`; an image over 2 GB is read with the system's own calls,
-since the C library's offsets stop there), `args.txt` (the options, as there is no command line; a line NAME=value is an
-environment variable) and `log.txt` (what the program prints). Both scripts write the first and print the second.
+since the C library's offsets stop there), the options (as there is no command line; a line NAME=value is an
+environment variable) and `log.txt` (what the program prints). The options are two files: `args.txt` is the player's
+own, read at every start; `run.txt` is read in its place by the one start that finds it, which removes it. Both scripts
+write `run.txt` and print the log, so a test leaves the player's options alone.
 The first `vita_run.sh` installs the app; later ones replace its program.
 
 After a run `vita_run.sh` starts the app again with `KF4_VITA_WAIT=1`: it draws nothing (a black screen, for an OLED) and
@@ -149,6 +155,26 @@ is a sum, not a measurement, and the renderer's own CPU work comes on top.
 which one it is. It adds about 1.5 ms a vblank. Platform code counts for the function that called it, and a function inlined into
 another can show as `__call_exitprocs`.
 
+## Playing
+
+A start from the home screen with no `args.txt` plays the game: the title, sound, saves in `ux0:data/holyland/saves/`.
+
+- **Buttons** (`port/sdk/libpad.c`, `vita_read`): the Vita's buttons are the PS2 pad's of the same name, L and R are L1
+  and R1, both sticks are read. The front screen stands for what a Vita has no button for: its top-left corner is L2,
+  top-right R2, bottom-left L3, bottom-right R3 (`KF4_VITA_TOUCH=0`: the screen is not read). The game's own controls
+  are unchanged (d-pad to walk and turn, L1/R1 to step aside, square to attack, triangle for magic, cross to act, circle
+  for the menu, start to pause), and twin-stick is on by default there (the right stick looks), as a Vita has no L2 and
+  R2 to look up and down with.
+- **Quick saves**: the middle of the front screen held for a second saves (its top) or loads (its bottom) the quick
+  save. There is no text to say how it went, so the bars beside the picture (at 16:9, 10 pixels at each edge) go green
+  for saved, blue for loaded, red for neither, and fade (`port_quick_outcome`). Save states are not available (game RAM
+  has no fixed address there).
+- **Settings**: `ux0:data/holyland/settings.json`, the other hosts' file, read by a start with no pad script and
+  written with the defaults when it is not there; edit it by hand (there is no menu). The Vita's own defaults: the
+  picture 16:9 (`"widescreen": "off"` for 4:3 with bars), the sky `"modern"`, twin-stick on. What only a PC has (the
+  window, the presenter, the screen shaders, key bindings) is read and ignored.
+- **Leaving**: the PS button, then closing the app.
+
 ## The renderer
 
 `port/gs/vita/vita_gs.cpp` (library `kf4_vita_gs`, behind `port/platform/gs_api.h` like the others; `port/platform/gs.c`
@@ -165,10 +191,82 @@ GPU clips.
 Skinned models (program 0x280: creatures, people, the player's arm and weapon) are drawn too, since 2026-12-13 ("The
 skinned models", below).
 
-Not drawn yet, each counted in `--stats`: shadows (0x5A0), effects (0x700), the weapon's trail, draws into other
-buffers (the water's reflection at 0x2BC0), draws that read a frame as a texture (the
-brightness pass at each frame's end, screen effects), uploads into a frame (logos, loading pictures, movies), mipmaps, flat
-shading, widescreen.
+Also drawn, since 2026-12-13 ("The rest of the picture", below): effects (0x700), shadows (0x5A0), the weapon's
+trail, the buffers the game draws into and reads as textures (scrolling textures, the water's reflection, a frame's
+copy), the water, the screen passes (brightness, tint, fills, the fade), pictures uploaded into a frame (logos, loading
+screens), and the 16:9 picture.
+
+Not drawn yet, each counted in `--stats`: points and lines, mipmaps, flat shading (drawn smooth), two of the alpha
+tests. Not met in any run yet, so not checked: the weapon's trail, the heat haze and the other screen effects that read
+a frame, movies.
+
+### The rest of the picture (2026-12-13)
+
+- **Buffers the game draws into**: beside the three screens the renderer keeps a buffer for each place of the GS's
+  memory the game draws into (`surface_of`: 128 by 128 for the scrolling textures, 256 by 256 for the reflection), and
+  a texture read from such a place is the buffer itself (`source_surface`, the shaders' `SURF`: its alpha is kept as
+  twice the GS's). Draws for a buffer whose scene is not open are held and drawn when it opens (GXM has one scene at a
+  time). A draw that reads the frame it is drawn into reads a copy made then (`copy_surface`); so does the game's copy
+  of a frame by BITBLT.
+- **Water** (the game's ripple program, 0x10001): its strips are made on the CPU into the GS's own packets, as the
+  game's VU1 program makes them, and culled by each mesh's box. A map draws its water's surface mesh after the strip in
+  the same plane; on the GS both have the same Z, so the strip's is lowered by 16 here.
+- **The reflection**: the mirror image is cut at the water by a clip plane (second copies of the vertex programs with
+  `CLP0`: `mirror_cut`), as the PC renderers do. Drawing the mirrored world costs as much as the world, so it is left
+  out while its water is not seen (`reflection_unseen`): when no water triangle's box reached the frame for three shown
+  frames, or when the chip says so. For the second the water's batches are drawn again at the scene's end, writing
+  nothing, under GXM's visibility test (index 1 with the depth test, 2 without; the bars beside the picture at index 3
+  prove the chip counted), and the answer is read when the scene is done.
+- **Uploads named**: a texture is known by the names of the uploads that own its blocks. An upload of a block the port
+  named is that; any other is named by a hash of its bytes, whatever its size (four 32-bit sums side by side: a Vita
+  multiplies 32 bits at a time), and a large one's bytes sent again a moment later are kept, not copied. Before this
+  the maps' textures loaded at their start went to the texture store at every use: 15431 resolves in a run for 157 now.
+- **Pictures uploaded into a frame** (`frame_upload`): a PSMCT32 upload as wide as a frame, into a frame's memory, is
+  drawn over that frame's buffer, which stays what the GS's memory holds there; so a logo or a loading picture is shown,
+  and the fade from the title to the first loading picture, which reads it as a texture of 1024 by 1024, reads the
+  buffer.
+- **16:9** (`--widescreen`, or the settings'): the game draws its frame for a 16:9 picture and squeezes its 2D
+  (`port/platform/gs.c`); the renderer only shows the frame 960 pixels across. The squeeze works on a copy of each feed;
+  on the Vita the copy is made as the feed is read, without the IMAGE data that gets a name
+  (`pcr_known_uploads_rewrite_from`), since copying a full map's 10 MB of textures a frame took half as long again as
+  the frame. On every host a feed that is all the data of an IMAGE tag met earlier is no longer copied.
+- **The textures' memory** (32 MB) full: everything kept is let go between two scenes and kept again as it is drawn.
+  The menus draw one field while the other is shown, so a scene is open at every vblank there: after three vblanks the
+  open scene is ended for it.
+
+Speed, `--fast --no-audio` with a new game's pad script, ms a vblank (16.68 is full speed):
+
+| | 4:3 | 16:9 |
+|---|---|---|
+| the title screen (a plain start, with sound) | 16.7 | 16.7 |
+| the first map's start (vblanks 1000 to 1800) | 13.2 to 17.3 | 13.7 to 17.3 |
+| the first cave, map 9 place 0 (vblanks 2000 to 2400) | 30 to 35 (20 since the mirrored world is left out by the game, below) | 30 to 34 |
+
+Of the cave's time the DMA thread's renderer was 19 ms a vblank (8.5 ms of native draws a scene, 1.5 scenes a vblank) and
+the game's thread 33, with the mirrored world still handed over by the game (354 native draws a vblank) and then left out.
+
+**The mirrored world left out by the game** (later the same day): the renderer tells the game at each vblank whether the
+reflection's water was in sight (`vita_gs_water_unseen`, `port_reflection_unseen`), and `GameLoop_DrawFrame`'s mode 2
+(`patches/game/core.patch`) then only clears the reflection's buffer. The cave without `--stats`: 26.7 ms a vblank
+before, 20.1 after, the same picture. Only drawing is left out: with `KF4_REFLECTION_SOURCE=always` (any host) the
+game's log of a run through map 9 is the same byte for byte. `KF4_REFLECTION_SOURCE=0` turns it off. Not done: drawing
+every other game frame.
+
+### Memory across maps, and the menus' two fields (2026-12-13)
+
+- **The heap ran out after about twelve maps** loaded one after another (`tools/vita_tour.py`). Nothing leaked: three
+  stores, each inside its own limit, were together more than the 96 MB heap. The meshes parsed from the game's blocks
+  (`port/render/render.cpp`) stay 600 game frames after their last use, and twelve maps' were 25 MB; the copies of
+  upload blocks kept to name them (`known_uploads.cpp`) were allowed 24 MB; the texture store has 16. Now: past 8 MB the
+  meshes stay 96 frames, the upload blocks have 12 MB, and the heap is 112 MB (46 MB of main memory were free). The same
+  twelve maps end at 67 MB. `KF4_VITA_GS_MEMORY=N` prints what holds the heap every N scenes; an allocation that fails
+  prints it too, and `[fatal] out of memory`, which ends `tools/vita_run.sh`'s wait.
+- **The menus shook**: the title and the menus are drawn as fields, every other one half a line higher
+  (`sceGsSetHalfOffset`), which shown one after the other is 1.2 of the Vita's lines up and down. Both fields are drawn
+  at the upper one's place (`steady_fields_`; `KF4_VITA_GS_FIELDS=1` for the game's places): two frames in a row of the
+  title are now the same picture.
+- **Saving a frame** (`--dump-frames`) stops the game for about a fifth of a second on a Vita: a run that saves many in
+  a row jerks, and its timings mean nothing.
 
 ### What the game does to the GS's memory, and what that costs a Vita
 
@@ -353,6 +451,14 @@ as `NAME=value` options of `vita_run.sh`:
   uploads and the textures the store was asked for; the copies inside the GS's memory.
 - `KF4_ND_LISTS=0`: every block of a model part looked up at every call (the parts' lists off).
 - `KF4_VITA_GS_CULL=0`: meshes out of view drawn too ("Out of view").
+- `KF4_VITA_GS_LOG_TARGETS=1`: once each, the frames shown, the buffers drawn into, the large uploads and textures, the
+  uploads and palettes with no name, a picture into a frame not taken.
+- `KF4_VITA_GS_LOG_SCENES=N`: from scene N, each scene's buffer and draws.
+- `KF4_VITA_GS_SLOW=us`: the native draws slower than that, by program and mesh.
+- `KF4_VITA_GS_LEAVE=bits`: 1 the effects, 2 the shadows left out. `KF4_VITA_GS_REFLECTION=1`: the mirrored world
+  drawn whether its water is seen or not.
+- `KF4_VITA_GS_DUMP_BUFFERS=1`: with a picture, the small buffers the game draws into, as raw files.
+- `KF4_READ_SETTINGS=1`: a run with a pad script reads `settings.json` too.
 - `KF4_VITA_GS_FORCE=bits` (1 no blending, 2 no texture, 4 no depth test, 8 no alpha test), `KF4_VITA_GS_TEST=1` (a green
   square), `KF4_VITA_GS_MEMORY=N` (the memory left, every N scenes).
 

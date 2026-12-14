@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "port/cinematic.h"
+#include "port/console.h"
 #include "port/extras.h"
 #include "port/platform.h"
 #include "port/settings.h"
@@ -14,11 +16,7 @@ int port_extras_shown(void) {
     if (shown < 0) {
         const char *asked = getenv("KF4_SYSTEM_EXTRAS");
 
-#ifdef __vita__
-        shown = asked == NULL || atoi(asked) != 0;
-#else
-        shown = asked != NULL && atoi(asked) != 0;
-#endif
+        shown = asked != NULL ? atoi(asked) != 0 : port_console();
     }
     return shown;
 }
@@ -29,6 +27,9 @@ int port_extra(PortExtra which) {
 
 void port_extra_set(PortExtra which, int on) {
     __atomic_store_n(&switches[which], on != 0, __ATOMIC_RELAXED);
+    if (which == PORT_EXTRA_UNSEEN) {
+        port_enemies_ignore_set(on);
+    }
 #ifndef __vita__
     if (which == PORT_EXTRA_PERFORMANCE && port_extras_shown()) {
         __atomic_store_n(&port_options.show_fps, on != 0, __ATOMIC_RELAXED);
@@ -44,7 +45,7 @@ void port_extras_start(void) {
         port_extra_set(PORT_EXTRA_PERFORMANCE, 1);
     }
     if (on != NULL) {
-        static const char *const names[PORT_EXTRA_COUNT] = {"performance", "invincibility", "one_hit"};
+        static const char *const names[PORT_EXTRA_COUNT] = {"performance", "invincibility", "one_hit", "unseen"};
         int i;
 
         for (i = 0; i < PORT_EXTRA_COUNT; i++) {

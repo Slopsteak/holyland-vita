@@ -59,6 +59,7 @@
 #include "../shared/pcr_textures.h"
 
 extern "C" {
+#include "port/console.h"
 #include "port/extras.h"
 #include "port/host.h"
 #include "port/interp_camera.h"
@@ -1751,6 +1752,14 @@ public:
         }
         // (--widescreen, or the settings': the game draws its frame for a 16:9 picture, port/platform/gs.c, and the
         // screen, 960 by 544, is that but for 4 pixels across)
+        set_view();
+        fprintf(stderr, "[vita gs] the Vita's renderer is up: %ux%u, the game's frame %.0f pixels across\n", SCREEN_W,
+                SCREEN_H, view_w_);
+        return true;
+    }
+
+    // The game's frame across the screen: all of it, or its 4:3 middle with bars beside it
+    void set_view() {
         view_w_ = port_widescreen() ? float(SCREEN_W) : VIEW_W;
         auto view = [this](Screen &sc) {
             sc.vw = view_w_;
@@ -1762,9 +1771,7 @@ public:
         view(spare_);
         view(between_[0]);
         view(between_[1]);
-        fprintf(stderr, "[vita gs] the Vita's renderer is up: %ux%u, the game's frame %.0f pixels across\n", SCREEN_W,
-                SCREEN_H, view_w_);
-        return true;
+        surface_bound_.clear(); // (each says where in its buffer the frame is)
     }
 
     void close() {
@@ -1833,6 +1840,13 @@ public:
         if ((port_extra(PORT_EXTRA_PERFORMANCE) != 0) != hud_) {
             hud_switch(!hud_); // (the System menu's Extras page: port/include/port/extras.h)
         }
+        if ((port_widescreen() != 0) != (view_w_ >= float(SCREEN_W))) { // (the title's Settings: port/include/port/console.h)
+            flush_prims();
+            if (open_ >= 0) {
+                end_scene();
+            }
+            set_view();
+        }
         shots_vblank.store(vblanks_, std::memory_order_relaxed);
         if (log_targets_) {
             uint64_t d1 = privileged[0x70 / 8], d2 = privileged[0x90 / 8];
@@ -1857,6 +1871,7 @@ public:
             }
             notice_left_ -= notice_left_ > 0;
         }
+        edges_ = port_picture_edges();
         if (!(pmode & 3)) {
             return; // (neither circuit on: the screen stays as it is)
         }
@@ -4195,6 +4210,34 @@ private:
         if (!reopened_) { // (a scene taken up again has its own there)
             edges();
         }
+        if (edges_ > 0 && open_ < SCREENS) {
+            edge_lines();
+        }
+    }
+
+    // A line two pixels wide down each side of the game's frame, in the blue of the menus' own (port_picture_edges)
+    void edge_lines() {
+        Setup s;
+        s.draw = true;
+        s.screen = open_;
+        s.blend = SCE_GXM_COLOR_MASK_ALL;
+        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(12 * PRIM_VERTEX, 16));
+        if (!v || !apply(s, prim_program_, 0)) {
+            return;
+        }
+        const float in = 1.0f - 4.0f / view_w_;
+        const float x[4] = {-1.0f, -in, in, 1.0f};
+        const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+        const uint8_t blue[4] = {uint8_t(110 * edges_ / 128), uint8_t(150 * edges_ / 128), uint8_t(190 * edges_ / 128), 255};
+        uint8_t *at = v;
+        for (int i = 0; i < 12; i++, at += PRIM_VERTEX) {
+            const int *c = corner[i % 6];
+            const float f[7] = {x[i / 6 * 2 + c[0]], c[1] ? 1.0f : -1.0f, 0.0f, 1.0f, 0, 0, 1};
+            memcpy(at, f, sizeof(f));
+            memcpy(at + 28, blue, 4);
+        }
+        stream(v);
+        checked(draw_call(prim_indices_, 12), "sceGxmDraw (the picture's edges)");
     }
 
     // The frame's first row and first column. The GS takes a pixel's colour at its whole coordinates, so the game's
@@ -7027,6 +7070,7 @@ private:
     static constexpr int NOTICE_VBLANKS = 40;
     unsigned int outcomes_ = 0;
     int notice_kind_ = 0, notice_left_ = 0;
+    int edges_ = 0; // the brightness of the lines down the picture's sides, 0 to 128 (none)
     uint8_t bar_colour_[4] = {0, 0, 0, 255};
     // the counts on the screen (hud_sample)
     bool hud_ = false, hud_started_ = false;

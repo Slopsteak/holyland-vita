@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "gsn.h" /* (GSN_GLYPHS_*: the plain constants only) */
+#include "port/console.h"
 #include "port/controls.h"
 #include "port/hint_keys.h"
 #include "port/debug.h"
@@ -1794,6 +1795,7 @@ void port_gs_run_vsync(void) {
         /* (--dump-frames compares pictures: none has the counts on the screen in it, which are left out of the frames
            drawn in the vblanks before one) */
         vita_gs_hud_hide(dump_next < dump_count && dump_at[dump_next] <= request->vblank + 12);
+        port_console_vblank(); /* (the title's Screen Mode) */
         vita_gs_vsync(request->privileged, request->vblank);
         if (port_options.stats) {
             /* (KF4_VITA_GS_PACE=N: this thread's time in each of its jobs, a vblank, every N vblanks) */

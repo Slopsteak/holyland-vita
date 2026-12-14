@@ -12,7 +12,7 @@
                     "retro_saturation": 100, "retro_scanlines": 0, "retro_curvature": false, "retro_vignette": 0,
                     "retro_brightness": 100, "retro_vhs_chroma": 0, "retro_vhs_wobble": 0,
                     "retro_vhs_noise": 0, "retro_vhs_cut": 0, "retro_vhs_slip": 0, "retro_vhs_bars": 0,
-                    "widescreen": "off", "widescreen_hud": "corner", "fov": 64, "frame_rate": 30, "tearing": false,
+                    "widescreen": "off", "widescreen_hud": "corner", "fov": 64, "hud_size": 100, "frame_rate": 30, "tearing": false,
                     "adaptive_sync": false,
                     "draw_distance": "1", "draw_distance_sky": "ps2",
                     "native_scale": "auto", "native_widescreen": true, "antialias": "off", "native_lod": "scale",
@@ -34,7 +34,7 @@
        "game":     {"language": "fr"},
        "overlay":  {"pause_when_open": false, "show_fps": false, "scale": 1.0, "save_slot": 0, "quick_slot": 0,
                     "cheats_shown": false, "setup_version": 1},
-       "extras":   {"performance_overlay": false, "invincibility": false, "one_hit_kills": false}   (a PS Vita's)
+       "extras":   {"performance_overlay": false, "invincibility": false, "one_hit_kills": false, "unseen": false}   (a PS Vita's)
      }
 
    The defaults are the original game's: every addition (the mods, the controls' and the picture's) off until the
@@ -77,6 +77,7 @@
 #include "port/audio.h"
 #include "port/automap.h"
 #include "port/file_replace.h"
+#include "port/console.h"
 #include "port/extras.h"
 #include "port/hands.h"
 #include "port/hud_fade.h"
@@ -164,7 +165,7 @@ PortSettings port_settings = {
 };
 
 /* the System menu's Extras page, by PortExtra (port/include/port/extras.h) */
-static const char *const extra_names[PORT_EXTRA_COUNT] = {"performance_overlay", "invincibility", "one_hit_kills"};
+static const char *const extra_names[PORT_EXTRA_COUNT] = {"performance_overlay", "invincibility", "one_hit_kills", "unseen"};
 
 /* (the doors' animation: src/game/map_object/door.c, via port/host.h) */
 int port_door_speed(void) {
@@ -494,6 +495,7 @@ void port_settings_load(void) {
         }
     }
     s->fov = (int)read_number(display, "fov", s->fov, 30, 120);
+    port_hud_size_set((int)read_number(display, "hud_size", port_hud_size_default(), 50, 200));
     {
         const char *hud = read_string(display, "widescreen_hud");
 
@@ -683,7 +685,9 @@ void port_settings_load(void) {
 
         for (i = 0; i < PORT_EXTRA_COUNT; i++) {
             s->extras[i] = read_bool(extras, extra_names[i], s->extras[i]);
-            port_extra_set((PortExtra)i, s->extras[i]);
+            if (s->extras[i]) { /* (off already, unless this run's options turned it on) */
+                port_extra_set((PortExtra)i, 1);
+            }
         }
     }
 
@@ -967,6 +971,7 @@ void port_settings_save(void) {
                                                           ? port_hud_area(s->widescreen_hud)->name
                                                           : port_hud_area(PORT_HUD_EDGES)->name));
     put(display, "fov", cJSON_CreateNumber(s->fov));
+    put(display, "hud_size", cJSON_CreateNumber(port_hud_size()));
     put(display, "frame_rate", s->frame_rate == PORT_FRAME_RATE_MONITOR    ? cJSON_CreateString("monitor")
                                : s->frame_rate == PORT_FRAME_RATE_UNLOCKED ? cJSON_CreateString("unlocked")
                                                                            : cJSON_CreateNumber(s->frame_rate));

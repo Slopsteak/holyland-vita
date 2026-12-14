@@ -1,0 +1,47 @@
+/* A machine with no player menu of the port's and only a pad (the PS Vita): what the player chooses there is in the
+   game's own menus. This is the part of it the platform keeps: the rows the title screen's Settings gain
+   (game/title_options.c) and what they set. The buttons are port/pad_map.h's, the Extras page port/extras.h's.
+
+   KF4_CONSOLE=1 makes any machine one, to try it there; =0 a Vita not. */
+#ifndef PORT_CONSOLE_H
+#define PORT_CONSOLE_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int port_console(void);
+
+typedef enum {
+    PORT_TITLE_HUD_SIZE,    /* 1x, 1.5x, 2x: port_hud_size */
+    PORT_TITLE_SCREEN_MODE, /* 4:3 or 16:9: the PC's Widescreen */
+    PORT_TITLE_TURN_SPEED,  /* 1x to 3x: the PC's Stick Turn Speed, its enemies' attacks turning as much faster (Attack
+                               Tracking's Auto) */
+    PORT_TITLE_ROW_COUNT
+} PortTitleRow;
+
+const char *port_title_row_name(PortTitleRow row);
+const char *port_title_row_value(PortTitleRow row);
+/* by the player: the value `by` places on (1 or -1), in force at once and kept in settings.json */
+void port_title_row_step(PortTitleRow row, int by);
+
+/* A thin line down each side of the picture, while Screen Mode is the line chosen, to show how wide the picture is: the
+   page says so each time it is drawn (brightness 0 to 128, its fade's), and the renderer draws it. Not asked for three
+   vblanks, the lines are gone. */
+void port_picture_edges_show(int brightness);
+int port_picture_edges(void); /* (the renderer, once a vblank) */
+
+/* (the Vita's renderer's thread, as the GS's vblank comes, before the renderer has it) what waits for the end of a frame */
+void port_console_vblank(void);
+
+/* The size of the HUD of the top left, in percent of the game's (settings.json's display "hud_size"; 100, on a console
+   150 by default). Any thread. */
+int port_hud_size(void);
+void port_hud_size_set(int percent);
+int port_hud_size_default(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -25,6 +25,9 @@ void vita_gs_gif(int path, const void *data, size_t bytes);
 void vita_gs_read_fifo(void *dst, uint32_t qwords);
 /* A vblank: privileged is the GS's privileged registers (PMODE at 0, DISPFB1 at 0x70, DISPFB2 at 0x90) */
 void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank);
+/* The counts on the screen (KF4_VITA_HUD=1) left out of the frames drawn from here on, or drawn again: for the vblanks
+   before a picture of the screen is written (--dump-frames) */
+void vita_gs_hud_hide(int hide);
 /* The picture on the screen now, VITA_GS_WIDTH x VITA_GS_HEIGHT pixels of R, G, B, A bytes (waits for the chip) */
 void vita_gs_read_screen(uint32_t *rgba);
 /* The --native-draw kinds it takes (port/include/port/host.h's PORT_ND_*) */

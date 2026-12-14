@@ -1685,6 +1685,12 @@ void port_gs_run_vsync(void) {
     if (have_vita) {
         VsyncRequest *request = &queue[tail % VSYNC_QUEUE];
 
+        while (dump_next < dump_count && dump_at[dump_next] < request->vblank) {
+            dump_next++;
+        }
+        /* (--dump-frames compares pictures: none has the counts on the screen in it, which are left out of the frames
+           drawn in the vblanks before one) */
+        vita_gs_hud_hide(dump_next < dump_count && dump_at[dump_next] <= request->vblank + 12);
         vita_gs_vsync(request->privileged, request->vblank);
         if (port_options.stats) {
             /* (KF4_VITA_GS_PACE=N: this thread's time in each of its jobs, a vblank, every N vblanks) */

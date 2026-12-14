@@ -557,9 +557,18 @@ static void *dmac_thread(void *unused)
 
         claim_starts(NULL);
         if (take_work(&work)) {
+#ifdef __vita__
+            uint32_t hud_from = port_hud ? port_hud_us() : 0;
+#endif
+
             PORT_STAGE(ST_DMAC);
             run_work(&work);
             PORT_STAGE(ST_IDLE);
+#ifdef __vita__
+            if (port_hud) {
+                port_hud_dma_work_us += port_hud_us() - hud_from;
+            }
+#endif
             idle = 0;
             continue;
         }
@@ -628,6 +637,9 @@ void port_dmac_wait(int channel) {
         }
         PORT_GAME_STAGE_OUT();
         port_stats.game_wait_ticks += port_ticks() - start;
+#ifdef __vita__
+        port_hud_game_idle_us += (uint32_t)((port_ticks() - start) / 1000u);
+#endif
     }
 }
 
@@ -655,6 +667,9 @@ uint32_t port_dmac_ends(uint32_t wanted) {
                 }
                 PORT_GAME_STAGE_OUT();
                 port_stats.game_wait_ticks += port_ticks() - start;
+#ifdef __vita__
+                port_hud_game_idle_us += (uint32_t)((port_ticks() - start) / 1000u);
+#endif
             }
             ended |= 1u << channel;
         }

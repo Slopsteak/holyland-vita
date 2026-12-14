@@ -5,7 +5,8 @@
 # An option NAME=value is an environment variable for the game. With no options at all the app starts as it does by
 # hand, but for the player's own args.txt, which a run leaves unread. The disc image has to be on the Vita already, at
 # ux0:data/holyland/kf4.iso. KEEP_APP=1 runs the app already there, without sending it again. VITA_BUILD=out/<folder>
-# sends another build. After the run the app is started again to wait on a black screen (see the end); "--quit" alone
+# sends another build. A run with options shows the counts on the screen (frames a second, draw calls, the two threads'
+# time a frame: KF4_VITA_HUD=1), which VITA_HUD=0 leaves out. After the run the app is started again to wait on a black screen (see the end); "--quit" alone
 # closes it.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -55,6 +56,10 @@ fi
 for option in "$@"; do
     echo "$option" >> "$work/run.txt"
 done
+# (the counts on the screen, docs/port/VITA.md: in every run with options unless VITA_HUD=0 or the run says its own)
+if [ $# -gt 0 ] && [ "${VITA_HUD:-1}" != 0 ] && ! grep -q '^KF4_VITA_HUD=' "$work/run.txt"; then
+    echo "KF4_VITA_HUD=1" >> "$work/run.txt"
+fi
 echo "[vita] not started" > "$work/log.txt"
 send "$work/run.txt" data/holyland/run.txt # (this start's options only: the app removes it; args.txt is the player's)
 send "$work/log.txt" data/holyland/log.txt

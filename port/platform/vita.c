@@ -209,6 +209,12 @@ static void profile_vblank_passed(void) { /* KF4_PROFILE_FROM=N: from that vblan
 /* KF4_VITA_STAGES=<from vblank> (port/stage.h): a thread on the third core reads what the DMA thread and the game's
    thread are at every 0.1 ms, and the end of the run prints each part's share and its ms a vblank. */
 volatile unsigned char port_stage_dma, port_stage_game;
+int port_hud;
+volatile uint32_t port_hud_game_idle_us, port_hud_dma_work_us;
+
+uint32_t port_hud_us(void) {
+    return (uint32_t)sceKernelGetProcessTimeWide();
+}
 static const char *const dma_stage_names[ST_COUNT] = {
     "waiting for work", "the DMA controller", "VIF1", "VU1", "the GIF's paths", "naming uploads", "the renderer's packet reader",
     "native: record and matrices", "native: meshes found", "native: out-of-view tests", "native: register writes",

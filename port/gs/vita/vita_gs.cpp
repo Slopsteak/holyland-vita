@@ -91,6 +91,63 @@ constexpr uint32_t MESH_BYTES = 24u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES
 constexpr int PRIM_ARENAS = 3;
 constexpr uint32_t MESH_VERTEX = 28, PRIM_VERTEX = 32, SKIN_VERTEX = 64;
 
+// (every draw call given to the chip, for the counts on the screen)
+uint32_t draw_calls;
+inline int gxm_draw(SceGxmContext *context, SceGxmPrimitiveType type, SceGxmIndexFormat format, const void *indices,
+                    unsigned int count) {
+    draw_calls++;
+    return sceGxmDraw(context, type, format, indices, count);
+}
+
+// The counts on the screen's letters: 5 by 7, a row after a row
+struct HudGlyph {
+    char c;
+    const char *rows;
+};
+const HudGlyph hud_font[] = {
+    {'A', ".###.#...##...#######...##...##...#"},
+    {'B', "####.#...##...#####.#...##...#####."},
+    {'C', ".###.#...##....#....#....#...#.###."},
+    {'D', "####.#...##...##...##...##...#####."},
+    {'E', "######....#....####.#....#....#####"},
+    {'F', "######....#....####.#....#....#...."},
+    {'G', ".###.#...##....#.####...##...#.####"},
+    {'H', "#...##...##...#######...##...##...#"},
+    {'I', ".###...#....#....#....#....#...###."},
+    {'J', "..###...#....#....#....#.#..#..##.."},
+    {'K', "#...##..#.#.#..##...#.#..#..#.#...#"},
+    {'L', "#....#....#....#....#....#....#####"},
+    {'M', "#...###.###.#.##.#.##...##...##...#"},
+    {'N', "#...###..##.#.##..###...##...##...#"},
+    {'O', ".###.#...##...##...##...##...#.###."},
+    {'P', "####.#...##...#####.#....#....#...."},
+    {'Q', ".###.#...##...##...##.#.##..#..##.#"},
+    {'R', "####.#...##...#####.#.#..#..#.#...#"},
+    {'S', ".#####....#.....###.....#....#####."},
+    {'T', "#####..#....#....#....#....#....#.."},
+    {'U', "#...##...##...##...##...##...#.###."},
+    {'V', "#...##...##...##...##...#.#.#...#.."},
+    {'W', "#...##...##...##.#.##.#.###.###...#"},
+    {'X', "#...##...#.#.#...#...#.#.#...##...#"},
+    {'Y', "#...##...#.#.#...#....#....#....#.."},
+    {'Z', "#####....#...#...#...#...#....#####"},
+    {'0', ".###.#...##..###.#.###..##...#.###."},
+    {'1', "..#...##....#....#....#....#...###."},
+    {'2', ".###.#...#....#...#...#...#...#####"},
+    {'3', "####.....#....#.###.....#....#####."},
+    {'4', "...#...##..#.#.#..#.#####...#....#."},
+    {'5', "######....####.....#....##...#.###."},
+    {'6', ".###.#....#....####.#...##...#.###."},
+    {'7', "#####....#...#...#...#....#....#..."},
+    {'8', ".###.#...##...#.###.#...##...#.###."},
+    {'9', ".###.#...##...#.####....#....#.###."},
+    {'.', "..............................#...."},
+    {'/', "....#....#...#...#...#...#....#...."},
+    {'(', "...#...#...#....#....#.....#.....#."},
+    {')', ".#.....#.....#....#....#...#...#..."},
+    {'-', "...............###................."}};
+constexpr uint32_t HUD_VERTICES = 8192, HUD_LINES = 4, HUD_BUFFERS = 3;
+
 uint64_t now_us() {
     return sceKernelGetProcessTimeWide();
 }
@@ -1055,6 +1112,13 @@ public:
         for (uint32_t i = 0; i < 32768; i++) {
             prim_indices_[i] = uint16_t(i);
         }
+        hud_ = getenv("KF4_VITA_HUD") && atoi(getenv("KF4_VITA_HUD")) != 0;
+        for (uint32_t i = 0; hud_ && i < HUD_BUFFERS; i++) {
+            hud_vertices_[i] = static_cast<uint8_t *>(
+                gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, HUD_VERTICES * PRIM_VERTEX, SCE_GXM_MEMORY_ATTRIB_READ));
+            hud_ = hud_vertices_[i] != nullptr;
+        }
+        port_hud = hud_;
         if (!make_vertex_programs()) {
             return false;
         }
@@ -1170,8 +1234,14 @@ public:
             }
             begin_scene(slot);
         }
+        if (hud_ && (open_ == slot || slot != shown_)) {
+            hud_frames_++; // (the game drew into the buffer on the screen, or put the other one there)
+        }
         if (open_ == slot) {
             end_scene();
+        }
+        if (hud_) {
+            hud_sample();
         }
         if (slot != shown_) {
             DisplayData d = {screens_[slot].pixels};
@@ -2512,7 +2582,7 @@ private:
                 memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
             }
             stream(v);
-            checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
+            checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
                     "sceGxmDraw (a picture into a frame)");
             drawn = true;
         }
@@ -2563,7 +2633,7 @@ private:
                 memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
             }
             stream(v);
-            checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
+            checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
                     "sceGxmDraw (a buffer's copy)");
         }
         texture_set_ = false; // (b is gone)
@@ -2755,7 +2825,7 @@ private:
             }
             memcpy(v, hold_.base + h.at, size_t(h.count) * PRIM_VERTEX);
             stream(v);
-            checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, h.count),
+            checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, h.count),
                     "sceGxmDraw (primitives kept)");
             counts_.prim_batches++;
         }
@@ -2846,6 +2916,9 @@ private:
             if (proof) {
                 sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED);
             }
+            if (hud_ && !hud_hide_) {
+                hud_draw();
+            }
         }
         scene_serial_++;
         notify_want_[prim_arena_] = uint32_t(scene_serial_);
@@ -2883,6 +2956,134 @@ private:
             ending_ = false;
         }
         counts_.us_scene += now_us() - t0;
+    }
+
+    // ---- The counts on the screen (KF4_VITA_HUD=1; docs/port/VITA.md, "The counts on the screen") ----
+    // Four lines over the picture's top right corner, each the average of the second before: the frames shown a second
+    // and the time a vblank took; the chip's draw calls a frame; the game's loops for each millisecond its thread was
+    // at work, and that work for one loop; the DMA thread's work for one frame, which is the frame drawn. A frame is a
+    // vblank at which the game had drawn into the buffer on the screen. The text is the last draw of every scene of a
+    // screen's (the game goes back to a frame after drawing into its other buffers, and the scene open at the vblank is
+    // often not the frame's), so a frame the game reads back has it too, and it is left out while a picture is about
+    // to be written (hud_hide_: --dump-frames compares them). It moves a pixel a second, for a screen that keeps what stays on it.
+    struct HudAt {
+        uint32_t us = 0, frames = 0, vblanks = 0, draws = 0, game_idle = 0, dma_work = 0;
+    };
+
+    void hud_quad(std::vector<uint8_t> &out, float x0, float y0, float x1, float y1, const uint8_t *colour) {
+        if (out.size() + 6 * PRIM_VERTEX > size_t(HUD_VERTICES) * PRIM_VERTEX) {
+            return;
+        }
+        // (pixels of the screen to the view's clip space: the frame's edges are at 1 across, the screen's down)
+        const float cx0 = (x0 - SCREEN_W / 2.0f) / (view_w_ / 2.0f), cx1 = (x1 - SCREEN_W / 2.0f) / (view_w_ / 2.0f);
+        const float cy0 = 1.0f - 2.0f * y0 / SCREEN_H, cy1 = 1.0f - 2.0f * y1 / SCREEN_H;
+        const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+        size_t at = out.size();
+        out.resize(at + 6 * PRIM_VERTEX);
+        for (int i = 0; i < 6; i++) {
+            float f[7] = {corner[i][0] ? cx1 : cx0, corner[i][1] ? cy1 : cy0, 0.0f, 1.0f, 0, 0, 1};
+            memcpy(&out[at + i * PRIM_VERTEX], f, sizeof(f));
+            memcpy(&out[at + i * PRIM_VERTEX + 28], colour, 4);
+        }
+    }
+
+    // The lines as triangles, in the next of the buffers (the chip may still be reading the one before)
+    void hud_write(const char lines[HUD_LINES][48]) {
+        const float scale = 2.0f, advance = 6 * scale, line = 9 * scale;
+        const uint8_t black[4] = {0, 0, 0, 255}, grey[4] = {205, 205, 205, 255};
+        size_t longest = 0;
+        for (uint32_t l = 0; l < HUD_LINES; l++) {
+            longest = std::max(longest, strlen(lines[l]));
+        }
+        // (the top right corner: the game's own gauges are on the left)
+        const float left = float(SCREEN_W) - 14.0f - float(longest) * advance - float(hud_moves_ % 16);
+        const float top = 14.0f + float((hud_moves_ / 16) % 8);
+        hud_moves_++;
+        hud_text_.clear();
+        hud_quad(hud_text_, left - 6, top - 6, left + float(longest) * advance + 4, top + HUD_LINES * line + 2, black);
+        for (uint32_t l = 0; l < HUD_LINES; l++) {
+            for (size_t n = 0; lines[l][n]; n++) {
+                const char *rows = nullptr;
+                for (const HudGlyph &g : hud_font) {
+                    if (g.c == lines[l][n]) {
+                        rows = g.rows;
+                    }
+                }
+                if (!rows) {
+                    continue;
+                }
+                const float x = left + float(n) * advance, y = top + float(l) * line;
+                for (int r = 0; r < 7; r++) {
+                    for (int c = 0; c < 5; c++) { // (a row's lit pixels, each stretch of them one rectangle)
+                        if (rows[r * 5 + c] != '#') {
+                            continue;
+                        }
+                        int from = c;
+                        while (c + 1 < 5 && rows[r * 5 + c + 1] == '#') {
+                            c++;
+                        }
+                        hud_quad(hud_text_, x + from * scale, y + r * scale, x + (c + 1) * scale, y + (r + 1) * scale, grey);
+                    }
+                }
+            }
+        }
+        hud_buffer_ = (hud_buffer_ + 1) % HUD_BUFFERS;
+        memcpy(hud_vertices_[hud_buffer_], hud_text_.data(), hud_text_.size());
+        hud_count_ = uint32_t(hud_text_.size() / PRIM_VERTEX);
+    }
+
+    // A vblank: once a second, the lines made again from what the second held
+    void hud_sample() {
+        HudAt now;
+        now.us = port_hud_us();
+        now.frames = hud_frames_;
+        now.vblanks = uint32_t(vblanks_);
+        now.draws = draw_calls;
+        now.game_idle = port_hud_game_idle_us;
+        now.dma_work = port_hud_dma_work_us;
+        if (!hud_started_) {
+            hud_started_ = true;
+            hud_before_ = now;
+            return;
+        }
+        const HudAt &b = hud_before_;
+        const uint32_t us = now.us - b.us, frames = now.frames - b.frames, vblanks = now.vblanks - b.vblanks;
+        if (us < 1000000) {
+            return;
+        }
+        char lines[HUD_LINES][48];
+        snprintf(lines[0], sizeof(lines[0]), "FPS %.1f  VBLANK %.1f MS", double(frames) * 1e6 / us,
+                 vblanks ? us / 1000.0 / vblanks : 0.0);
+        if (frames) {
+            // (the game's thread at work: not asleep until a vblank, not in the port's waits for the DMA thread)
+            const uint32_t idle = now.game_idle - b.game_idle;
+            const double work_ms = idle < us ? (us - idle) / 1000.0 : 0.0;
+            snprintf(lines[1], sizeof(lines[1]), "DRAW CALLS %u", unsigned((now.draws - b.draws) / frames));
+            snprintf(lines[2], sizeof(lines[2]), "LOGIC %.3f LOOPS/MS (%.1f MS)", work_ms > 0 ? frames / work_ms : 0.0,
+                     work_ms / frames);
+            snprintf(lines[3], sizeof(lines[3]), "FRAME DRAW %.1f MS", (now.dma_work - b.dma_work) / 1000.0 / frames);
+        } else {
+            snprintf(lines[1], sizeof(lines[1]), "DRAW CALLS -");
+            snprintf(lines[2], sizeof(lines[2]), "LOGIC -");
+            snprintf(lines[3], sizeof(lines[3]), "FRAME DRAW -");
+        }
+        hud_before_ = now;
+        hud_write(lines);
+    }
+
+    // In the scene that is open, a screen's: the lines
+    void hud_draw() {
+        Setup s;
+        s.draw = true;
+        s.screen = open_;
+        s.blend = SCE_GXM_COLOR_MASK_ALL;
+        if (!hud_count_ || !apply(s, prim_program_, 0)) {
+            return;
+        }
+        stream(hud_vertices_[hud_buffer_]);
+        // (not one of the draw calls counted)
+        checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, hud_count_),
+                "sceGxmDraw (the counts)");
     }
 
     // Black over what a draw left beside the game's frame (the chip clips whole tiles, not the view's edge)
@@ -2933,7 +3134,7 @@ private:
         }
         apply(s, prim_program_, 0);
         stream(v - 12 * PRIM_VERTEX);
-        checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, count),
+        checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, count),
                 "sceGxmDraw (the bars)");
     }
 
@@ -2958,7 +3159,7 @@ private:
         sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
         sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
         stream(v);
-        checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
+        checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
                 "sceGxmDraw (the stencil's clear)");
         // (the scene's state is no longer what the last draw set)
         last_vertex_ = nullptr;
@@ -3687,7 +3888,7 @@ private:
             return;
         }
         stream(first);
-        checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, count),
+        checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, count),
                 "sceGxmDraw (primitives)");
         if (water_now_ && open_ < SCREENS && water_batches_.size() < 8) {
             water_batches_.push_back({first, count, prim_setup_});
@@ -4112,7 +4313,7 @@ private:
                 lap(at, 5);
                 PORT_STAGE(ST_DRAW);
                 stream(g.vertices);
-                checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                                    g.indices + run.first_index, run.index_count),
                         "sceGxmDraw (a mesh)");
                 counts_.runs++;
@@ -4294,7 +4495,7 @@ private:
                     continue;
                 }
                 stream(b.first);
-                checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, b.count),
+                checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, b.count),
                         "sceGxmDraw (is the water seen?)");
                 vis_[open_].asked = true;
             }
@@ -4824,7 +5025,7 @@ private:
                     counts_.vertex_uniforms++;
                     PORT_STAGE(ST_DRAW);
                     stream(g.vertices);
-                    checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                    checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                                        g.indices + run.first_index, run.index_count),
                             "sceGxmDraw (a skinned mesh)");
                     counts_.runs++;
@@ -4866,6 +5067,15 @@ private:
     unsigned int outcomes_ = 0;
     int notice_kind_ = 0, notice_left_ = 0;
     uint8_t bar_colour_[4] = {0, 0, 0, 255};
+    // the counts on the screen (hud_sample)
+    bool hud_ = false, hud_started_ = false;
+    uint8_t *hud_vertices_[HUD_BUFFERS] = {};
+    std::vector<uint8_t> hud_text_;
+    uint32_t hud_buffer_ = 0, hud_count_ = 0, hud_frames_ = 0, hud_moves_ = 0;
+    HudAt hud_before_;
+public:
+    bool hud_hide_ = false; // a picture of the screen is about to be written
+private:
     uint32_t *vis_base_ = nullptr;
     Vis vis_[SCREENS];
     std::vector<WaterBatch> water_batches_;
@@ -5019,6 +5229,12 @@ extern "C" void vita_gs_read_fifo(void *dst, uint32_t qwords) {
 extern "C" void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank) {
     (void)vblank;
     renderer->vsync(privileged);
+}
+
+extern "C" void vita_gs_hud_hide(int hide) {
+    // (KF4_VITA_HUD=2: in the pictures written too, to see them as the screen has them)
+    static const bool always = getenv("KF4_VITA_HUD") && atoi(getenv("KF4_VITA_HUD")) == 2;
+    renderer->hud_hide_ = hide != 0 && !always;
 }
 
 extern "C" void vita_gs_read_screen(uint32_t *rgba) {

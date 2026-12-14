@@ -517,6 +517,9 @@ static void vblank_start(void) {
             uint32_t float_mode = port_host_float_begin();
 
             PORT_GAME_STAGE_IN(GST_VBLANK);
+#ifdef __vita__
+            uint32_t hud_from = port_hud ? port_hud_us() : 0;
+#endif
 
             port_dmac_game_sleeps(1);
             port_video_wait(due);
@@ -524,6 +527,11 @@ static void vblank_start(void) {
             port_host_float_end(float_mode);
             port_dmac_game_sleeps(0);
             PORT_GAME_STAGE_OUT();
+#ifdef __vita__
+            if (port_hud) {
+                port_hud_game_idle_us += port_hud_us() - hud_from;
+            }
+#endif
         }
     } else {
         port_video_vblank(vblank_count, port_wall_seconds());

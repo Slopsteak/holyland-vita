@@ -583,6 +583,19 @@ as `NAME=value` options of `vita_run.sh`:
 - `KF4_VITA_GS_PACE=N`: every N vblanks, the ms a vblank took; with `--stats` also the DMA thread's ms in
   `port_gs_gif`, in naming uploads and in VU1, the game thread's wait for it, the packets by path, and the DMA thread's
   whole work by kind (VIF1's transfers, GIF's, calls from the game, the GS's vsync).
+- `KF4_VITA_HUD=1`: the counts on the screen, four lines in the top right corner, each the average of the second
+  before (`Renderer::hud_sample`, `port/include/port/stage.h`). `tools/vita_run.sh` turns them on in every run with
+  options; `VITA_HUD=0` leaves them out.
+  - `FPS`: frames shown a second, a frame being a vblank at which the game had drawn into the buffer on the screen;
+    `VBLANK`: the ms a vblank took (16.7 is full speed).
+  - `DRAW CALLS`: the chip's draw calls a frame (`sceGxmDraw`; the counts' own draw is not one of them).
+  - `LOGIC`: the game's loops for each ms its thread was at work, and that work for one loop. At work is not asleep
+    until a vblank and not in the port's waits for the DMA thread; the game's own loops on a DMA channel count as work.
+  - `FRAME DRAW`: the DMA thread's work for one frame, which is the frame drawn: VIF1, VU1, the GIF and the renderer.
+  - The text is drawn into the frame, as the last draw of each of a screen's scenes, so a frame the game reads back
+    has it. It is left out of the frames drawn in the 12 vblanks before `--dump-frames` writes a picture, so pictures
+    compare as without it (16 maps' did); `KF4_VITA_HUD=2` leaves it in them. It moves a pixel a second, for the OLED.
+  - Its cost: a clock read at each of the threads' waits, and one draw call of some thousands of small triangles.
 - `KF4_VITA_GS_KEEP=0`: every run's registers written one by one, its set-up made from them, and a draw's meshes
   fetched and tested one by one ("Set-ups kept").
 - `KF4_VITA_STAGES=N`: from vblank N, where the DMA thread's and the game thread's time goes, sampled ("Where the DMA

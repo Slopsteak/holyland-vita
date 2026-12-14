@@ -5601,6 +5601,11 @@ private:
     }
 
     // ---- The native draws -----------------------------------------------------------------------------
+    // A map vertex's alpha as the GS gets it: VU1 holds it to 255 at most and the GIF takes the low byte of what is
+    // left. Some floors have alphas below 0 (map 0's square, -300 to -1550): the PS2 shows them by that low byte, and
+    // held to 0 the alpha test left the whole floor out
+    static uint8_t mesh_alpha(int32_t a) { return uint8_t(std::min(a, 255) & 0xFF); }
+
     // A mesh in the chip's memory: 28 bytes a vertex (position and w, normal and wave, S and T, colour), its
     // triangles as 16-bit numbers, and its runs: the batches in a row that write the same registers, one draw each
     GpuMesh &mesh_of(const RdMeshData &m) {
@@ -5647,7 +5652,7 @@ private:
             float st[2] = {float(v[8]), float(v[9])};
             uint8_t col[4];
             for (int k = 0; k < 4; k++) {
-                col[k] = uint8_t(std::min(std::max(v[12 + k], 0), 255));
+                col[k] = k == 3 ? mesh_alpha(v[15]) : uint8_t(std::min(std::max(v[12 + k], 0), 255));
             }
             memcpy(out, pos, 8);
             memcpy(out + 8, nrm, 8);
@@ -5677,7 +5682,7 @@ private:
                 const int32_t *v = &m.vertices[size_t(b.first + k) * 16];
                 run.add(0, float(v[0]), float(v[1]), float(v[2]));
                 run.add_w(float(v[3]));
-                const uint8_t a = uint8_t(std::min(std::max(v[15], 0), 255));
+                const uint8_t a = mesh_alpha(v[15]);
                 run.amin = std::min(run.amin, a);
                 run.amax = std::max(run.amax, a);
             }

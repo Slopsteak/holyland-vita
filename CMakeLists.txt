@@ -396,6 +396,8 @@ if(KF4_VITA)
     target_sources(kf4_port PRIVATE port/platform/vita.c)
     target_link_libraries(kf4_port PUBLIC SceSysmem_stub SceKernelModulemgr_stub ScePower_stub SceAudio_stub SceCtrl_stub
                           SceTouch_stub)
+    # (vita.c's __wrap___sfp: the C library's table of open files, which its own build there does not lock)
+    target_link_options(kf4_port PUBLIC "LINKER:--wrap=__sfp")
     # The Vita's renderer (port/gs/vita/vita_gs.cpp): the GS's input drawn through GXM, with the GIF front end, the
     # texture store and the native draws' records the PC renderer uses (none of which needs Vulkan). Its shaders are
     # compiled on the Vita by the system's own compiler module through vitaShaRK.

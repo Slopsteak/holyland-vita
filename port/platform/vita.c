@@ -357,3 +357,26 @@ int port_vita_segment(int index, uintptr_t *start, uintptr_t *end) {
     *end = *start + info.segments[index].memsz;
     return 1;
 }
+
+/* Two threads opening a file at once. The C library takes a FILE for fopen from a table of its own (__sfp), between a
+   lock and an unlock that its build for the Vita has as nothing at all: two threads there together were given the same
+   FILE, and each read the other's file or closed it under the other's feet. It stopped the game once, a shader's file
+   being read while a save was, and the run after found the save "not a quick save". This is called in its place (the
+   linker's --wrap, CMakeLists.txt), one thread at a time. */
+#include <stdatomic.h>
+
+struct _reent;
+FILE *__real___sfp(struct _reent *r);
+FILE *__wrap___sfp(struct _reent *r);
+
+FILE *__wrap___sfp(struct _reent *r) {
+    static atomic_flag taken = ATOMIC_FLAG_INIT;
+    FILE *file;
+
+    while (atomic_flag_test_and_set_explicit(&taken, memory_order_acquire)) {
+        sceKernelDelayThread(50);
+    }
+    file = __real___sfp(r);
+    atomic_flag_clear_explicit(&taken, memory_order_release);
+    return file;
+}

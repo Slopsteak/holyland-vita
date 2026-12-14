@@ -1454,16 +1454,23 @@ index b2eb16e2ec86377ea0df1ae412d01092e8c1facb..a4c733caa329f90ce87f26c68c50b991
      s32 size;                       /* 0x08 */
      s32 unk0C;                      /* 0x0C */
 diff --git a/src/game/core/load_buffer.c b/src/game/core/load_buffer.c
-index 26c8e1a0c1ad74429ae52b9eab1bda87299cc02a..88494046cf28be3811e2c4b9898f0769c67807e5 100644
+index 26c8e1a0c1ad74429ae52b9eab1bda87299cc02a..f1e020fe5d4efea4fe138e11cb559a252f2a2bcb 100644
 --- a/src/game/core/load_buffer.c
 +++ b/src/game/core/load_buffer.c
-@@ -3,6 +3,3 @@
+@@ -1,8 +1,8 @@
+ /* The area the game loads its files into, which is also its sound heap. */
+ #include "common.h"
  
- /* 0x249680 the file-load buffer; the sound heap starts at its 64-byte boundary */
- char file_load_buffer[0x100000] = { 0 };
+-/* 0x249680 the file-load buffer; the sound heap starts at its 64-byte boundary */
+-char file_load_buffer[0x100000] = { 0 };
 -
 -/* sound_heap_base names the heap's base byte: ((u32)sound_heap_base >> 6) << 6 is file_load_buffer */
 -asm(".globl sound_heap_base\nsound_heap_base = file_load_buffer + 0x3F\n");
++/* 0x249680 the file-load buffer; the sound heap starts at its 64-byte boundary.
++   PC: on that boundary here too. The game builds DMA packets in it (Splash_BuildImagePacket, 0x80000 in) and rounds
++   their parts up to 16 bytes by the address: where a compiler puts a char array anywhere (ARM; x86-64 puts a large
++   array on 16 bytes), the palette's packet came 8 bytes late and the GIF read the rest of the transfer as one packet. */
++char file_load_buffer[0x100000] __attribute__((aligned(64))) = { 0 };
 diff --git a/src/game/core/memory.c b/src/game/core/memory.c
 index 87d9fcc2e8e56dd151bd6ddcf536c673f930537d..1dc5fded58df11232978094805f663b1e4fb124b 100644
 --- a/src/game/core/memory.c

@@ -272,7 +272,7 @@ every other game frame.
 
 `tools/vita_tour.py` loads a made-up quick save at each map's start, on the Vita and on this computer, and puts the two
 pictures side by side (`VITA_IP=<address> tools/vita_tour.py --out <folder outside the repository> --disc <image>`; on
-macOS `--exe out/macos-clang/kf4`). All 64 maps load one after another, the heap staying near 63 MB, and 63 of the
+macOS `--exe out/macos-clang/kf4`). All 64 maps load one after another, the heap staying near 63 MB, and the
 pictures are this computer's: a mean difference of 0.6 to 2.7 of 255 a channel against paraLLEl-GS (the first 22 maps)
 and the PC renderer (the others); map 35's lava floor moves between the two (4.6). What the tour found:
 
@@ -281,12 +281,19 @@ and the PC renderer (the others); map 35's lava floor moves between the two (4.6
   (`GsDraw_CopyFrame`, also the MP drain's tint and a map change's fade). The copy's TRXPOS has bit 60 set, the order
   the pixels are copied in, and the renderer took only a TRXPOS of 0 for a frame's copy: the grid read memory nothing
   had been uploaded to. `--stats` counts the copies of a frame it does not make.
-- **Map 38 (The Dark Sanctuary) arrived at by a made-up save or `--teleport` sends a texture packet 8 bytes out of step**,
-  on every host: after an IMAGE of 4096 qwords, 8 bytes of zero and then the next tag. Path 2 reads what follows as a
-  tag of 19589 loops and takes everything after it for its data; the PC renderer shows black there, the Vita's draws
-  the garbage, paraLLEl-GS does not come back from it, and the next quick load never ends (`sceGsExecStoreImage` waits
-  for a FINISH that was taken as data). Not looked into further: where the 8 bytes come from, and whether walking into
-  the map does the same. The tour loads map 38 last.
+- **Map 38 (The Dark Sanctuary) was garbage, and a quick load asked for there never ended**, on the Mac as on the Vita.
+  Its start shows a message picture ("Nobody may pass here until the Dark one awakens..."), as every sign in the game
+  does: `Splash_BuildImagePacket` builds the picture's upload 0x80000 into `file_load_buffer` and rounds the palette's
+  packet up to 16 bytes **by its address**. The PS2's linker has that buffer on a 64-byte boundary (0x249680); a
+  compiler for ARM puts a `char` array anywhere, and here it was 8 bytes off one (x86-64 puts a large array on 16
+  bytes, which is why Linux and Windows never showed it). So the palette's packet came 8 bytes late, the DMAC started
+  the transfer 8 bytes early (it drops an address's low four bits), and path 2 read what followed the picture as a tag
+  of 19589 loops and took everything after it for its data: the PC renderer showed black, the Vita's drew the garbage,
+  paraLLEl-GS did not come back from it, and the next load's `sceGsExecStoreImage` waited for a FINISH that had been
+  taken as data. The buffer has its alignment now (`patches/game/core.patch`, `core/load_buffer.c`), and the DMAC says
+  so when a tag names an address off a quadword (`[dma] channel N: the tag at ... names ..., which is not on a
+  quadword`): that is a global the game means to be on 16 bytes, to be given the alignment in a patch. None was said
+  through the title and maps 0, 14 and 37 to 40 after it; the menus and the rest of the game were not watched for it.
 - The Mac's scene renderer makes no pipelines in a headless run (`Failed to create graphics pipeline`): the tour's
   reference is `--renderer pc`, or `gs`.
 

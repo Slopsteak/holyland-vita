@@ -113,10 +113,6 @@ def main():
     if args.maps:
         wanted = {int(n) for n in args.maps.split(",")}
         numbers = [n for n in numbers if n in wanted]
-    # Map 38 comes last: a quick load asked for there never ends, on any host. Arriving at its start by a made-up save
-    # (or --teleport) sends a texture packet 8 bytes out of step, which the GIF's path 2 reads as a tag of 19589 loops
-    # that never ends, and the next load's sceGsExecStoreImage waits for a FINISH that is taken as its data (2026-12-13).
-    numbers = [n for n in numbers if n != 38] + [n for n in numbers if n == 38]
     names = mt.map_names()
     base_path, _ = mt.make_base(args.exe, args.disc, out, None)
     base = mt.read_base(base_path)

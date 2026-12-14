@@ -222,6 +222,19 @@ static uint32_t run_chain(int channel, int value) {
         uint32_t address = tag[1] & 0xFFFFFFF0u;
         int end = 0;
 
+        /* an address off a quadword: the DMAC starts the transfer at the quadword it is in, so the game meant a buffer
+           on a 16-byte boundary and it is not on one here (a global the PS2's linker put there: give it the alignment
+           in a patch, as core/load_buffer.c has) */
+        if ((tag[1] & 0xF) != 0 && (id == TAG_REF || id == TAG_REFS || id == TAG_REFE || id == TAG_NEXT || id == TAG_CALL)) {
+            static int said;
+
+            if (said < 4) {
+                said++;
+                fprintf(stderr, "[dma] channel %d: the tag at %08x names %08x, which is not on a quadword\n", channel, tadr,
+                        tag[1]);
+            }
+        }
+
         if (channel == 1 && (value & CHCR_TTE)) {
             port_vif1_feed(tag + 2, 2); /* the tag's upper half is VIF codes */
         }

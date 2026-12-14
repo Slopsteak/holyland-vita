@@ -71,6 +71,11 @@ as x86's: "integer division by zero at ...: the PS2 stops at this division too".
   fixed address) are off there and say so (`port/platform/savestate.c`). Quick saves work. Save states could come
   back by starting the game again without ASLR (`posix_spawn`'s `_POSIX_SPAWN_DISABLE_ASLR`, which works for an
   unsigned or ad hoc signed program).
+- A global the game sends by DMA has to be on 16 bytes, as the PS2's linker had it. x86-64 puts every large array
+  there; arm64 puts a `char` array anywhere, and `file_load_buffer` was 8 bytes off: every sign's and message's
+  picture (`msg/*.tm2`) went out as a broken packet, and a load after one never ended (found at map 38's start on
+  2026-12-13, `docs/port/VITA.md`, "Every map"). It is aligned in its patch, and the DMAC prints `[dma] ... not on a
+  quadword` for any other.
 - `port/platform/kernel.c`'s `signal` (a semaphore's) is named `kernel_sema_signal` on macOS: macOS's `<stdlib.h>`
   declares the C library's.
 - Thread names: `pthread_setname_np(name)`, macOS's form (`port/platform/thread_name.c`).

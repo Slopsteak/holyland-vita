@@ -80,4 +80,7 @@ if [ -z "${VITA_LEAVE:-}" ]; then
     echo "KF4_VITA_WAIT=1" > "$work/wait.txt"
     send "$work/wait.txt" data/holyland/run.txt
     say "launch $title"
+    # (the app reads run.txt a few seconds after its launch: a run started before then would have its own run.txt read
+    # by this launch or lose it, and wait its whole limit for a log that never comes)
+    sleep 8
 fi

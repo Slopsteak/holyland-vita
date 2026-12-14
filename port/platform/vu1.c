@@ -1242,11 +1242,59 @@ static int check_report(const char *what, unsigned index, uint64_t hle, uint64_t
     return 1;
 }
 
+/* Program 0x276: six pairs that kick the packet at TOP (xtop vi05; nop; xgkick vi05; nop; nop with the E bit;
+   nop). Every register packet of the game's goes through it (Packet_EndGsRegisters), and with them every native
+   draw's mark: some hundreds of runs a frame, which cost the interpreter 5 us each on a Vita, most of it getting
+   started. Here is what it leaves, written out: VI05, the packet kicked at the third pair's cycle, six cycles and
+   the drain's 64, the program counter after the pair that follows the E bit's. Nothing may be in flight (the
+   interpreter would settle it on the way). --vu1 check compares the two as for the other programs. */
+static int hle_276;
+
+static int recognise_276(void) {
+    int n;
+
+    for (n = 0; n < 6; n++) {
+        const VuInsn *in = &code[0x276 + n];
+
+        if (in->uop != U_NOP || in->ebit != (n == 4) || in->lop != (n == 0 ? L_XTOP : n == 2 ? L_XGKICK : L_NOP)) {
+            return 0;
+        }
+    }
+    return code[0x276].lt == 5 && code[0x278].ls == 5;
+}
+
+static uint64_t hle_276_run(uint32_t pc, uint32_t top) {
+    ViWrite *write;
+
+    if (pc != 0x276 || vu.q_pending || vu.p_pending || vu.flag_count) {
+        return 0;
+    }
+    memset(vu.vi_writes, 0, sizeof(vu.vi_writes));
+    write = &vu.vi_writes[vu.vi_write_count++ & 7];
+    write->cycle = vu.cycle;
+    write->reg = 5;
+    write->flag_read = 0;
+    write->old = vu.vi[5];
+    vu.vi[5] = (uint16_t)top;
+    vu.cycle += 2;
+    vu1_xgkick(vu.vi[5]);
+    vu.cycle += 4 + 64;
+    vu.next_due = UINT64_MAX;
+    vu.pc = 0x27C;
+    return 6;
+}
+
 /* --vu1 hle: the run done by the HLE of the program at pc, if there is one and it takes it (the
    pairs the interpreter would have run), or 0 */
 static uint64_t hle_try(uint32_t pc, uint32_t top) {
     uint64_t pairs = 0;
 
+    if (hle_276 && pc == 0x276) {
+        pairs = hle_276_run(pc, top);
+        if (pairs) {
+            return pairs;
+        }
+    }
     if (hle_000) {
         pairs = vu1_hle_run(&vu, data, pc, top);
     }
@@ -1391,6 +1439,7 @@ static void run(uint32_t pc, uint32_t top, uint32_t itop) {
         hle_280 = vu1_hle_280_recognise(micro);
         hle_5a0 = vu1_hle_5a0_recognise(micro);
         hle_700 = vu1_hle_700_recognise(micro);
+        hle_276 = recognise_276();
     }
     fesetround(port_vu1_round_nearest ? FE_TONEAREST : FE_TOWARDZERO);
 #if VU_DAZ

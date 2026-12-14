@@ -16,6 +16,7 @@
 #include "port/host.h"
 #include "port/platform.h"
 #include "port/savestate.h"
+#include "port/stage.h"
 
 #define VU1_QWORDS 1024
 
@@ -150,7 +151,7 @@ static void do_unpack(void) {
     uint32_t address = vif.code & 0x3FF;
     const uint8_t *bytes = (const uint8_t *)pending;
     uint8_t *vu_data = port_vu1_data();
-    uint32_t written, read = 0, vectors;
+    uint32_t written, read = 0, vectors, block = 0, in_block = 0;
     uint32_t cl = vif.cl, wl = vif.wl;
     int hashing;
 
@@ -164,16 +165,39 @@ static void do_unpack(void) {
         PORT_TODO("VIF1 UNPACK with WL 0");
         return;
     }
-    vectors = unpack_vectors_read(num);
     hashing = port_options.frame_rate > 30 && (address & (VU1_QWORDS - 1)) >= 0x80; /* (port_frame_interp()) */
-    for (written = 0; written < num; written++) {
-        uint32_t block = written / wl, in_block = written % wl;
-        uint32_t qaddr = cl >= wl ? address + block * cl + in_block : address + written;
-        uint32_t *dest = (uint32_t *)(vu_data + (qaddr & (VU1_QWORDS - 1)) * 16);
-        uint32_t row_index = in_block < 3 ? in_block : 3;
-        int has_data = cl >= wl || in_block < cl;
+    /* Whole quadwords as they are (V4-32, no mask, no mode, every quadword written in turn): a copy. Nearly all of
+       the game's are, and the loop below divides twice a quadword, which a CPU without a divide instruction (a
+       Vita's) does in a library call: a model's fixed block of 28 quadwords took it about 10 us. */
+    if (vn == 3 && vl == 0 && !masked && vif.mode != 1 && vif.mode != 2 && cl == wl && !hashing) {
+        uint32_t first = address & (VU1_QWORDS - 1);
+
+        if (first + num <= VU1_QWORDS) {
+            memcpy(vu_data + first * 16, bytes, (size_t)num * 16);
+        } else {
+            for (written = 0; written < num; written++) {
+                memcpy(vu_data + ((address + written) & (VU1_QWORDS - 1)) * 16, bytes + written * 16, 16);
+            }
+        }
+        return;
+    }
+    vectors = unpack_vectors_read(num);
+    for (written = 0; written < num; written++, in_block++) {
+        uint32_t qaddr;
+        uint32_t *dest;
+        uint32_t row_index;
+        int has_data;
         uint32_t value[4];
         int f;
+
+        if (in_block == wl) { /* (written / wl and written % wl, counted) */
+            in_block = 0;
+            block++;
+        }
+        qaddr = cl >= wl ? address + block * cl + in_block : address + written;
+        dest = (uint32_t *)(vu_data + (qaddr & (VU1_QWORDS - 1)) * 16);
+        row_index = in_block < 3 ? in_block : 3;
+        has_data = cl >= wl || in_block < cl;
 
         /* Filling (CL < WL): the qwords past CL in each cycle take no data of their own. They are
            written as if they unpacked the next vector, without using it up, masks and mode as usual
@@ -258,10 +282,15 @@ static void start_vu1(int cont) {
         vif.dbf = 1;
         vif.tops = (vif.base + vif.ofst) & 0x3FF;
     }
-    if (cont) {
-        port_vu1_continue(vif.top, vif.itop);
-    } else {
-        port_vu1_start(vif.code & 0xFFFF, vif.top, vif.itop);
+    {
+        PORT_STAGE_IN(ST_VU1);
+
+        if (cont) {
+            port_vu1_continue(vif.top, vif.itop);
+        } else {
+            port_vu1_start(vif.code & 0xFFFF, vif.top, vif.itop);
+        }
+        PORT_STAGE_OUT();
     }
 }
 
@@ -376,6 +405,7 @@ static void finish(void) {
 
 void port_vif1_feed(const uint32_t *words, size_t count) {
     size_t i = 0;
+    PORT_STAGE_IN(ST_VIF1);
 
     if (port_gs_capture_recording) {
         port_gs_capture_vif1(words, count);
@@ -439,6 +469,7 @@ void port_vif1_feed(const uint32_t *words, size_t count) {
             }
         }
     }
+    PORT_STAGE_OUT();
 }
 
 int port_vif1_path3_masked(void) {

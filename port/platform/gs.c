@@ -44,6 +44,7 @@ void *port_gs_backend_context(void);
 #ifdef KF4_HAVE_VITA_GS
 #include "vita_gs.h" /* the PS Vita's renderer (port/gs/vita/, docs/port/VITA.md) */
 #endif
+#include "port/stage.h"
 
 #ifdef KF4_HAVE_PARALLEL_GS
 /* The name of the first key or mouse button an action is bound to, "" when none (main thread) */
@@ -286,6 +287,9 @@ static void open_backend(void *unused) {
 #ifdef KF4_HAVE_VITA_GS
     /* the Vita's renderer takes every native kind: VU1 emulates none of them there */
     have_vita = vita_gs_open();
+    if (have_vita) {
+        vita_gs_timed(port_options.stats);
+    }
     if (have_vita && !port_options.native_draw_forced) {
         port_options.native_draw = PORT_ND_ACCEPTED; /* (the default on a Vita: --native-draw off or a list changes it) */
     }
@@ -785,6 +789,7 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
     uint64_t start = port_options.stats ? port_ticks() : 0;
     uint32_t ee_address = 0;
     const void *original = data; /* (as it is in EE RAM: the widescreen's copy may be without its IMAGE data) */
+    PORT_STAGE_IN(ST_GIF);
 
     image_run_count = 0;
     noting_image_runs = (have_pc || have_vita) && known_uploads_wanted() && ee_ram_address_of(data, bytes, &ee_address);
@@ -850,9 +855,11 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
     if (have_vita && image_run_count != 0) {
         size_t named_bytes = 0;
         uint64_t t0 = port_options.stats ? port_ticks() : 0;
-        const void *named = pcr_known_uploads_rewrite_from(data, original, bytes, ee_address, image_runs, image_run_count,
-                                                           &named_bytes);
+        const void *named;
 
+        PORT_STAGE(ST_NAMING);
+        named = pcr_known_uploads_rewrite_from(data, original, bytes, ee_address, image_runs, image_run_count, &named_bytes);
+        PORT_STAGE(ST_GIF);
         vita_naming_ticks += port_options.stats ? port_ticks() - t0 : 0;
         t0 = port_options.stats ? port_ticks() : 0;
         vita_gs_gif(path, named, named_bytes);
@@ -874,6 +881,7 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
     if (path != 3 && !gif_paths[path].in_packet) {
         port_gif_path3_poll();
     }
+    PORT_STAGE_OUT();
 }
 
 void port_gs_read_fifo(void *dst, uint32_t qwords) {

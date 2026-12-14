@@ -683,13 +683,6 @@ const uint32_t SLOTS = 8;
 #else
 const uint32_t SLOTS = 128; // (a power of two: the 24-bit serial wraps onto the same slot)
 #endif
-struct Slot {
-    uint32_t serial = 0;
-    std::vector<RdDraw> draws;
-    std::vector<uint32_t> first_mesh; // each draw's first in meshes
-    std::vector<std::shared_ptr<const RdMeshData>> meshes;
-    std::vector<RdCamera> cameras;
-};
 #ifdef __vita__
 // On a Vita the two threads meet at this lock some 1500 times a vblank at a full map, each time for a few words'
 // work, and a std::mutex that is held puts the other thread to sleep in the kernel: 1.8 ms a vblank at map 9
@@ -708,7 +701,19 @@ struct SlotsLock {
 #else
 using SlotsLock = std::mutex;
 #endif
-SlotsLock slots_lock; // (the game's thread writes the slot of its frame; the GS's reads older ones)
+// The game's thread writes the slot of its frame while the DMA thread reads older ones (rd_fetch, once a draw). Whoever
+// writes a slot holds slots_lock and then the slot's own; rd_fetch holds the slot's alone, so it waits only for a
+// write of the frame it reads, not for every rd_draw of the frame being built (on a Vita that wait was 1.8 ms a
+// vblank at a full map: the stage "the record fetched", docs/port/VITA.md).
+struct Slot {
+    uint32_t serial = 0;
+    std::vector<RdDraw> draws;
+    std::vector<uint32_t> first_mesh; // each draw's first in meshes
+    std::vector<std::shared_ptr<const RdMeshData>> meshes;
+    std::vector<RdCamera> cameras;
+    SlotsLock lock;
+};
+SlotsLock slots_lock;
 Slot slots[SLOTS];
 uint32_t serial = 0; // the frame's (24 bits in a handle)
 uint32_t frame_count = 0;
@@ -976,11 +981,14 @@ extern "C" uint64_t rd_begin_frame(void) {
         fflush(dump.f);
     }
     Slot &s = slots[serial % SLOTS];
-    s.serial = serial;
-    s.draws.clear();
-    s.first_mesh.clear();
-    s.meshes.clear();
-    s.cameras.clear();
+    {
+        std::lock_guard<SlotsLock> gs(s.lock);
+        s.serial = serial;
+        s.draws.clear();
+        s.first_mesh.clear();
+        s.meshes.clear();
+        s.cameras.clear();
+    }
     // meshes not asked for in a while leave the cache (a slot that still names one keeps it alive)
     if (frame_count % 64 == 0) {
 #ifdef __vita__
@@ -1023,6 +1031,7 @@ extern "C" void rd_consumer_frame(uint64_t value) {
 extern "C" uint32_t rd_camera(const RdCamera *c) {
     std::lock_guard<SlotsLock> g(slots_lock);
     Slot &s = slots[serial % SLOTS];
+    std::lock_guard<SlotsLock> gs(s.lock);
     if (!s.cameras.empty() && memcmp(&s.cameras.back(), c, sizeof(*c)) == 0) {
         return uint32_t(s.cameras.size() - 1);
     }
@@ -1041,6 +1050,7 @@ extern "C" uint64_t rd_draw(const RdDraw *d, const RdMesh *meshes, uint32_t coun
             return 0;
         }
     }
+    std::lock_guard<SlotsLock> gs(s.lock);
     uint32_t index = uint32_t(s.draws.size());
     s.draws.push_back(*d);
     s.draws.back().mesh_count = count;
@@ -1114,6 +1124,7 @@ extern "C" uint64_t rd_pass(const RdPass *p) {
     d.id[0] = p->pass;
     d.id[1] = p->site;
     d.id[2] = counts[p->site & 15]++;
+    std::lock_guard<SlotsLock> gs(s.lock);
     if (s.cameras.empty()) {
         s.cameras.push_back(RdCamera{}); // (a pass has no camera; rd_fetch takes one all the same)
     }
@@ -1129,8 +1140,8 @@ extern "C" uint64_t rd_pass(const RdPass *p) {
 
 bool rd_fetch(uint64_t value, RdDraw &draw, RdCamera &camera, std::vector<std::shared_ptr<const RdMeshData>> &meshes) {
     uint32_t want = uint32_t(value >> 32) & 0xFFFFFF, index = uint32_t(value);
-    std::lock_guard<SlotsLock> g(slots_lock);
-    const Slot &s = slots[want % SLOTS];
+    Slot &s = slots[want % SLOTS];
+    std::lock_guard<SlotsLock> g(s.lock);
     if (s.serial != want || index >= s.draws.size()) {
         rd_stats.lost++;
         return false;
@@ -1359,6 +1370,7 @@ extern "C" int rd_replay_record(uint32_t type, const void *data, size_t size) {
     }
     std::lock_guard<SlotsLock> g(slots_lock);
     Slot &s = slots[head.serial % SLOTS];
+    std::lock_guard<SlotsLock> gs(s.lock);
     if (s.serial != head.serial || head.first == 0) {
         s.serial = head.serial;
         s.draws.clear();

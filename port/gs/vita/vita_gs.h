@@ -16,6 +16,8 @@ extern "C" {
 
 /* Opens the screen and compiles the first shaders. 0: no renderer (the reason is in the log) */
 int vita_gs_open(void);
+/* --stats: the renderer times its parts (it reads the clock for nothing else) */
+void vita_gs_timed(int timed);
 void vita_gs_close(void);
 /* A GIF transfer, as port_gs_gif has it (with the known uploads named: port/gs/shared/known_uploads.h) */
 void vita_gs_gif(int path, const void *data, size_t bytes);

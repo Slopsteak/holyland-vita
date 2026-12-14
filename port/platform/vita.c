@@ -17,6 +17,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 
+#include "port/stage.h"
 #include "port/platform.h"
 #include "port/vita.h"
 
@@ -32,6 +33,7 @@ unsigned int sceUserMainThreadStackSize = HOST_STACK + FIBER_STACKS;
 #ifdef KF4_VITA_PROFILE
 static void profile_print(void);
 #endif
+static void stages_print(void);
 
 static char arg_text[4096];
 static char *args[MAX_ARGS + 1];
@@ -84,6 +86,7 @@ static void print_end(void) {
 #ifdef KF4_VITA_PROFILE
     profile_print();
 #endif
+    stages_print();
     port_vita_print_memory("at the end");
     fprintf(stderr, "[vita] end\n");
     /* The process ends here, before exit() gets to the C++ objects' destructors: the DMA thread still runs and uses
@@ -203,8 +206,78 @@ static void profile_vblank_passed(void) { /* KF4_PROFILE_FROM=N: from that vblan
 }
 #endif
 
+/* KF4_VITA_STAGES=<from vblank> (port/stage.h): a thread on the third core reads what the DMA thread and the game's
+   thread are at every 0.1 ms, and the end of the run prints each part's share and its ms a vblank. */
+volatile unsigned char port_stage_dma, port_stage_game;
+static const char *const dma_stage_names[ST_COUNT] = {
+    "waiting for work", "the DMA controller", "VIF1", "VU1", "the GIF's paths", "naming uploads", "the renderer's packet reader",
+    "native: record and matrices", "native: meshes found", "native: out-of-view tests", "native: register writes",
+    "native: set-up from the registers", "native: set-up given to the chip", "native: uniforms", "native: the draw call",
+    "skinned models, the rest", "primitives", "uploads and copies", "scenes begun and ended", "the GS's vsync",
+    "native: the record fetched", "native: the texture found", "native: the texture found again after an upload",
+    "native: a mesh out of view's registers"};
+static const char *const game_stage_names[GST_COUNT] = {"the game's code", "waiting for the DMA thread", "asleep until a vblank",
+                                                        "the sound chip"};
+static unsigned stage_counts[GST_COUNT][ST_COUNT], stage_vblank, stage_from, stage_first_vblank;
+static uint64_t stage_first_us;
+static volatile int stages_on;
+
+static int stage_thread(SceSize size, void *data) {
+    (void)size;
+    (void)data;
+    for (;;) {
+        unsigned dma = port_stage_dma, game = port_stage_game;
+
+        stage_counts[game < GST_COUNT ? game : 0][dma < ST_COUNT ? dma : 0]++;
+        sceKernelDelayThread(97);
+    }
+    return 0;
+}
+
+static void stages_print(void) {
+    unsigned total = 0, by_dma[ST_COUNT] = {0}, by_game[GST_COUNT] = {0}, vblanks = stage_vblank - stage_first_vblank, g, d;
+    double ms;
+
+    if (!stages_on || vblanks == 0) {
+        return;
+    }
+    for (g = 0; g < GST_COUNT; g++) {
+        for (d = 0; d < ST_COUNT; d++) {
+            total += stage_counts[g][d];
+            by_dma[d] += stage_counts[g][d];
+            by_game[g] += stage_counts[g][d];
+        }
+    }
+    ms = (double)(sceKernelGetProcessTimeWide() - stage_first_us) / 1000.0 / vblanks;
+    fprintf(stderr, "[stages] %u samples of %u vblanks, %.2f ms a vblank\n", total, vblanks, ms);
+    for (d = 0; d < ST_COUNT && total; d++) {
+        fprintf(stderr, "[stages] DMA thread  %5.1f%% %6.2f ms  %s\n", 100.0 * by_dma[d] / total, ms * by_dma[d] / total,
+                dma_stage_names[d]);
+    }
+    for (g = 0; g < GST_COUNT && total; g++) {
+        fprintf(stderr, "[stages] game thread %5.1f%% %6.2f ms  %s (the DMA thread waiting for work for %.2f ms of it)\n",
+                100.0 * by_game[g] / total, ms * by_game[g] / total, game_stage_names[g], ms * stage_counts[g][ST_IDLE] / total);
+    }
+}
+
+static void stage_vblank_passed(void) {
+    if (stage_vblank++ == 0) {
+        const char *from = getenv("KF4_VITA_STAGES");
+
+        stage_from = from != NULL ? (unsigned)strtoul(from, NULL, 0) : 0;
+    }
+    if (stage_from != 0 && !stages_on && stage_vblank >= stage_from) {
+        SceUID thread = sceKernelCreateThread("kf4-stages", stage_thread, 64, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
+
+        stage_first_vblank = stage_vblank;
+        stage_first_us = sceKernelGetProcessTimeWide();
+        stages_on = thread >= 0 && sceKernelStartThread(thread, 0, NULL) >= 0;
+    }
+}
+
 void port_vita_stay_awake(void) {
     sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+    stage_vblank_passed();
 #ifdef KF4_VITA_PROFILE
     profile_vblank_passed();
 #endif

@@ -464,6 +464,62 @@ Measured with the output silenced: map 9 went from 23.5 to 17.5 ms a vblank; the
 the game runs slower than the PS2 (the opening's logos), a sound the game stops after a number of frames plays for
 longer, as on any host with this clock.
 
+### Where the DMA thread's time goes (2026-12-13)
+
+At real speed (`--no-audio KF4_AUDIO_DEVICE_CLOCK=1 KF4_VITA_GS_PACE=300`, no `--fast`, no `--stats`), standing where
+the tour's quick save of each map starts, maps 8, 9, 25 and 33 hold 16.7 ms a vblank (full speed) and map 98 17.6. The
+slow ones were map 110 (24.2), map 116 (24.8 for its first 700 vblanks, then 16.7) and map 0 (28 to 29, measured after
+seven other maps had loaded in the same run).
+
+`--stats` and `KF4_VITA_GS_TIMES` cannot say where that goes: they read the clock some thousands of times a frame at
+0.8 us a read, and the parts with many small steps look far larger than they are. `KF4_VITA_STAGES=<vblank>` can: from
+that vblank on, a thread on the third core reads two bytes 10000 times a second, one saying what the DMA thread is
+doing and one what the game's thread is doing (`port/include/port/stage.h`: `PORT_STAGE`, a byte written; nothing off
+the Vita), and the run's end prints each stage's share and its ms a vblank (`[stages]`).
+
+What it showed at map 110: the DMA thread waits for work 2% of the time and the game's thread sleeps until a vblank 1%
+of it. The DMA thread (the PS2's DMA controller, VIF1, VU1, the GIF and the whole renderer, in a row) is the limit, the
+game's thread and the GPU are not, and no one stage is more than an eighth of it:
+
+| ms a vblank at map 110 | before | after |
+| --- | --- | --- |
+| VIF1 | 2.30 | 1.96 |
+| VU1 | 1.42 | 0.47 |
+| the GIF's paths, naming uploads, the renderer's packet reader | 2.37 | 1.95 |
+| native draws: the record fetched, the matrices | 2.94 | 1.82 |
+| native draws: meshes found | 0.76 | 0.66 |
+| native draws: out-of-view tests, and a mesh out of view's registers | 3.09 | 2.94 |
+| native draws: register writes | 1.90 | 2.26 |
+| native draws: set-up from the registers, the texture found | 2.86 | 2.35 |
+| native draws: set-up given to the chip | 1.42 | 0.82 |
+| native draws: uniforms, the draw call | 2.31 | 2.41 |
+| uploads and copies | 1.65 | 1.58 |
+| the whole vblank | 24.23 | 20.13 |
+
+(A stage's number moves by a tenth or two between runs; "register writes" did not get slower.) Map 0, on its own in a
+run, is at 24.0 after. What changed between the columns, none of it changing a picture (the tour's pictures of maps 37
+to 40 are byte for byte the ones before):
+
+- **VU1 program 0x276 run directly.** A native draw's mark reaches the renderer as a GS register sent by this
+  six-instruction program (`xtop`, `xgkick`), some 600 times a frame; the interpreter took 1.1 us a run setting up and
+  ending. `hle_276_run` (`port/platform/vu1.c`) does what the six instructions do, when the program at 0x276 is that
+  one. `--vu1 check` on the Mac: 254471 runs compared with native draws and 945546 without, 0 differ.
+- **No divisions in the paths met thousands of times a frame.** A Vita's Cortex-A9 has no divide instruction: `/` and
+  `%` are library calls of 30 to 100 cycles. VIF1's unpack divided twice a quadword (now a copy for whole V4-32
+  quadwords, a counter for the rest), and each `unordered_map` find divides by its count of buckets: `Recent`
+  (`vita_gs.cpp`) keeps the last finds of the bound textures, the pixel programs and the meshes by a few of the key's
+  bits, in front of the maps.
+- **The draw records' lock by frame.** `rd_fetch` on the DMA thread took the one lock the game's thread holds for
+  every `rd_draw` of the frame it is building; each frame's slot has its own now (`Slot::lock`, `render.cpp`).
+- **The clock read only when times are asked for** (`clock_us()`: `--stats` or `KF4_VITA_GS_TIMES`), and
+  `KF4_VITA_GS_SLOW`'s sums only with it.
+
+These are all small costs taken off a fixed design. What is left is the design's own: every native draw still goes
+down the PS2's whole path as a mark (VIF1, VU1, GIF, reader: 3.5 ms), every mesh's registers are written and read back
+into a set-up every frame though they are the same as the frame before (register writes, set-up, texture: 5.2 ms), the
+out-of-view tests are done a mesh at a time in plain C (2.9 ms), and all of it is one thread's work while a core
+stands free.
+
 ### Crash dumps
 
 A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,
@@ -477,6 +533,8 @@ as `NAME=value` options of `vita_run.sh`:
 - `KF4_VITA_GS_PACE=N`: every N vblanks, the ms a vblank took; with `--stats` also the DMA thread's ms in
   `port_gs_gif`, in naming uploads and in VU1, the game thread's wait for it, the packets by path, and the DMA thread's
   whole work by kind (VIF1's transfers, GIF's, calls from the game, the GS's vsync).
+- `KF4_VITA_STAGES=N`: from vblank N, where the DMA thread's and the game thread's time goes, sampled ("Where the DMA
+  thread's time goes"). The one to trust for shares: it costs the two threads a byte written a stage.
 - `KF4_VITA_GS_TIMES=N`: every N scenes, the renderer's time by part and the longest packet. Reading the clock takes
   0.8 us, so these add about 8 ms a scene at map 9.
 - `KF4_VITA_GS_LOG=N`, `KF4_VITA_GS_LOG2=N`, `KF4_VITA_GS_LOG_COPIES=N`: from scene N, the primitives' batches; the

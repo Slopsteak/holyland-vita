@@ -48,6 +48,7 @@
 #include "port/thread_name.h"
 #include "port/profile.h"
 #include "port/savestate.h"
+#include "port/stage.h"
 #include "port/zones.h"
 
 #define CHCR_DIR 0x1 /* from memory */
@@ -423,9 +424,14 @@ static void queue_from_game(const Work *work, int wake) {
     if (chcr[0] == NULL) {
         return; /* (the kernel's calls before the controller starts) */
     }
-    while ((queued = claim_starts(work)) < 0) {
-        wake_thread();
-        cpu_relax();
+    if ((queued = claim_starts(work)) < 0) {
+        PORT_GAME_STAGE_IN(GST_DMA);
+
+        do {
+            wake_thread();
+            cpu_relax();
+        } while ((queued = claim_starts(work)) < 0);
+        PORT_GAME_STAGE_OUT();
     }
     if (queued > 0 || wake) {
         wake_thread();
@@ -551,7 +557,9 @@ static void *dmac_thread(void *unused)
 
         claim_starts(NULL);
         if (take_work(&work)) {
+            PORT_STAGE(ST_DMAC);
             run_work(&work);
+            PORT_STAGE(ST_IDLE);
             idle = 0;
             continue;
         }
@@ -613,10 +621,12 @@ void port_dmac_wait(int channel) {
     port_dmac_wake();
     if (__atomic_load_n(chcr[channel], __ATOMIC_ACQUIRE) & CHCR_STR) {
         uint64_t start = port_ticks();
+        PORT_GAME_STAGE_IN(GST_DMA);
 
         while (__atomic_load_n(chcr[channel], __ATOMIC_ACQUIRE) & CHCR_STR) {
             cpu_relax();
         }
+        PORT_GAME_STAGE_OUT();
         port_stats.game_wait_ticks += port_ticks() - start;
     }
 }
@@ -638,10 +648,12 @@ uint32_t port_dmac_ends(uint32_t wanted) {
         if (wanted & (1u << channel)) {
             if (__atomic_load_n(&ends[channel], __ATOMIC_ACQUIRE) < started) {
                 uint64_t start = port_ticks();
+                PORT_GAME_STAGE_IN(GST_DMA);
 
                 while (__atomic_load_n(&ends[channel], __ATOMIC_ACQUIRE) < started) {
                     cpu_relax();
                 }
+                PORT_GAME_STAGE_OUT();
                 port_stats.game_wait_ticks += port_ticks() - start;
             }
             ended |= 1u << channel;

@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include "eekernel.h"
+#include "port/stage.h"
 #include "port/controls.h"
 #include "port/host.h"
 #include "port/live_settings.h"
@@ -483,7 +484,12 @@ static void vblank_start(void) {
     __atomic_fetch_or(csr, (uint64_t)1 << 3, __ATOMIC_RELAXED);
     raise_intc(INTC_VBLANK_S);
     wake_vsync_waiters();
-    port_audio_sync(ee_cycle);
+    {
+        PORT_GAME_STAGE_IN(GST_SOUND);
+
+        port_audio_sync(ee_cycle);
+        PORT_GAME_STAGE_OUT();
+    }
     if (!port_options.fast) {
         double game_s = (double)ee_cycle / (double)EE_BUS_HZ;
         double speed = port_game_speed();
@@ -510,11 +516,14 @@ static void vblank_start(void) {
         if (due > now) {
             uint32_t float_mode = port_host_float_begin();
 
+            PORT_GAME_STAGE_IN(GST_VBLANK);
+
             port_dmac_game_sleeps(1);
             port_video_wait(due);
             wait_reading_mouse(due);
             port_host_float_end(float_mode);
             port_dmac_game_sleeps(0);
+            PORT_GAME_STAGE_OUT();
         }
     } else {
         port_video_vblank(vblank_count, port_wall_seconds());

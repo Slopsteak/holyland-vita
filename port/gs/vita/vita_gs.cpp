@@ -24,6 +24,7 @@
 #include <psp2/gxm.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/dmac.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <array>
@@ -244,10 +245,6 @@ bool screen_move(const RdCamera &c, const InterpCamera &to, float out[16]) {
     }
     return true;
 }
-
-// (with pictures between, a buffer queued for the screen stays there for a vblank: a frame and the picture after it
-// are queued one after the other when the frame took more than a vblank to draw)
-bool display_waits;
 
 // The counts on the screen's letters: 5 by 7, a row after a row
 struct HudGlyph {
@@ -798,12 +795,184 @@ struct DisplayData {
     const volatile unsigned int *done; // null, or where the chip writes the number of the scene it has drawn
     uint32_t serial;                   // ... and the buffer's last scene's
     int before;                        // the buffer this one takes the screen from (on_screen's index); -1: not counted
+    uint32_t vblank;                   // the game's vblank it was put on the screen at
 };
+
+// Each frame on the screen for as many of its vblanks as it was the game's: two, at 30 a second. The chip is done with a
+// frame now a little before the screen's vblank and now a little after it, by how much there was to draw and by how
+// the game's vblanks lie to the screen's, which a load or a menu moves; shown as it came, up to 10 frames in 25 stayed
+// for one vblank or three with the game at its full speed, which is seen as shaking while the view moves. So a frame
+// that is early waits here for its turn, counted from the frame before. One that is late is shown at once and the
+// next are counted from it: the screen is then a vblank further behind the game, which is what takes up the next late
+// one. When all of 128 frames had a vblank to spare, one of them is given back. Not while pictures between are made:
+// each then has one vblank, and a buffer held here would count as the screen being behind (between_vsync).
+// (KF4_VITA_EVEN=0: as they come.)
+std::atomic<bool> flips_held{true};
+
+struct FlipPace {
+    bool any = false;
+    uint32_t vblank = 0; // the game's vblank of the frame on the screen
+    int count = 0;       // the screen's vblank it came on at
+    int spare = 100, frames = 0;
+
+    void wait(uint32_t next) {
+        const uint32_t apart = next - vblank;
+        vblank = next;
+        if (!any || apart == 0 || apart > 4 || !flips_held.load(std::memory_order_relaxed)) {
+            any = true;
+            spare = 100;
+            frames = 0;
+            return;
+        }
+        // (set now, it comes on at the vblank after this)
+        int early = count + int(apart) - (sceDisplayGetVcount() + 1);
+        spare = std::min(spare, early);
+        if (++frames >= 128) {
+            early -= spare > 0;
+            spare = 100;
+            frames = 0;
+        }
+        for (; early > 0 && early <= 4; early--) {
+            sceDisplayWaitVblankStart();
+        }
+    }
+    void shown() { count = sceDisplayGetVcount(); }
+} flip_pace;
+
+// KF4_VITA_TEAR=1, a measurement: is a buffer drawn into while it is on the screen? A thread on the third core reads
+// 192 pixels of the buffer on the screen again and again, and counts the vblanks in which one of them changed while that
+// buffer stayed there. (No picture written to a file shows this: those wait for the chip first.)
+struct TearWatch {
+    std::atomic<uint32_t> vblanks{0}, torn{0}, reads{0};
+    std::atomic<uint32_t> vblank_us{0}; // when the screen's last vblank was
+    std::atomic<uint32_t> held[5] = {}; // buffers by the screen's vblanks they stayed on it: 1, 2, 3, 4 and more
+    uint32_t by_place[4][4] = {}; // the changed pixels, by their place on the screen: rows from the top
+} tear_watch;
+
+int tear_thread(SceSize, void *) {
+    constexpr int ACROSS = 16, DOWN = 12;
+    uint32_t seen[ACROSS * DOWN] = {};
+    void *base = nullptr;
+    int vblank = -1, since = -1;
+    bool torn = false;
+    for (;;) {
+        SceDisplayFrameBuf on;
+        memset(&on, 0, sizeof(on));
+        on.size = sizeof(on);
+        if (sceDisplayGetFrameBuf(&on, SCE_DISPLAY_SETBUF_IMMEDIATE) < 0 || !on.base) {
+            sceKernelDelayThread(1000);
+            continue;
+        }
+        uint32_t now[ACROSS * DOWN];
+        for (int i = 0; i < ACROSS * DOWN; i++) {
+            const int x = 8 + (i % ACROSS) * 63, y = 12 + (i / ACROSS) * 47;
+            now[i] = static_cast<const volatile uint32_t *>(on.base)[y * int(on.pitch) + x];
+        }
+        SceDisplayFrameBuf after = on;
+        sceDisplayGetFrameBuf(&after, SCE_DISPLAY_SETBUF_IMMEDIATE);
+        const int count = sceDisplayGetVcount();
+        if (count != vblank) {
+            vblank = count;
+            tear_watch.vblank_us.store(sceKernelGetProcessTimeLow());
+            torn = false;
+            tear_watch.vblanks.fetch_add(1);
+        }
+        if (after.base == on.base) {
+            if (on.base != base) {
+                if (since >= 0) {
+                    tear_watch.held[std::min(std::max(count - since, 0), 4)].fetch_add(1);
+                }
+                since = count;
+            }
+            if (on.base == base) {
+                bool changed = false;
+                for (int i = 0; i < ACROSS * DOWN; i++) {
+                    if (now[i] != seen[i]) {
+                        changed = true;
+                        tear_watch.by_place[i / ACROSS / 3][i % ACROSS / 4]++;
+                    }
+                }
+                if (changed && !torn) {
+                    torn = true;
+                    tear_watch.torn.fetch_add(1);
+                }
+            }
+            base = on.base;
+            memcpy(seen, now, sizeof(seen));
+            tear_watch.reads.fetch_add(1);
+        }
+        sceKernelDelayThread(200);
+    }
+    return 0;
+}
+
+// KF4_VITA_SHOTS=N,N,...: from each of these vblanks of the game on, the next SHOTS buffers put on the screen are copied
+// as they are there, by the DMA controller while the game runs on (5 ms each), then written to the data folder as
+// shot_<N>_<i>.raw (4 bytes a pixel, SCREEN_STRIDE across). --dump-frames waits for the chip first, and so shows
+// nothing that depends on when things happen.
+constexpr int SHOTS = 8;
+std::atomic<uint64_t> shots_vblank{0};
+
+int shots_thread(SceSize, void *) {
+    const char *at = getenv("KF4_VITA_SHOTS");
+    constexpr uint32_t BYTES = SCREEN_STRIDE * SCREEN_H * 4;
+    SceUID uid = sceKernelAllocMemBlock("kf4_shots", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, (BYTES * SHOTS + 4095) & ~4095u, nullptr);
+    void *memory = nullptr;
+    if (uid < 0 || sceKernelGetMemBlockBase(uid, &memory) < 0) {
+        fprintf(stderr, "[vita gs] no memory for the shots (0x%08x)\n", unsigned(uid));
+        return 0;
+    }
+    while (at && *at) {
+        const uint64_t from = strtoull(at, nullptr, 0);
+        at = strchr(at, ',');
+        at = at ? at + 1 : nullptr;
+        while (shots_vblank.load() < from) {
+            sceKernelDelayThread(1000);
+        }
+        void *last = nullptr;
+        uint32_t when[SHOTS], took[SHOTS];
+        bool whole[SHOTS];
+        for (int i = 0; i < SHOTS;) {
+            SceDisplayFrameBuf on;
+            memset(&on, 0, sizeof(on));
+            on.size = sizeof(on);
+            sceDisplayGetFrameBuf(&on, SCE_DISPLAY_SETBUF_IMMEDIATE);
+            if (!on.base || on.base == last) {
+                sceKernelDelayThread(200);
+                continue;
+            }
+            last = on.base;
+            when[i] = sceKernelGetProcessTimeLow();
+            sceDmacMemcpy(static_cast<uint8_t *>(memory) + size_t(i) * BYTES, on.base, BYTES);
+            took[i] = sceKernelGetProcessTimeLow() - when[i];
+            SceDisplayFrameBuf after = on;
+            sceDisplayGetFrameBuf(&after, SCE_DISPLAY_SETBUF_IMMEDIATE);
+            whole[i] = after.base == on.base;
+            i++;
+        }
+        for (int i = 0; i < SHOTS; i++) {
+            char path[128];
+            snprintf(path, sizeof(path), "ux0:data/holyland/shot_%llu_%d.raw", (unsigned long long)from, i);
+            if (FILE *f = fopen(path, "wb")) {
+                fwrite(static_cast<uint8_t *>(memory) + size_t(i) * BYTES, 1, BYTES, f);
+                fclose(f);
+            }
+            fprintf(stderr, "[vita gs] shot %llu %d: %u us after the one before, copied in %u us, %s\n", (unsigned long long)from, i,
+                    i ? when[i] - when[i - 1] : 0, took[i], whole[i] ? "on the screen throughout" : "left the screen meanwhile");
+        }
+    }
+    sceKernelFreeMemBlock(uid);
+    return 0;
+}
 
 void display_callback(const void *data) {
     const DisplayData *d = static_cast<const DisplayData *>(data);
     for (int i = 0; d->done && i < 3000 && int32_t(*d->done - d->serial) < 0; i++) {
         sceKernelDelayThread(100); // (its last scene is still being drawn)
+    }
+    static const bool even = !port_options.fast && (!getenv("KF4_VITA_EVEN") || atoi(getenv("KF4_VITA_EVEN")) != 0);
+    if (even) {
+        flip_pace.wait(d->vblank);
     }
     SceDisplayFrameBuf buffer;
     memset(&buffer, 0, sizeof(buffer));
@@ -814,9 +983,15 @@ void display_callback(const void *data) {
     buffer.width = SCREEN_W;
     buffer.height = SCREEN_H;
     sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
-    if (display_waits) {
+    // (the screen takes the buffer at its next vblank, not now, and the one before is drawn into again as soon as this
+    // returns: without the wait the next frame was drawn over the one still shown, for up to a vblank. How much of it
+    // showed was how the game's vblanks lay to the screen's, which a load moves: docs/port/VITA.md, "Drawn over while it
+    // was shown". KF4_VITA_FLIP_WAIT=0: without it, as it was. Nor in a --fast run, whose screen nobody watches.)
+    static const bool waits = !port_options.fast && (!getenv("KF4_VITA_FLIP_WAIT") || atoi(getenv("KF4_VITA_FLIP_WAIT")) != 0);
+    if (waits) {
         sceDisplayWaitVblankStart();
     }
+    flip_pace.shown();
     if (d->before >= 0) {
         on_screen[d->before].fetch_sub(1);
         display_queued.fetch_sub(1);
@@ -1360,7 +1535,16 @@ public:
             between_[1].phys = PHYS_BETWEEN + 1;
             checked(sceGxmSyncObjectCreate(&flip_sync_[0]), "sceGxmSyncObjectCreate");
             checked(sceGxmSyncObjectCreate(&flip_sync_[1]), "sceGxmSyncObjectCreate");
-            display_waits = true;
+        }
+        if (getenv("KF4_VITA_SHOTS")) {
+            const SceUID thread = sceKernelCreateThread("kf4-shots", shots_thread, 64, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+            if (thread >= 0) {
+                sceKernelStartThread(thread, 0, nullptr);
+            }
+        }
+        if (getenv("KF4_VITA_TEAR")) {
+            const SceUID thread = sceKernelCreateThread("kf4-tear", tear_thread, 64, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+            tear_on_ = thread >= 0 && sceKernelStartThread(thread, 0, nullptr) >= 0;
         }
         // (--widescreen, or the settings': the game draws its frame for a 16:9 picture, port/platform/gs.c, and the
         // screen, 960 by 544, is that but for 4 pixels across)
@@ -1437,6 +1621,7 @@ public:
         Stage stage(ST_VSYNC);
         uint64_t pmode = privileged[0];
         vblanks_++;
+        shots_vblank.store(vblanks_, std::memory_order_relaxed);
         if (log_targets_) {
             uint64_t d1 = privileged[0x70 / 8], d2 = privileged[0x90 / 8];
             note_once(mix(mix(pmode, d1), d2), "shown: PMODE 0x%llx, DISPFB1 FBP %u FBW %u PSM 0x%x, DISPFB2 FBP %u FBW %u PSM 0x%x, "
@@ -1479,6 +1664,21 @@ public:
                     (unsigned long long)pace_vblanks_, double(now - pace_at_) / 1000.0 / double(pace), (unsigned long long)pace,
                     (unsigned long long)counts_.scenes);
             pace_at_ = now;
+            if (tear_on_) {
+                const uint32_t v = tear_watch.vblanks.exchange(0), t = tear_watch.torn.exchange(0), n = tear_watch.reads.exchange(0);
+                fprintf(stderr, "[vita gs] vblank %llu: the buffer on the screen drawn into in %u of %u of the screen's vblanks (%u "
+                                "looks), queued %.1f ms after one; frames shown for 1, 2, 3, 4 or more vblanks: %u %u %u %u; by place",
+                        (unsigned long long)pace_vblanks_, t, v, n,
+                        tear_flips_ ? double(tear_flip_sum_) / 1000.0 / double(tear_flips_) : 0.0,
+                        tear_watch.held[0].exchange(0) + tear_watch.held[1].exchange(0), tear_watch.held[2].exchange(0),
+                        tear_watch.held[3].exchange(0), tear_watch.held[4].exchange(0));
+                tear_flip_sum_ = tear_flips_ = 0;
+                for (auto &row : tear_watch.by_place) {
+                    fprintf(stderr, " %u %u %u %u;", row[0], row[1], row[2], row[3]);
+                    memset(row, 0, sizeof(row));
+                }
+                fprintf(stderr, "\n");
+            }
         }
         int slot = screen_of(fbp, true);
         uint64_t t0 = now_us();
@@ -1500,11 +1700,18 @@ public:
         }
         const bool flipped = slot != shown_;
         if (flipped) {
+            if (tear_on_) {
+                const uint32_t since = sceKernelGetProcessTimeLow() - tear_watch.vblank_us.load();
+                tear_flip_sum_ += std::min(since, 20000u);
+                tear_flips_++;
+            }
             show(screens_[slot]);
             shown_ = slot;
             counts_.shown++;
         }
         if (between_on_) {
+            // (let go a little before the pictures are tried again: what is queued has then been shown)
+            flips_held.store(vblanks_ + 8 < std::max(slow_until_, between_off_until_), std::memory_order_relaxed);
             between_vsync(slot, flipped);
         }
         water_unseen_now.store(water_unseen(), std::memory_order_relaxed); // (for the game: vita_gs_water_unseen)
@@ -4674,7 +4881,7 @@ private:
     // A buffer queued for the screen, after the one that is there
     void show(Screen &s) {
         if (!between_on_) {
-            DisplayData d = {s.pixels, nullptr, 0, -1};
+            DisplayData d = {s.pixels, nullptr, 0, -1, uint32_t(vblanks_)};
             sceGxmPadHeartbeat(&s.surface, s.sync);
             checked(sceGxmDisplayQueueAddEntry(screens_[shown_].sync, s.sync, &d), "sceGxmDisplayQueueAddEntry");
             return;
@@ -4683,7 +4890,7 @@ private:
             return;
         }
         // (the comment at on_screen: the queue's own sync objects are two that no scene has)
-        DisplayData d = {s.pixels, s.done_any ? &notify_[s.done_slot] : nullptr, s.done_serial, on_display_phys_};
+        DisplayData d = {s.pixels, s.done_any ? &notify_[s.done_slot] : nullptr, s.done_serial, on_display_phys_, uint32_t(vblanks_)};
         SceGxmSyncObject *from = flip_sync_[flips_ & 1], *to = flip_sync_[~flips_ & 1];
         flips_++;
         on_screen[s.phys].fetch_add(1);
@@ -6455,6 +6662,8 @@ private:
     uint32_t smode2_seen_ = 0xFFFFFFFFu; // (the display's SMODE2 at the last vblank: vsync)
     const bool steady_fields_ = !(getenv("KF4_VITA_GS_FIELDS") && atoi(getenv("KF4_VITA_GS_FIELDS")) != 0);
     uint64_t pace_vblanks_ = 0, pace_at_ = 0;
+    bool tear_on_ = false; // (TearWatch)
+    uint64_t tear_flip_sum_ = 0, tear_flips_ = 0; // (how long after the screen's vblank the buffers were queued)
     uint64_t log_scene_ = getenv("KF4_VITA_GS_LOG2") ? strtoull(getenv("KF4_VITA_GS_LOG2"), nullptr, 0) : 0;
     int log_lines_ = 0;
     uint64_t times_every_ = getenv("KF4_VITA_GS_TIMES") ? strtoull(getenv("KF4_VITA_GS_TIMES"), nullptr, 0) : 0;

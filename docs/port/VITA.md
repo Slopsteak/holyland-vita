@@ -863,6 +863,43 @@ output gave it silence. SDL's own Vita output keeps two buffers on 64 bytes and 
 - The opening's sound on the Vita is this computer's sample for sample from its 14th second to the end.
 Listened to on the Vita on 2026-12-14 (title and opening): clean.
 
+### Drawn over while it was shown, and frames shown unevenly (2026-12-14)
+
+Two faults in when a frame is put on the screen, reported from play as tearing and shimmering: the whole screen at its
+worst after the tunnel left of the start, and some of it everywhere. Neither is in a picture that `--dump-frames`
+writes, which waits for the chip first.
+
+- **Drawn over.** The chip's display queue hands the buffer that leaves the screen back as soon as
+  `display_callback` returns, but the screen only changes buffers at its next vblank. Without a wait there the next
+  frame was drawn over the one still shown, for up to a vblank. How much of that showed was how the game's
+  vblanks lie to the screen's, which a load or a long frame moves and a menu moves back. The wait was there for
+  `--frame-rate 60` only; it is always there now (`KF4_VITA_FLIP_WAIT=0`: as it was). In runs with
+  `KF4_VITA_TEAR=1` the opening movie was drawn over in a third of the screen's vblanks before and in none after. The
+  walk through the tunnel showed none before or after in those runs, so for that place the word is the player's, who
+  found it better.
+- **Unevenly.** At 30 frames a second each frame has two of the screen's vblanks. Shown as soon as the chip was done,
+  one that was done just before a vblank and one just after had one vblank and three: 1 to 3 frames in 25 in most
+  stretches of the walk and 10 in some, with the game at full speed. A moving view shakes with that, most where the
+  nearest things are. `FlipPace` holds a frame that is early until its turn (`KF4_VITA_EVEN=0`: not). Now 25 in 25 have two
+  vblanks wherever the game keeps its speed; the open ruins of map 1, 20 to 27 ms a vblank, are uneven still because they
+  are slow. With `--frame-rate 60` frames are held only while no pictures between are made: a held buffer counted as
+  the screen being behind, and the pictures were then given up for most of the walk.
+
+| the walk from the start to the ruins | ms a vblank, the walk | the ruins |
+| --- | --- | --- |
+| shown as they came | 16.88, 16.99 | 22.1, 22.5 |
+| held for their turn | 17.05, 17.06 | 22.5, 22.6 |
+
+What the screen shows was compared with what was drawn: `KF4_VITA_SHOTS=N,N,...` copies 8 buffers in a row off the
+screen with the DMA controller while the game runs at full speed. 71 of them at 9 places of the walk, beside the frames
+of a run with `--dump-frames`: the same pixels but for up to 1500 in the sky (its clouds; not looked into), and none
+below row 160.
+
+- `KF4_VITA_TEAR=1` with `KF4_VITA_GS_PACE=N`: every N vblanks, in how many of the screen's the buffer on it was drawn
+  into, and how many frames stayed for 1, 2, 3 and more vblanks. A thread reads 192 pixels of the screen's buffer again and
+  again.
+- The boot notice and the title are drawn by the game into the buffer it shows, so the first of those counts them.
+
 ### Crash dumps
 
 A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,

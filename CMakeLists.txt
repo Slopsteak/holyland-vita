@@ -403,7 +403,7 @@ if(KF4_VITA)
     target_include_directories(kf4_vita_gs PUBLIC port/gs/vita PRIVATE port/include)
     target_compile_options(kf4_vita_gs PRIVATE -Wall -Wextra)
     target_link_libraries(kf4_vita_gs PUBLIC kf4_pc_gif PRIVATE kf4_pc_textures kf4_render kf4_part_moves vitashark SceShaccCgExt
-                          taihen_stub SceShaccCg_stub SceGxm_stub SceDisplay_stub)
+                          taihen_stub SceShaccCg_stub SceGxm_stub SceDisplay_stub SceKernelDmacMgr_stub)
     target_compile_definitions(kf4_port PUBLIC KF4_HAVE_VITA_GS)
     target_link_libraries(kf4_port PUBLIC kf4_vita_gs)
 endif()

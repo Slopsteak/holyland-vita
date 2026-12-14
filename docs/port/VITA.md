@@ -992,12 +992,15 @@ as `NAME=value` options of `vita_run.sh`:
   - `FRAME DRAW`: the DMA thread's work for one frame, which is the frame drawn: VIF1, VU1, the GIF and the renderer.
   - The text is drawn into the frame, as the last draw of each of a screen's scenes, so a frame the game reads back
     has it. It is left out of the frames drawn in the 12 vblanks before `--dump-frames` writes a picture, so pictures
-    compare as without it (16 maps' did); `KF4_VITA_HUD=2` leaves it in them. It moves a pixel a second, for the OLED.
+    compare as without it (16 maps' did); `KF4_VITA_HUD=2` leaves it in them. Its box only grows and moves a pixel a minute, for the OLED
+    (every second left an edge of the copy in a menu's frozen backdrop blinking beside it).
   - Its cost: a clock read at each of the threads' waits, and one draw call of some thousands of small triangles.
 - `KF4_VITA_GS_KEEP=0`: every run's registers written one by one, its set-up made from them, and a draw's meshes
   fetched and tested one by one ("Set-ups kept").
 - `KF4_REGISTER_PACKETS=0` (any host): the game's register packets through VIF1, VU1 and the GIF code by code
   ("Register packets taken whole").
+- `KF4_VITA_WATCH=N[,M]`: from vblank N to M, every picture put on the screen held against the one before: what changed for
+  a frame and went back. For a menu, which should stand still (`watch_thread`).
 - `KF4_VITA_STAGES=N`: from vblank N, where the DMA thread's and the game thread's time goes, sampled ("Where the DMA
   thread's time goes"). The one to trust for shares: it costs the two threads a byte written a stage.
 - `KF4_VITA_GS_TIMES=N`: every N scenes, the renderer's time by part and the longest packet. Reading the clock takes

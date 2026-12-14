@@ -1017,6 +1017,103 @@ int shots_thread(SceSize, void *) {
     return 0;
 }
 
+// KF4_VITA_WATCH=N[,M]: from vblank N of the game (to M), every buffer put on the screen is copied as it is there and held
+// against the one before: what changed for a frame and went back, which eight shots in a row can miss. A line for each
+// change: the picture's average in 8 x 4 parts where it moved by more than a hundredth, and the shift by which the new
+// picture is the old one best. For a screen that should stand still, a menu's.
+int watch_thread(SceSize, void *) {
+    const char *at = getenv("KF4_VITA_WATCH");
+    char *end = nullptr;
+    const uint64_t from = strtoull(at, &end, 0), to = end && *end == ',' ? strtoull(end + 1, nullptr, 0) : ~0ull;
+    constexpr uint32_t BYTES = SCREEN_STRIDE * SCREEN_H * 4;
+    constexpr int COLS = 8, ROWS = 4;
+    SceUID uid = sceKernelAllocMemBlock("kf4_watch", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, (BYTES + 4095) & ~4095u, nullptr);
+    void *memory = nullptr;
+    if (uid < 0 || sceKernelGetMemBlockBase(uid, &memory) < 0) {
+        fprintf(stderr, "[vita gs] no memory for the watch (0x%08x)\n", unsigned(uid));
+        return 0;
+    }
+    // (every fourth line and pixel is enough for the averages; the shift is looked for on a patch at the middle left)
+    constexpr int PX = 96, PY = 200, PW = 160, PH = 120;
+    std::vector<uint8_t> patch(PW * PH), before(PW * PH);
+    float mean[ROWS][COLS] = {}, last[ROWS][COLS] = {};
+    void *shown = nullptr;
+    int seen = 0, changes = 0;
+    while (shots_vblank.load() < to) {
+        if (shots_vblank.load() < from) {
+            sceKernelDelayThread(1000);
+            continue;
+        }
+        SceDisplayFrameBuf on;
+        memset(&on, 0, sizeof(on));
+        on.size = sizeof(on);
+        sceDisplayGetFrameBuf(&on, SCE_DISPLAY_SETBUF_IMMEDIATE);
+        if (!on.base || on.base == shown) {
+            sceKernelDelayThread(200);
+            continue;
+        }
+        shown = on.base;
+        const uint64_t vblank = shots_vblank.load();
+        sceDmacMemcpy(memory, on.base, BYTES);
+        const uint32_t *px = static_cast<const uint32_t *>(memory);
+        uint32_t sum[ROWS][COLS] = {};
+        for (int y = 0; y < SCREEN_H; y += 4) {
+            for (int x = 0; x < SCREEN_W; x += 4) {
+                const uint32_t c = px[y * SCREEN_STRIDE + x];
+                sum[y * ROWS / SCREEN_H][x * COLS / SCREEN_W] += (c & 0xFF) + (c >> 8 & 0xFF) + (c >> 16 & 0xFF);
+            }
+        }
+        for (int y = 0; y < PH; y++) {
+            for (int x = 0; x < PW; x++) {
+                const uint32_t c = px[(PY + y) * SCREEN_STRIDE + PX + x];
+                patch[y * PW + x] = uint8_t(((c & 0xFF) + (c >> 8 & 0xFF) + (c >> 16 & 0xFF)) / 3);
+            }
+        }
+        bool moved = false;
+        char line[512];
+        int used = 0;
+        for (int r = 0; r < ROWS; r++) {
+            for (int c = 0; c < COLS; c++) {
+                mean[r][c] = float(sum[r][c]) / float((SCREEN_W / COLS / 4) * (SCREEN_H / ROWS / 4) * 3);
+                const float by = mean[r][c] - last[r][c];
+                if (seen && fabsf(by) > 0.01f * std::max(last[r][c], 1.0f) && used < int(sizeof(line)) - 40) {
+                    used += snprintf(line + used, sizeof(line) - size_t(used), " %d,%d:%.1f%+.2f", c, r, double(last[r][c]), double(by));
+                    moved = true;
+                }
+            }
+        }
+        int best_x = 0, best_y = 0;
+        uint32_t best = ~0u, still = 0;
+        if (seen && memcmp(patch.data(), before.data(), patch.size()) != 0) {
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dx = -2; dx <= 2; dx++) {
+                    uint32_t d = 0;
+                    for (int y = 2; y < PH - 2; y++) {
+                        for (int x = 2; x < PW - 2; x++) {
+                            d += uint32_t(abs(int(patch[y * PW + x]) - int(before[(y - dy) * PW + x - dx])));
+                        }
+                    }
+                    still = dx == 0 && dy == 0 ? d : still;
+                    if (d < best) {
+                        best = d, best_x = dx, best_y = dy;
+                    }
+                }
+            }
+            moved = true;
+        }
+        if (moved && changes++ < 400) {
+            fprintf(stderr, "[vita gs] watch, vblank %llu: the patch moved by %d,%d (differs by %u, where it was by %u);%s\n",
+                    (unsigned long long)vblank, best_x, best_y, best == ~0u ? 0 : best, still, used ? line : " no part's average");
+        }
+        memcpy(last, mean, sizeof(last));
+        before.swap(patch);
+        seen++;
+    }
+    fprintf(stderr, "[vita gs] watch: %d of %d pictures shown differed from the one before\n", changes, seen);
+    sceKernelFreeMemBlock(uid);
+    return 0;
+}
+
 void display_callback(const void *data) {
     const DisplayData *d = static_cast<const DisplayData *>(data);
     for (int i = 0; d->done && i < 3000 && int32_t(*d->done - d->serial) < 0; i++) {
@@ -1638,6 +1735,12 @@ public:
         }
         if (getenv("KF4_VITA_SHOTS")) {
             const SceUID thread = sceKernelCreateThread("kf4-shots", shots_thread, 64, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+            if (thread >= 0) {
+                sceKernelStartThread(thread, 0, nullptr);
+            }
+        }
+        if (getenv("KF4_VITA_WATCH")) {
+            const SceUID thread = sceKernelCreateThread("kf4-watch", watch_thread, 64, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
             if (thread >= 0) {
                 sceKernelStartThread(thread, 0, nullptr);
             }
@@ -3898,7 +4001,7 @@ private:
     // vblank at which the game had drawn into the buffer on the screen. The text is the last draw of every scene of a
     // screen's (the game goes back to a frame after drawing into its other buffers, and the scene open at the vblank is
     // often not the frame's), so a frame the game reads back has it too, and it is left out while a picture is about
-    // to be written (hud_hide_: --dump-frames compares them). It moves a pixel a second, for a screen that keeps what stays on it.
+    // to be written (hud_hide_: --dump-frames compares them). It moves a pixel a minute, for a screen that keeps what stays on it.
     struct HudAt {
         uint32_t us = 0, frames = 0, vblanks = 0, draws = 0, game_idle = 0, dma_work = 0;
     };
@@ -3928,10 +4031,13 @@ private:
         for (uint32_t l = 0; l < HUD_LINES; l++) {
             longest = std::max(longest, strlen(lines[l]));
         }
-        // (the top right corner: the game's own gauges are on the left)
-        const float left = float(SCREEN_W) - 14.0f - float(longest) * advance - float(hud_moves_ % 16);
-        const float top = 14.0f + float((hud_moves_ / 16) % 8);
-        hud_moves_++;
+        // (the top right corner: the game's own gauges are on the left. The box only grows, and moves a pixel a minute:
+        // the frozen frame behind a menu has the counts in it, and a box that changed with its text left their edge
+        // showing beside it, blinking once a second)
+        longest = hud_longest_ = std::max(hud_longest_, longest);
+        const uint32_t moves = hud_moves_++ / 60;
+        const float left = float(SCREEN_W) - 14.0f - float(longest) * advance - float(moves % 16);
+        const float top = 14.0f + float((moves / 16) % 8);
         hud_text_.clear();
         hud_quad(hud_text_, left - 6, top - 6, left + float(longest) * advance + 4, top + HUD_LINES * line + 2, black);
         for (uint32_t l = 0; l < HUD_LINES; l++) {
@@ -6926,6 +7032,7 @@ private:
     bool hud_ = false, hud_started_ = false;
     uint8_t *hud_vertices_[HUD_BUFFERS] = {};
     std::vector<uint8_t> hud_text_;
+    size_t hud_longest_ = 30;
     uint32_t hud_buffer_ = 0, hud_count_ = 0, hud_frames_ = 0, hud_moves_ = 0;
     HudAt hud_before_;
 public:

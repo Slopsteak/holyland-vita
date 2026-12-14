@@ -570,6 +570,34 @@ the mark of every native draw still goes down VIF1, VU1, the GIF and the packet 
 reached through its own memory and its runs'; and the chip's calls (the set-up given, the uniforms, the draw) are now
 the largest part. At map 0 the DMA thread now waits for work 6% of the time, so the game's thread is next to it there.
 
+### Register packets taken whole (2026-12-13)
+
+Every register packet of the game's (`Packet_EndGsRegisters`: a material's few registers, and with them every native
+draw's mark) is the same shape: three NOPs, an UNPACK of a GIF tag and its A+D registers at TOPS, MSCALF 0x276, FLUSHA.
+A frame at map 110 has 400 of them, and each went word by word through VIF1's codes, into VU1's memory, through a VU1
+run that kicks it, out of VU1's memory into a buffer, through the GIF's walk and the widescreen's copy, and through the
+renderer's reader: 10 us a packet on a Vita, 2 ms a vblank (sampled with VIF1's stage split by the kind of packet).
+
+`port_vif1_feed` now knows the shape (`register_packet`, `vif1.c`) and takes the packet at once: VIF1 and VU1 are left
+as the long way leaves them (the packet in VU1's memory at TOPS, the buffers turned over, the run counted, VI05, the
+cycles and the program counter: `port_vu1_kick_packet`), and the GS is handed the packet from where it is in the
+game's memory (`port_gs_registers`, `vita_gs_registers`, `GifFrontEnd::feed_registers`). A capture, `--vu1 check` or
+`interp`, pictures between frames and a packet with a vertex in it go the long way; `KF4_REGISTER_PACKETS=0` sends them
+all that way. It is on for every host: the PC's renderers take the packet through `port_gs_gif` as before.
+
+Checked: on the Mac, four maps' pictures, VU1's runs, instructions and cycles and the hash of all PATH1's bytes are the
+same with it and without (`--stats`: `VU1 cycles`, `PATH1 hash`, and `VIF1: N register packets taken whole`); on the
+Vita, 40 maps' pictures and the same two numbers against the build before.
+
+| ms a vblank at map 110 | before | now |
+| --- | --- | --- |
+| the DMA controller, VIF1, VU1, the GIF's paths, the packet reader | 3.65 | 2.67 |
+| waiting for work | 0.30 | 1.13 |
+
+Map 110 runs at full speed with a millisecond to spare on this thread. Map 0 is where it was, 20.6 ms a vblank, with the
+DMA thread waiting for work 2.9 ms of it: there the game's own thread is the limit now (20.0 ms of its code a vblank),
+and nothing done to the renderer's thread will show until that is shorter.
+
 ### Crash dumps
 
 A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,
@@ -598,6 +626,8 @@ as `NAME=value` options of `vita_run.sh`:
   - Its cost: a clock read at each of the threads' waits, and one draw call of some thousands of small triangles.
 - `KF4_VITA_GS_KEEP=0`: every run's registers written one by one, its set-up made from them, and a draw's meshes
   fetched and tested one by one ("Set-ups kept").
+- `KF4_REGISTER_PACKETS=0` (any host): the game's register packets through VIF1, VU1 and the GIF code by code
+  ("Register packets taken whole").
 - `KF4_VITA_STAGES=N`: from vblank N, where the DMA thread's and the game thread's time goes, sampled ("Where the DMA
   thread's time goes"). The one to trust for shares: it costs the two threads a byte written a stage.
 - `KF4_VITA_GS_TIMES=N`: every N scenes, the renderer's time by part and the longest packet. Reading the clock takes

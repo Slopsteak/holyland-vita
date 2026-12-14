@@ -1174,6 +1174,16 @@ public:
         }
     }
 
+    // A register packet whole (vita_gs_registers)
+    void registers(const uint64_t *packet, size_t count) {
+        if (times_every_) { // (the packets' times and the longest of them: feed's)
+            feed(1, packet, (count + 1) * 16);
+            return;
+        }
+        Stage stage(ST_READER);
+        front_.feed_registers(1, packet, count);
+    }
+
     void read_fifo(void *dst, uint32_t qwords) {
         size_t want = size_t(qwords) * 16, have = std::min(want, fifo_.size() - std::min(fifo_at_, fifo_.size()));
         memset(dst, 0, want);
@@ -5220,6 +5230,10 @@ extern "C" void vita_gs_close(void) {
 
 extern "C" void vita_gs_gif(int path, const void *data, size_t bytes) {
     renderer->feed(path, data, bytes);
+}
+
+extern "C" void vita_gs_registers(const uint64_t *packet, size_t count) {
+    renderer->registers(packet, count);
 }
 
 extern "C" void vita_gs_read_fifo(void *dst, uint32_t qwords) {

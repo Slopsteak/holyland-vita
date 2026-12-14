@@ -171,6 +171,52 @@ void test_register_writes() {
     CHECK(r.gif.registers().reg[gs_reg::rgbaq] == 0xAB);
 }
 
+// feed_registers: a register packet as the game makes one (NLOOP 1, a register a descriptor), the same as feed has it,
+// with what comes after read as after feed (a vertex's Q, a tag left half read)
+void test_feed_registers() {
+    const std::vector<std::pair<uint32_t, uint64_t>> list = {
+        {gs_reg::frame_1, 0x1234}, {gs_reg::tex0_1, 0x2000000000ull | 0x40}, {gs_reg::prim, 0x13B},
+        {gs_reg::native_draw, 7},  {gs_reg::zbuf_1, 0x10A000118ull},         {gs_reg::tex2_1, 0x3ull << 20},
+        {gs_reg::finish, 1},       {gs_reg::texflush, 0},                    {gs_reg::rgbaq, 0xAB}};
+    Packet p;
+    p.tag(1, packed, uint32_t(list.size()), 0xEEEEEEEEEull, std::nullopt, true);
+    for (auto [a, v] : list) {
+        p.ad(a, v);
+    }
+    std::vector<uint64_t> words(p.bytes.size() / 8);
+    std::memcpy(words.data(), p.bytes.data(), p.bytes.size());
+    // (what follows: a triangle whose RGBAQ takes the tag's Q, in two feeds)
+    Packet after;
+    after.tag(3, packed, 2, 0x51, 0x3, true);
+    for (uint32_t i = 0; i < 3; i++) {
+        after.qword(0x80 | uint64_t(0x80) << 32, 0x80 | uint64_t(0x80) << 32);
+        packed_xyz(after, i * 160, i * 16, 5);
+    }
+    std::vector<uint8_t> head(after.bytes.begin(), after.bytes.begin() + 48), rest(after.bytes.begin() + 48, after.bytes.end());
+    Rig a, b;
+    for (int round = 0; round < 2; round++) {
+        a.feed(1, p.bytes);
+        b.gif.feed_registers(1, words.data(), list.size());
+        a.feed(1, head);
+        b.feed(1, head);
+        // (in the middle of the triangle's tag: feed_registers hands it on as it comes, as feed would read it)
+        if (round == 1) {
+            a.feed(1, std::vector<uint8_t>(rest.begin(), rest.begin() + 32));
+            b.gif.feed_registers(1, reinterpret_cast<const uint64_t *>(rest.data()), 1);
+            a.feed(1, std::vector<uint8_t>(rest.begin() + 32, rest.end()));
+            b.feed(1, std::vector<uint8_t>(rest.begin() + 32, rest.end()));
+        } else {
+            a.feed(1, rest);
+            b.feed(1, rest);
+        }
+    }
+    CHECK(!a.events.log.empty());
+    CHECK(a.events.primitives.size() == 2);
+    CHECK(a.events.log == b.events.log);
+    CHECK(a.gif.registers().reg == b.gif.registers().reg);
+    CHECK(a.gif.registers().internal_q == b.gif.registers().internal_q);
+}
+
 // One kind of PRIM, kicked `count` times with vertices 0, 1, 2 ... (X = 16 * i); the vertices' X / 16 of each
 // primitive drawn
 std::vector<std::vector<uint32_t>> kicks(uint32_t prim, uint32_t count, uint32_t adc_mask = 0) {
@@ -1292,6 +1338,7 @@ void test_random_bytes() {
 
 int main() {
     test_register_writes();
+    test_feed_registers();
     test_primitive_types();
     test_xyz2_and_xyz3();
     test_prim_resets_queue();

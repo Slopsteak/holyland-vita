@@ -668,6 +668,31 @@ static int ee_ram_address_of(const void *data, size_t bytes, uint32_t *address) 
 }
 
 /* squeeze: the qwords may be changed (port_widescreen() is on, and they are a copy) */
+/* An A+D qword as the port's side reads it: FINISH, a transfer's registers, where the frames and their offsets are,
+   and for the widescreen (squeeze) its marks, the PRIM and TEX0 it goes by, and a vertex's X, changed where it is */
+static inline void ad_register(int path, int squeeze, uint64_t *qword) {
+    uint32_t reg = (uint32_t)(qword[1] & 0xFF);
+
+    if (reg == GS_REG_FINISH) {
+        __atomic_fetch_or(EE_HW(volatile uint64_t *, 0x12001000), (uint64_t)GS_CSR_FINISH, __ATOMIC_RELEASE);
+    } else if (reg >= GS_REG_BITBLTBUF && reg <= GS_REG_TRXDIR) {
+        image_register(path, reg, qword[0]);
+    } else if (reg == GS_REG_FRAME_1 || reg == GS_REG_FRAME_2) {
+        frame_picture((uint32_t)(qword[0] & 0x1FF) << 5, 1);
+        frame_fbp[reg - GS_REG_FRAME_1] = (uint32_t)(qword[0] & 0x1FF);
+    } else if (reg == GS_REG_XYOFFSET_1) {
+        draw_offset_x = (uint32_t)(qword[0] & 0xFFFF);
+    } else if (reg == GS_REG_XYOFFSET_2) {
+        draw_offset_x2 = (uint32_t)(qword[0] & 0xFFFF);
+    } else if (squeeze) {
+        if (reg == PORT_GS_REG_WIDESCREEN) {
+            widescreen_marked(path, (int)(qword[0] & 0xFF));
+        } else {
+            squeeze_register(path, reg, (uint8_t *)qword);
+        }
+    }
+}
+
 static void read_gif(int path, uint64_t *qwords, size_t count, int squeeze) {
     GifPath *p = &gif_paths[path];
     size_t i = 0;
@@ -725,26 +750,7 @@ static void read_gif(int path, uint64_t *qwords, size_t count, int squeeze) {
             uint32_t descriptor = (uint32_t)(p->regs >> (p->reg * 4)) & 0xF;
 
             if (descriptor == 0xE) {
-                uint32_t reg = (uint32_t)(qwords[i * 2 + 1] & 0xFF);
-
-                if (reg == GS_REG_FINISH) {
-                    __atomic_fetch_or(EE_HW(volatile uint64_t *, 0x12001000), (uint64_t)GS_CSR_FINISH, __ATOMIC_RELEASE);
-                } else if (reg >= GS_REG_BITBLTBUF && reg <= GS_REG_TRXDIR) {
-                    image_register(path, reg, qwords[i * 2]);
-                } else if (reg == GS_REG_FRAME_1 || reg == GS_REG_FRAME_2) {
-                    frame_picture((uint32_t)(qwords[i * 2] & 0x1FF) << 5, 1);
-                    frame_fbp[reg - GS_REG_FRAME_1] = (uint32_t)(qwords[i * 2] & 0x1FF);
-                } else if (reg == GS_REG_XYOFFSET_1) {
-                    draw_offset_x = (uint32_t)(qwords[i * 2] & 0xFFFF);
-                } else if (reg == GS_REG_XYOFFSET_2) {
-                    draw_offset_x2 = (uint32_t)(qwords[i * 2] & 0xFFFF);
-                } else if (p->squeezing && squeeze) {
-                    if (reg == PORT_GS_REG_WIDESCREEN) {
-                        widescreen_marked(path, (int)(qwords[i * 2] & 0xFF));
-                    } else {
-                        squeeze_register(path, reg, (uint8_t *)&qwords[i * 2]);
-                    }
-                }
+                ad_register(path, p->squeezing && squeeze, &qwords[i * 2]);
             } else if (p->squeezing && squeeze) {
                 /* PACKED: XYZF2 and XYZ2 have X in the low 16 bits as the registers do; the rest
                    (XYZF3 and XYZ3 among them) are the register's data as it is */
@@ -882,6 +888,57 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
         port_gif_path3_poll();
     }
     PORT_STAGE_OUT();
+}
+
+void port_gs_registers(const void *packet, size_t bytes) {
+#ifdef KF4_HAVE_VITA_GS
+    /* (the Vita's renderer has an entry for it: this is port_gs_gif(1, ...) for that packet and that renderer, the tag
+       left in the path as read_gif leaves it. A vertex among the registers is the widescreen's to change in a copy,
+       the long way.) */
+    GifPath *p = &gif_paths[1];
+    uint64_t *q = (uint64_t *)packet;
+    size_t count = bytes / 16 - 1, i;
+    int squeeze = port_widescreen();
+    int plain = have_vita && !port_gs_capture_recording && !port_frame_interp() && p->left == 0;
+
+    for (i = 0; plain && i < count; i++) {
+        uint32_t reg = (uint32_t)(q[i * 2 + 3] & 0xFF);
+
+        plain = !(reg == GS_REG_XYZF2 || reg == GS_REG_XYZ2 || reg == GS_REG_XYZF3 || reg == GS_REG_XYZ3);
+    }
+    if (plain) {
+        uint64_t start = port_options.stats ? port_ticks() : 0, t0;
+        PORT_STAGE_IN(ST_GIF);
+
+        image_run_count = 0;
+        noting_image_runs = 0;
+        p->data_named = 0;
+        p->eop = 1;
+        p->flg = 0;
+        p->nreg = (uint32_t)count;
+        p->regs = q[1];
+        p->reg = 0;
+        p->ad = 1;
+        p->squeezing = squeeze;
+        p->left = 0;
+        p->in_packet = 0;
+        for (i = 0; i < count; i++) {
+            ad_register(1, squeeze, &q[i * 2 + 2]);
+        }
+        t0 = port_options.stats ? port_ticks() : 0;
+        vita_gs_registers(q, count);
+        vita_feed_ticks += port_options.stats ? port_ticks() - t0 : 0;
+        vita_gif_calls[1]++;
+        vita_gif_bytes[1] += bytes;
+        if (port_options.stats) {
+            port_stats.gif_ticks += port_ticks() - start;
+        }
+        port_gif_path3_poll();
+        PORT_STAGE_OUT();
+        return;
+    }
+#endif
+    port_gs_gif(1, packet, bytes);
 }
 
 void port_gs_read_fifo(void *dst, uint32_t qwords) {

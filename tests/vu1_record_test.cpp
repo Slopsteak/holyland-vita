@@ -41,6 +41,7 @@ void *ee_hw_ptr(uint32_t ee_address) {
     return ee_address == 0x11008000 ? static_cast<void *>(micro_mem) : static_cast<void *>(data_mem);
 }
 void port_gif_path1_kick(uint32_t) {}
+void port_gif_path1_registers(const void *, size_t) {}
 size_t port_gif_path1_read(uint32_t, uint8_t *) {
     return 0;
 }

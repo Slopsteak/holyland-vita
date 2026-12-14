@@ -34,6 +34,11 @@ void port_gif_path1_kick(uint32_t address) {
     (void)address;
 }
 
+void port_gif_path1_registers(const void *packet, size_t bytes) { /* (VIF1's direct path: not in these tests) */
+    (void)packet;
+    (void)bytes;
+}
+
 size_t port_gif_path1_read(uint32_t address, uint8_t *out) {
     (void)address;
     (void)out;

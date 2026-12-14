@@ -1411,12 +1411,7 @@ static uint64_t check_run(uint32_t pc, uint32_t top, uint32_t itop) {
 
 uint32_t port_vu1_run_pc;
 
-static void run(uint32_t pc, uint32_t top, uint32_t itop) {
-    int saved_round = fegetround();
-    uint64_t start = 0, gif_before = 0, pairs = 0;
-    int hle = 0;
-    ZoneId zone;
-    int zone_hle, zoned;
+static int skip_runs(void) {
     static int skip = -1; /* KF4_SKIP_VU1=1: no program runs, to time the rest of the game (docs/port/VITA.md) */
 
     if (skip < 0) {
@@ -1424,7 +1419,61 @@ static void run(uint32_t pc, uint32_t top, uint32_t itop) {
 
         skip = value != NULL && value[0] == '1';
     }
-    if (skip) {
+    return skip;
+}
+
+/* A register packet's run of program 0x276 (port_vif1_feed's direct path, platform.h): run() and hle_276_run for it,
+   in one piece, with the packet handed on from where it is and not read back out of VU1's memory. */
+int port_vu1_kick_ready(void) {
+    return vu.decoded && hle_276 && port_options.vu1 != PORT_VU1_INTERP && port_options.vu1 != PORT_VU1_CHECK &&
+           !port_vu1_round_nearest && !check_kicks && !port_zones_recording() && !vu.q_pending && !vu.p_pending &&
+           !vu.flag_count && !skip_runs();
+}
+
+void port_vu1_kick_packet(uint32_t top, const void *packet, size_t bytes) {
+    int saved_round = fegetround();
+    uint64_t start = 0, gif_before = 0;
+    ViWrite *write;
+
+    port_vu1_run_pc = 0x276;
+    if (port_options.stats) {
+        start = port_ticks();
+        gif_before = port_stats.gif_ticks;
+    }
+    fesetround(FE_TOWARDZERO); /* (the GS's side runs as it does under run()) */
+    memset(vu.vi_writes, 0, sizeof(vu.vi_writes));
+    write = &vu.vi_writes[vu.vi_write_count++ & 7];
+    write->cycle = vu.cycle;
+    write->reg = 5;
+    write->flag_read = 0;
+    write->old = vu.vi[5];
+    vu.vi[5] = (uint16_t)top;
+    vu.cycle += 2;
+    port_gif_path1_registers(packet, bytes); /* (without DAZ, as vu1_xgkick has the GS: nothing here turned it on) */
+    vu.cycle += 4 + 64;
+    vu.next_due = UINT64_MAX;
+    vu.pc = 0x27C;
+    fesetround(saved_round);
+    if (port_options.stats) {
+        uint64_t ticks = port_ticks() - start - (port_stats.gif_ticks - gif_before);
+
+        port_stats.vu1_ticks += ticks;
+        port_stats.vu1_hle_ticks += ticks;
+        port_stats.vu1_hle_runs++;
+        port_stats.vu1_runs++;
+        port_stats.vu1_insns += 6;
+        port_stats.vu1_cycles = vu.cycle;
+    }
+}
+
+static void run(uint32_t pc, uint32_t top, uint32_t itop) {
+    int saved_round = fegetround();
+    uint64_t start = 0, gif_before = 0, pairs = 0;
+    int hle = 0;
+    ZoneId zone;
+    int zone_hle, zoned;
+
+    if (skip_runs()) {
         return;
     }
     port_vu1_run_pc = pc;

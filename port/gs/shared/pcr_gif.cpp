@@ -121,6 +121,25 @@ void GifFrontEnd::feed(int path, std::span<const uint8_t> bytes) {
     feeding_ = false;
 }
 
+void GifFrontEnd::feed_registers(int path, const uint64_t *packet, size_t count) {
+    if (path < 0 || path >= path_count) {
+        return;
+    }
+    PathTag &tag = paths_[size_t(path)];
+    if (tag.qwords_left != 0) { // (in the middle of another tag: as it comes)
+        feed(path, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(packet), (count + 1) * 16));
+        return;
+    }
+    feeding_ = true;
+    read_tag(tag, packet[0], packet[1]);
+    for (size_t i = 0; i < count; i++) {
+        write_register(uint32_t(packet[i * 2 + 3] & 0xFF), packet[i * 2 + 2]);
+    }
+    tag.qwords_left = 0;
+    tag.next_register = 0;
+    feeding_ = false;
+}
+
 void GifFrontEnd::read_tag(PathTag &tag, uint64_t low, uint64_t high) {
     const uint32_t nloop = uint32_t(bits(low, 0, 15));
     const uint32_t flg = uint32_t(bits(low, 58, 2));

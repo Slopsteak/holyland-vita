@@ -455,6 +455,8 @@ void port_vif1_feed(const uint32_t *words, size_t count);
 int port_vif1_path3_masked(void);
 /* XGKICK: sends the GIF packet at a VU1 data address (in qwords) by PATH1. */
 void port_gif_path1_kick(uint32_t address);
+/* The same for a register packet that is whole in memory (port_vif1_feed's direct path): its qwords as they are */
+void port_gif_path1_registers(const void *packet, size_t bytes);
 /* The bytes of the GIF packet XGKICK would send from address, into out (32 KB); returns its size. */
 size_t port_gif_path1_read(uint32_t address, uint8_t *out);
 
@@ -465,6 +467,11 @@ uint8_t *port_vu1_micro(void);
 uint8_t *port_vu1_data(void);
 /* Runs a microprogram from an address (in instructions) to its end, with VIF1's TOP and ITOP. */
 void port_vu1_start(uint32_t address, uint32_t top, uint32_t itop);
+/* Program 0x276 (the kick of the packet at TOP) for a register packet VIF1 has just unpacked there from `packet`:
+   port_vu1_kick_ready is 1 when a start at 0x276 would be the run written out (vu1.c's hle_276_run) and nothing else
+   wants to see it; port_vu1_kick_packet is then that run, the packet handed on from where it is in memory. */
+int port_vu1_kick_ready(void);
+void port_vu1_kick_packet(uint32_t top, const void *packet, size_t bytes);
 /* MSCNT: runs on from where the last one ended. */
 void port_vu1_continue(uint32_t top, uint32_t itop);
 /* The address (in instructions) the running or last run started at: which program XGKICKs */
@@ -473,6 +480,8 @@ extern uint32_t port_vu1_run_pc;
    the runs' count */
 extern uint64_t port_vif1_run_key;
 extern uint32_t port_vif1_run_serial;
+/* --stats: the register packets VIF1 took whole (vif1.c's register_packet) */
+extern uint64_t port_vif1_register_packets;
 /* --vu1 */
 enum { PORT_VU1_INTERP, PORT_VU1_HLE, PORT_VU1_CHECK };
 /* --vu1 check: the runs compared, and those where the HLE and the interpreter differed (each
@@ -584,6 +593,10 @@ void port_gs_interp_frame(void *frame);
 void port_gs_interp_picture(const void *picture);
 /* A GIF packet by PATH1, 2 or 3, in whole qwords. */
 void port_gs_gif(int path, const void *data, size_t bytes);
+/* PATH1's packet when it is one PACKED tag of A+D registers, whole, with EOP and no PRE (a register packet of the
+   game's, as Packet_EndGsRegisters makes it): port_gs_gif(1, ...), without the walk where the renderer has its own
+   entry for it. The caller has looked at the tag. */
+void port_gs_registers(const void *packet, size_t bytes);
 /* 1 when a path is between GIF packets (the GIF may hand the GS to another path). */
 int port_gs_path_idle(int path);
 /* Reads qwords of a local-to-host transfer (BITBLTBUF/TRXDIR 1) from the GS. */

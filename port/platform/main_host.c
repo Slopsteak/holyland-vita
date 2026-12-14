@@ -1173,6 +1173,8 @@ static void print_stats(void) {
     if (port_options.vu1 == PORT_VU1_HLE) {
         fprintf(stderr, "[stats] VU1 HLE: %llu of the runs, %.3f s of the time\n",
                 (unsigned long long)port_stats.vu1_hle_runs, (double)port_stats.vu1_hle_ticks / per_second);
+        fprintf(stderr, "[stats] VIF1: %llu register packets taken whole (their runs of program 0x276 among VU1's)\n",
+                (unsigned long long)port_vif1_register_packets);
     } else if (port_options.vu1 == PORT_VU1_CHECK) {
         fprintf(stderr, "[stats] VU1 check: %llu runs compared, %llu differ\n",
                 (unsigned long long)port_vu1_check_runs, (unsigned long long)port_vu1_check_differ);

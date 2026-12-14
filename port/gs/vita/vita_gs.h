@@ -22,6 +22,9 @@ void vita_gs_close(void);
 /* A GIF transfer, as port_gs_gif has it (with the known uploads named: port/gs/shared/known_uploads.h) */
 void vita_gs_gif(int path, const void *data, size_t bytes);
 /* The game's read of the GS's FIFO after a local to host transfer */
+/* PATH1's packet when it is one PACKED tag of `count` A+D registers with EOP and no PRE, whole: the tag's qword and
+   the registers' (vita_gs_gif(1, ...) for it, without the walk) */
+void vita_gs_registers(const uint64_t *packet, size_t count);
 void vita_gs_read_fifo(void *dst, uint32_t qwords);
 /* A vblank: privileged is the GS's privileged registers (PMODE at 0, DISPFB1 at 0x70, DISPFB2 at 0x90) */
 void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank);

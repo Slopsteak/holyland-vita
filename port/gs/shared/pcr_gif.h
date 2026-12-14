@@ -176,6 +176,11 @@ public:
 
     // A path's bytes, as many whole qwords as there are; a path out of 0..3 is ignored
     void feed(int path, std::span<const uint8_t> bytes);
+    // The same for one PACKED tag of `count` A+D registers, whole: the tag's two words and the registers' (value,
+    // address), where they are in memory (a register packet of the game's: hundreds a frame, each a native draw's mark
+    // or a material's few registers). The caller has looked at the tag: FLG 0, NLOOP 1, NREG count, every descriptor
+    // 0xE, no PRE.
+    void feed_registers(int path, const uint64_t *packet, size_t count);
 
     const GsRegisterFile &registers() const { return file_; }
 

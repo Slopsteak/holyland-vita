@@ -1327,6 +1327,13 @@ static void report_difference(Run *r, uint32_t path, const void *made, size_t ma
 /* --mode vif: VIF1 and VU1 hand their packets here (vif1.c) */
 static void handle(Run *r, size_t index);
 
+void port_gs_gif(int path, const void *data, size_t bytes);
+
+/* (a register packet VIF1 took whole: the same bytes as its kick's) */
+void port_gs_registers(const void *packet, size_t bytes) {
+    port_gs_gif(1, packet, bytes);
+}
+
 void port_gs_gif(int path, const void *data, size_t bytes) {
     Run *r = vif_run;
     const Record *recs = r->capture->records;

@@ -9,6 +9,7 @@
 
    Only the DMA controller's thread calls in here. */
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "port/debug.h"
@@ -96,6 +97,22 @@ void port_gif_path1_kick(uint32_t address) {
         port_stats.path1_hash = hash;
     }
     port_gs_gif(1, path1_buffer, bytes);
+}
+
+void port_gif_path1_registers(const void *packet, size_t bytes) {
+    if (port_options.stats) {
+        uint64_t hash = port_stats.path1_hash;
+        size_t n;
+
+        for (n = 0; n < bytes / 8; n++) {
+            uint64_t word;
+
+            memcpy(&word, (const uint8_t *)packet + n * 8, 8);
+            hash = (hash ^ word) * 0x100000001B3ull;
+        }
+        port_stats.path1_hash = hash;
+    }
+    port_gs_registers(packet, bytes);
 }
 
 /* ---- UNPACK ------------------------------------------------------------------------------------ */
@@ -403,10 +420,84 @@ static void finish(void) {
     }
 }
 
+/* A register packet of the game's, whole in one feed (Packet_EndGsRegisters: three NOPs, an UNPACK of a GIF tag and
+   its A+D registers at TOPS, three NOPs, MSCALF 0x276, three NOPs, FLUSHA): some hundreds a frame, every native
+   draw's mark among them, each of which went word by word through the codes, into VU1's memory, through a VU1 run
+   that kicks it, out of VU1's memory again and through the GIF's walk, 10 us on a Vita. Here it is taken at once.
+   VIF1 and VU1 are left as the long way leaves them (the packet in VU1's memory at TOPS, the buffers turned over, the
+   run counted, VU1's registers and cycles); the GS is handed the packet from where it is. 0: not one, or something
+   wants to see the long way (a capture, --vu1 check or interp, the hash of a run's batch); nothing is changed then.
+   KF4_REGISTER_PACKETS=0 turns it off. */
+uint64_t port_vif1_register_packets;
+
+static int register_packet(const uint32_t *words, size_t count) {
+    static int wanted = -1;
+    uint32_t n, first;
+    const uint32_t *tail;
+    uint64_t tag[2];
+
+    if (count < 20 || count > 19 * 4 || (words[0] | words[1] | words[2]) != 0 || (words[3] & 0xFF00FFFFu) != 0x6C00C000u) {
+        return 0;
+    }
+    n = (words[3] >> 16) & 0xFF; /* the tag and its registers: 2 to 16 qwords */
+    if (n < 2 || n > 16 || count != (size_t)(n + 3) * 4) {
+        return 0;
+    }
+    tail = words + 4 + n * 4;
+    if ((tail[0] | tail[1] | tail[2] | tail[4] | tail[5] | tail[6]) != 0 || tail[3] != 0x15000276u || tail[7] != 0x13000000u) {
+        return 0;
+    }
+    /* one PACKED tag with EOP and no PRE, a loop of n - 1 registers, each A+D */
+    memcpy(tag, words + 4, 16);
+    if (tag[0] != (0x8001u | (uint64_t)(n - 1) << 60) || tag[1] != (0xEEEEEEEEEEEEEEEEull >> (64 - 4 * (n - 1)))) {
+        return 0;
+    }
+    if (wanted < 0) {
+        const char *value = getenv("KF4_REGISTER_PACKETS");
+
+        wanted = !(value != NULL && value[0] == '0');
+    }
+    /* (the unpack a copy, as do_unpack has it) */
+    first = vif.tops & (VU1_QWORDS - 1);
+    if (!wanted || vif.active || port_gs_capture_recording || vif.cl != vif.wl || vif.wl == 0 || vif.mode == 1 || vif.mode == 2 ||
+        (port_options.frame_rate > 30 && first >= 0x80) || first + n > VU1_QWORDS || !port_vu1_kick_ready()) {
+        return 0;
+    }
+    memcpy(port_vu1_data() + first * 16, words + 4, (size_t)n * 16);
+    vif.need = n * 4;
+    /* MSCALF (start_vu1) */
+    port_vif1_run_key = batch_hash;
+    port_vif1_run_serial++;
+    batch_hash = 0xCBF29CE484222325ull;
+    vif.top = vif.tops;
+    vif.itop = vif.itops;
+    if (vif.dbf) {
+        vif.dbf = 0;
+        vif.tops = vif.base;
+    } else {
+        vif.dbf = 1;
+        vif.tops = (vif.base + vif.ofst) & 0x3FF;
+    }
+    {
+        PORT_STAGE_IN(ST_VU1);
+
+        port_vu1_kick_packet(vif.top, words + 4, (size_t)n * 16);
+        PORT_STAGE_OUT();
+    }
+    vif.code = 0x13000000u; /* FLUSHA, the last code */
+    vif.have = 0;
+    port_vif1_register_packets++;
+    return 1;
+}
+
 void port_vif1_feed(const uint32_t *words, size_t count) {
     size_t i = 0;
     PORT_STAGE_IN(ST_VIF1);
 
+    if (register_packet(words, count)) {
+        PORT_STAGE_OUT();
+        return;
+    }
     if (port_gs_capture_recording) {
         port_gs_capture_vif1(words, count);
     }

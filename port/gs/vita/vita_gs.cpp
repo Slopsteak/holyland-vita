@@ -579,9 +579,93 @@ void display_callback(const void *data) {
     sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
 }
 
+// A register write of a run, sorted once when its mesh is made (Renderer::put_ops): most are registers the front end
+// stores as they are, and writing one of those through it was five calls deep (the write, its switch, the store,
+// the event, what the event does) for what is a compare and a store. STATE: one the renderer's set-ups read
+// (state_register), QUIET: any other stored as it is, PRIM, and SLOW: the rest, written as before (TEX0 and TEX2,
+// which load a palette, and what a model's list should never hold).
+enum : uint32_t { OP_STATE, OP_QUIET, OP_PRIM, OP_SLOW };
+struct RegOp {
+    uint64_t value;
+    uint32_t address, kind;
+    bool operator==(const RegOp &o) const { return value == o.value && address == o.address && kind == o.kind; }
+};
+
+// The runs' and meshes' lists of writes, each kept once and side by side: the runs of one material have the same
+// list, and a map's few hundred materials' lists stay in the CPU's cache where each run's own copy did not (a Vita
+// reads memory that is not in its cache in a quarter of a microsecond).
+struct OpSpan {
+    uint32_t at = 0, count = 0;
+};
+struct OpPool {
+    std::vector<RegOp> ops;
+    std::unordered_map<uint64_t, std::vector<OpSpan>> spans;
+
+    OpSpan keep(const std::vector<RegOp> &list) {
+        uint64_t h = 0x9E3779B97F4A7C15ull;
+        for (const RegOp &op : list) {
+            h = mix(mix(h, op.value), uint64_t(op.address) | uint64_t(op.kind) << 32);
+        }
+        std::vector<OpSpan> &same = spans[h];
+        for (const OpSpan &span : same) {
+            if (span.count == list.size() && std::equal(list.begin(), list.end(), ops.begin() + span.at)) {
+                return span;
+            }
+        }
+        OpSpan span{uint32_t(ops.size()), uint32_t(list.size())};
+        ops.insert(ops.end(), list.begin(), list.end());
+        same.push_back(span);
+        return span;
+    }
+};
+
+// The registers a draw's set-up reads: one written with a new value ends the batch of primitives being gathered
+inline bool state_register(uint32_t address) {
+    switch (address) {
+    case gs_reg::tex0_1: case gs_reg::tex0_2: case gs_reg::tex1_1: case gs_reg::tex1_2: case gs_reg::clamp_1:
+    case gs_reg::clamp_2: case gs_reg::xyoffset_1: case gs_reg::xyoffset_2: case gs_reg::alpha_1:
+    case gs_reg::alpha_2: case gs_reg::test_1: case gs_reg::test_2: case gs_reg::frame_1: case gs_reg::frame_2:
+    case gs_reg::zbuf_1: case gs_reg::zbuf_2: case gs_reg::fogcol: case gs_reg::texa: case gs_reg::prmodecont:
+    case gs_reg::prmode: case gs_reg::scissor_1: case gs_reg::scissor_2: case gs_reg::fba_1: case gs_reg::fba_2:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline void add_op(std::vector<RegOp> &ops, uint64_t address, uint64_t value) {
+    const uint32_t a = uint32_t(address);
+    switch (a) {
+    case gs_reg::texflush:
+    case 0x0F: // NOP
+        return; // (GifFrontEnd::write_register: nothing)
+    case gs_reg::prim:
+        ops.push_back(RegOp{value, a, OP_PRIM});
+        return;
+    case gs_reg::xyzf2: case gs_reg::xyz2: case gs_reg::xyzf3: case gs_reg::xyz3: case gs_reg::rgbaq: case gs_reg::st:
+    case gs_reg::uv: case gs_reg::fog: case gs_reg::tex0_1: case gs_reg::tex0_2: case gs_reg::tex2_1: case gs_reg::tex2_2:
+    case gs_reg::native_draw: case gs_reg::upload_again: case gs_reg::known_upload: case gs_reg::frame_mark:
+    case gs_reg::widescreen: case gs_reg::signal: case gs_reg::finish: case gs_reg::label: case gs_reg::trxdir:
+    case gs_reg::hwreg:
+        ops.push_back(RegOp{value, a, OP_SLOW});
+        return;
+    default:
+        ops.push_back(RegOp{value, a, a > 0xFF ? OP_SLOW : state_register(a) ? OP_STATE : OP_QUIET});
+        return;
+    }
+}
+
 struct Run {
     uint32_t batch = 0;                  // its first batch, whose A+D writes and PRIM are every batch's of the run
     uint32_t first_index = 0, index_count = 0;
+    // (what its first pass writes before it is drawn: its batch's A+D writes then its PRIM, sorted, in the pool;
+    // whether the draw's FOGCOL comes first; the count of the A+D writes; and where its set-up was last found
+    // among the kept ones, Renderer::setup_of)
+    OpSpan ops;
+    uint32_t ad_count = 0;
+    uint16_t prim = 0;
+    bool fogcol = false;
+    mutable uint16_t kept = 0;
     // The box around its vertices in the mesh's own space, one for each matrix set its vertices use (sets' bits; a
     // mesh of program 0x000 has the first alone): least x, y, z then most while it is made, its middle then half
     // its size once the mesh is finished (centred). w: its vertices' w (1 for the maps', 16 for the effects'). Not
@@ -632,8 +716,14 @@ struct ViewPlanes {
     float n[5][4] = {}, a[5][3] = {};
     uint64_t offsets[2] = {~uint64_t(0), ~uint64_t(0)}; // the XYOFFSETs the window was made from
     float sizes[4] = {};                                // and the two contexts' buffers' sizes
+    // (both contexts drawing into a frame of the screen's size, whose FRAMEs and count of lines were these: the
+    // sizes are the same while they are)
+    bool screens = false;
+    uint64_t frames[2] = {};
+    float lines = 0.0f;
 
     // a box (middle, half size) of points whose w is w, wholly outside one of the planes: nothing of it is in the view
+    // (The five planes at once with NEON took as long on a Vita as this does: the time is in reaching the box.)
     bool outside(const float box[6], float w) const {
         for (int k = 0; k < 5; k++) {
             if (n[k][0] * box[0] + n[k][1] * box[1] + n[k][2] * box[2] + n[k][3] * w + a[k][0] * box[3] + a[k][1] * box[4] +
@@ -658,10 +748,12 @@ struct GpuMesh {
     float w = 0.0f;
     uint8_t sets = 0;
     bool cullable = true, fogcol = false;
-    std::vector<uint64_t> net;
+    OpSpan net;
+    uint32_t net_count = 0;
 
-    void finish(const RdMeshData &m) {
+    void finish(const RdMeshData &m, OpPool &pool) {
         std::vector<uint64_t> textures, others;
+        std::vector<RegOp> list;
         auto write = [&](uint64_t reg, uint64_t value) {
             if (reg == gs_reg::tex0_1 || reg == gs_reg::tex0_2 || reg == gs_reg::tex2_1 || reg == gs_reg::tex2_2 ||
                 reg == gs_reg::texclut) {
@@ -681,13 +773,20 @@ struct GpuMesh {
             others.push_back(reg);
             others.push_back(value);
         };
-        for (const Run &run : runs) {
+        for (Run &run : runs) {
             const RdBatch &b = m.batches[run.batch];
             fogcol = fogcol || b.start != RD_PROGRAM_CONTINUE;
+            run.fogcol = b.start != RD_PROGRAM_CONTINUE;
+            run.prim = uint16_t((b.tag[0] >> 47) & 0x7FF);
+            run.ad_count = uint32_t(b.ad.size() / 2);
+            list.clear();
             for (size_t i = 0; i + 1 < b.ad.size(); i += 2) {
                 write(b.ad[i], b.ad[i + 1]);
+                add_op(list, b.ad[i], b.ad[i + 1]);
             }
             write(gs_reg::prim, (b.tag[0] >> 47) & 0x7FF);
+            add_op(list, gs_reg::prim, run.prim);
+            run.ops = pool.keep(list);
             if (b.sphere) {
                 for (size_t i = 0; i + 1 < b.ad2.size(); i += 2) {
                     write(b.ad2[i], b.ad2[i + 1]);
@@ -721,9 +820,25 @@ struct GpuMesh {
                 centred(run.box[set]);
             }
         }
-        net = std::move(textures);
-        net.insert(net.end(), others.begin(), others.end());
+        textures.insert(textures.end(), others.begin(), others.end());
+        net_count = uint32_t(textures.size() / 2);
+        list.clear();
+        for (size_t i = 0; i + 1 < textures.size(); i += 2) {
+            add_op(list, textures[i], textures[i + 1]);
+        }
+        net = pool.keep(list);
     }
+};
+
+// A set-up kept (Renderer::setup_of), with what it was made from: the registers a set-up reads, the PRIM in effect,
+// the lines of the frame, the palette loaded
+struct Kept {
+    bool valid = false, indexed = false;
+    uint32_t prim = 0, bound_serial = 0, used = 0; // (used: the scene it was last asked for in)
+    float lines = 0.0f;
+    uint64_t clut_id = 0;
+    uint64_t regs[12] = {};
+    Setup s;
 };
 
 struct Counts {
@@ -737,6 +852,7 @@ struct Counts {
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
+    uint64_t setups_kept = 0, setups_made = 0;
     uint64_t us_native = 0, us_prims = 0, us_scene = 0, us_uploads = 0, us_setup = 0;
     std::map<uint32_t, uint64_t> programs_left, targets_left;
 };
@@ -772,7 +888,7 @@ public:
             waiting += s.second.bytes ? s.second.bytes->size() : 0;
         }
         for (const auto &g : meshes_) {
-            runs += g.second.runs.capacity() * sizeof(Run) + g.second.net.capacity() * sizeof(uint64_t) + sizeof(GpuMesh);
+            runs += g.second.runs.capacity() * sizeof(Run) + sizeof(GpuMesh);
         }
         fprintf(stderr,
                 "[vita gs] memory %s: the game's meshes %llu, %.1f MB; the renderer's %u, %.1f MB; uploads %u with %.1f "
@@ -1050,6 +1166,7 @@ public:
             state_changed();
             bound_.clear();
             bound_recent_.forget();
+            bound_serial_++;
             by_content_.clear();
         }
         // (the menus draw a field while the other is shown, so a scene is open at every vblank: after three the
@@ -1076,6 +1193,7 @@ public:
             palettes_.clear();
             bound_.clear();
             bound_recent_.forget();
+            bound_serial_++;
             by_content_.clear();
             meshes_arena_.used = 0;
             textures_arena_.used = 0;
@@ -1142,6 +1260,8 @@ public:
         fprintf(out, "[stats] vita gs out of view and not drawn: %llu whole meshes; of the others, %llu runs of the maps' "
                      "meshes, %llu of the skinned models'\n",
                 (unsigned long long)c.meshes_culled, (unsigned long long)c.runs_culled, (unsigned long long)c.skinned_culled);
+        fprintf(out, "[stats] vita gs runs' set-ups: %llu kept from the time before, %llu made\n",
+                (unsigned long long)c.setups_kept, (unsigned long long)c.setups_made);
         fprintf(out,
                 "[stats] vita gs skinned models: %llu draws, %llu with a colour scale (drawn as 0), %llu shine passes, %llu vertices "
                 "whose Q is not 1 (drawn as 1)\n",
@@ -1203,20 +1323,33 @@ public:
 
     // ---- GifEvents ------------------------------------------------------------------------------------
     void register_written(uint32_t address, uint64_t old_value, uint64_t new_value) override {
-        if (old_value == new_value) {
-            return;
-        }
-        switch (address) {
-        case gs_reg::tex0_1: case gs_reg::tex0_2: case gs_reg::tex1_1: case gs_reg::tex1_2: case gs_reg::clamp_1:
-        case gs_reg::clamp_2: case gs_reg::xyoffset_1: case gs_reg::xyoffset_2: case gs_reg::alpha_1:
-        case gs_reg::alpha_2: case gs_reg::test_1: case gs_reg::test_2: case gs_reg::frame_1: case gs_reg::frame_2:
-        case gs_reg::zbuf_1: case gs_reg::zbuf_2: case gs_reg::fogcol: case gs_reg::texa: case gs_reg::prmodecont:
-        case gs_reg::prmode: case gs_reg::scissor_1: case gs_reg::scissor_2: case gs_reg::fba_1: case gs_reg::fba_2:
+        if (old_value != new_value && state_register(address)) {
             state_changed();
-            break;
-        default:
-            break;
         }
+    }
+
+    // A run's or a mesh's kept writes (RegOp), as GifFrontEnd::write would make them one by one: true when a register
+    // that a set-up reads changed (the caller's state_changed, once)
+    bool put_ops(OpSpan span) {
+        bool changed = false;
+        for (uint32_t i = 0; i < span.count; i++) {
+            const RegOp &op = op_pool_.ops[span.at + i];
+            switch (op.kind) {
+            case OP_STATE:
+                changed |= front_.put(op.address, op.value);
+                break;
+            case OP_QUIET:
+                front_.put(op.address, op.value);
+                break;
+            case OP_PRIM:
+                front_.put_prim(op.value);
+                break;
+            default:
+                front_.write(op.address, op.value);
+                break;
+            }
+        }
+        return changed;
     }
 
     // TEX0 written: its load of the CLUT buffer. Each batch of a map writes TEX0, so the load is not made here: it
@@ -1226,6 +1359,7 @@ public:
     // draw of a texture not met before, counted as late; and a 16-entry load whose part of the buffer a later TEX0
     // that loads nothing reads after another part was loaded.)
     void texture_written(uint32_t, uint64_t tex0, uint64_t texclut) override {
+        Stage stage(ST_TEXW);
         uint32_t psm = bits(tex0, 20, 6), cld = bits(tex0, 61, 3);
         if (!indexed_psm(psm) || cld == 0 || cld > 5) {
             return; // (as TextureStore::load_clut: nothing loaded)
@@ -2835,7 +2969,10 @@ private:
         uint64_t frame = r.reg[gs_reg::frame_1 + c], zbuf = r.reg[gs_reg::zbuf_1 + c], test = r.reg[gs_reg::test_1 + c];
         bool self_read = false;
         s = Setup();
-        s.screen = surface_of(r, c);
+        {
+            Stage stage(ST_SURFACE);
+            s.screen = surface_of(r, c);
+        }
         if (s.screen >= 0) {
             s.gw = screens_[s.screen].gw;
             s.gh = s.screen < SCREENS ? lines_ : screens_[s.screen].gh;
@@ -2993,6 +3130,94 @@ private:
         if (force & 8) {
             s.variant &= ~uint32_t(F_AT);
         }
+    }
+
+    // A native draw's run's set-up: one kept (kept_) that was made from what the registers hold now, or made
+    // (make_setup) and kept. A run's registers are the same frame after frame, and the runs of one material have the
+    // same: a map's view has a few hundred set-ups, which stay in the CPU's cache (docs/port/VITA.md, "Set-ups
+    // kept"). Kept: a set-up that draws, with no texture or one from the uploads. A run remembers where its own was
+    // (Run::kept), and looks by the registers only when that one is no longer it. What is looked at again each
+    // time, being cheap or the renderer's own state: the buffer drawn into and its size, that the texture's memory
+    // is not a buffer the game drew into, and the texture by what the uploads since have left there (bind).
+    const Setup &setup_of(const Run &run, uint32_t prim, Setup &made) {
+        const GsRegisterFile &r = front_.registers();
+        const uint32_t c = bits(prim, 9, 1);
+        const uint64_t regs[12] = {r.reg[gs_reg::frame_1 + c],    r.reg[gs_reg::zbuf_1 + c],  r.reg[gs_reg::test_1 + c],
+                                   r.reg[gs_reg::scissor_1 + c],  r.reg[gs_reg::xyoffset_1 + c], r.reg[gs_reg::fba_1 + c],
+                                   r.reg[gs_reg::alpha_1 + c],    r.reg[gs_reg::tex0_1 + c],  r.reg[gs_reg::tex1_1 + c],
+                                   r.reg[gs_reg::clamp_1 + c],    r.reg[gs_reg::fogcol],      r.reg[gs_reg::texa]};
+        // (FRAME's FBP apart: the game draws each frame into the other of its two, and a set-up has nothing of the
+        // frame's place but which of the screens it is, found again below)
+        auto from_these = [&](const Kept &k) {
+            return k.valid && k.prim == prim && k.lines == lines_ && k.bound_serial == bound_serial_ &&
+                   (!k.indexed || k.clut_id == clut_id_) && ((regs[0] ^ k.regs[0]) & ~uint64_t(0x1FF)) == 0 &&
+                   memcmp(regs + 1, k.regs + 1, sizeof(regs) - sizeof(regs[0])) == 0;
+        };
+        Kept *k = &kept_[run.kept & (KEPT - 1)];
+        uint32_t place = 0;
+        if (!from_these(*k)) {
+            const bool indexed = indexed_psm(bits(regs[7], 20, 6));
+            uint32_t h = (prim ^ uint32_t(regs[0] >> 9) ^ uint32_t(regs[0] >> 32)) * 0x9E3779B1u;
+            for (int i = 1; i < 12; i++) {
+                h = (h ^ uint32_t(regs[i])) * 0x85EBCA6Bu;
+                h = (h ^ uint32_t(regs[i] >> 32)) * 0xC2B2AE35u;
+            }
+            if (indexed) {
+                h = (h ^ uint32_t(clut_id_) ^ uint32_t(clut_id_ >> 32)) * 0x85EBCA6Bu;
+            }
+            place = (h ^ (h >> 15)) & (KEPT - 1);
+            k = from_these(kept_[place]) ? &kept_[place] : from_these(kept_[place ^ 1]) ? &kept_[place ^ 1] : nullptr;
+            if (k) {
+                run.kept = uint16_t(k - kept_.data());
+            }
+        }
+        if (k) {
+            const int screen = surface_of(r, c);
+            if (screen >= 0 &&
+                (screen == k->s.screen ? regs[0] == k->regs[0] || screen < SCREENS : screen < SCREENS && k->s.screen < SCREENS) &&
+                screens_[screen].gw == k->s.gw && (screen < SCREENS || screens_[screen].gh == k->s.gh)) {
+                bool same = true;
+                if (const Bound *texture = k->s.texture) {
+                    uint32_t down = 0;
+                    same = source_surface(bits(regs[7], 0, 14), bits(regs[7], 14, 6), down) < 0 &&
+                           (texture->epoch == epoch_ ? texture->ok : bind(r, c, 0, 0) == texture);
+                }
+                if (same) {
+                    if (snapshot_valid_ && snapshot_of_ == screen) {
+                        snapshot_valid_ = false; // (as make_setup: the frame is no longer what its copy holds)
+                    }
+                    counts_.setups_kept++;
+                    k->s.screen = screen;
+                    k->regs[0] = regs[0];
+                    k->used = uint32_t(counts_.scenes);
+                    return k->s;
+                }
+            }
+        }
+        make_setup(r, prim, true, 0, 0, made);
+        counts_.setups_made++;
+        if (!made.draw || (made.variant & F_SURF)) {
+            if (k) {
+                k->valid = false; // (the registers' set-up is no longer one that is kept)
+            }
+            return made;
+        }
+        if (!k) {
+            // (in one of the two places the registers name: the one not kept, or the one not asked for the longest)
+            Kept &a = kept_[place], &b = kept_[place ^ 1];
+            k = !a.valid ? &a : !b.valid ? &b : uint32_t(counts_.scenes) - a.used >= uint32_t(counts_.scenes) - b.used ? &a : &b;
+        }
+        run.kept = uint16_t(k - kept_.data());
+        k->valid = true;
+        k->used = uint32_t(counts_.scenes);
+        k->prim = prim;
+        k->lines = lines_;
+        k->bound_serial = bound_serial_;
+        k->indexed = made.texture && indexed_psm(bits(regs[7], 20, 6));
+        k->clut_id = clut_id_;
+        memcpy(k->regs, regs, sizeof(regs));
+        k->s = made;
+        return made;
     }
 
     static void set(void *buffer, const SceGxmProgramParameter *parameter, uint32_t count, const float *data) {
@@ -3383,7 +3608,7 @@ private:
             }
             run.index_count = at - run.first_index;
         }
-        g.finish(m);
+        g.finish(m, op_pool_);
         g.ok = true;
         counts_.meshes++;
         counts_.mesh_bytes += n * MESH_VERTEX + triangles * 6;
@@ -3527,6 +3752,7 @@ private:
         float placed[3] = {-1.0f, 0.0f, 0.0f}; // (the Z range and XYOFFSET the matrix was made for)
         float tex_scale[2] = {0.0f, 0.0f};
         bool uniforms_set = false;
+        Setup made;
         lap(at, 0);
         for (const auto &mesh : fetched_) {
             if (mesh->format != uint32_t(shadow ? RD_VF_SILHOUETTE : RD_VF_PACKED16)) {
@@ -3554,25 +3780,35 @@ private:
                 }
             }
             for (const Run &run : g.runs) {
-                const RdBatch &b = mesh->batches[run.batch];
                 PORT_STAGE(ST_REGS);
-                // what the VU1 run kicks before its strip, as the GS gets it (pcr_native.cpp's draw)
-                if (b.start != RD_PROGRAM_CONTINUE) {
-                    front_.write(gs_reg::fogcol, d.fogcol);
-                }
-                if (effect) {
-                    std::vector<uint64_t> ad = vu1_ad_700(b, d);
-                    for (size_t i = 0; i + 1 < ad.size(); i += 2) {
-                        front_.write(uint32_t(ad[i]), ad[i + 1]);
+                // what the VU1 run kicks before its strip, as the GS gets it (pcr_native.cpp's draw): the draw's
+                // FOGCOL, its batch's A+D writes, its PRIM
+                if (keep_ && !effect) {
+                    bool changed = run.fogcol && front_.put(gs_reg::fogcol, d.fogcol);
+                    changed |= put_ops(run.ops);
+                    if (changed) {
+                        state_changed();
                     }
+                    lap(at, 7);
                 } else {
-                    for (size_t i = 0; i + 1 < b.ad.size(); i += 2) {
-                        front_.write(uint32_t(b.ad[i]), b.ad[i + 1]);
+                    const RdBatch &b = mesh->batches[run.batch];
+                    if (run.fogcol) {
+                        front_.write(gs_reg::fogcol, d.fogcol);
                     }
+                    if (effect) {
+                        std::vector<uint64_t> ad = vu1_ad_700(b, d);
+                        for (size_t i = 0; i + 1 < ad.size(); i += 2) {
+                            front_.write(uint32_t(ad[i]), ad[i + 1]);
+                        }
+                    } else {
+                        for (size_t i = 0; i + 1 < b.ad.size(); i += 2) {
+                            front_.write(uint32_t(b.ad[i]), b.ad[i + 1]);
+                        }
+                    }
+                    lap(at, 7);
+                    front_.write(gs_reg::prim, run.prim);
                 }
-                counts_.ad_writes += b.ad.size() / 2;
-                lap(at, 7);
-                front_.write(gs_reg::prim, (b.tag[0] >> 47) & 0x7FF);
+                counts_.ad_writes += run.ad_count;
                 lap(at, 2);
                 counts_.runs_seen++;
                 if (run.index_count == 0) {
@@ -3590,9 +3826,8 @@ private:
                         continue;
                     }
                 }
-                Setup s;
                 PORT_STAGE(ST_SETUP);
-                make_setup(front_.registers(), prim, true, 0, 0, s);
+                const Setup &s = keep_ ? setup_of(run, prim, made) : (make_setup(front_.registers(), prim, true, 0, 0, made), made);
                 lap(at, 3);
                 PORT_STAGE(ST_APPLY);
                 if (!s.draw || !apply(s, program, 1)) {
@@ -4084,7 +4319,7 @@ private:
             }
             run.index_count = at - run.first_index;
         }
-        g.finish(m);
+        g.finish(m, op_pool_);
         g.ok = true;
         counts_.meshes++;
         counts_.mesh_bytes += n * SKIN_VERTEX + triangles * 6;
@@ -4154,6 +4389,15 @@ private:
     // and w, which are straight in the mesh's place.
     void view_planes(const float vm[16], const GsRegisterFile &r, ViewPlanes &v) const {
         uint64_t o1 = r.reg[gs_reg::xyoffset_1], o2 = r.reg[gs_reg::xyoffset_2];
+        const uint64_t f1 = r.reg[gs_reg::frame_1], f2 = r.reg[gs_reg::frame_2];
+        if (v.screens && v.offsets[0] == o1 && v.offsets[1] == o2 && v.frames[0] == f1 && v.frames[1] == f2 && v.lines == lines_) {
+            return;
+        }
+        Stage stage(ST_PLANES);
+        v.screens = screen_frame(bits(f1, 0, 9), bits(f1, 16, 6)) && screen_frame(bits(f2, 0, 9), bits(f2, 16, 6));
+        v.frames[0] = f1;
+        v.frames[1] = f2;
+        v.lines = lines_;
         float sizes[4];
         frame_size(r, 0, sizes[0], sizes[1]);
         frame_size(r, 1, sizes[2], sizes[3]);
@@ -4185,13 +4429,22 @@ private:
     // A mesh wholly out of view: the registers as its runs would leave them (GpuMesh::net), nothing drawn
     void leave_out(const GpuMesh &g, const RdDraw &d) {
         Stage stage(ST_LEAVE);
-        if (g.fogcol) {
-            front_.write(gs_reg::fogcol, d.fogcol);
+        if (keep_) {
+            bool changed = g.fogcol && front_.put(gs_reg::fogcol, d.fogcol);
+            changed |= put_ops(g.net);
+            if (changed) {
+                state_changed();
+            }
+        } else {
+            if (g.fogcol) {
+                front_.write(gs_reg::fogcol, d.fogcol);
+            }
+            for (uint32_t i = 0; i < g.net.count; i++) {
+                const RegOp op = op_pool_.ops[g.net.at + i];
+                front_.write(op.address, op.value);
+            }
         }
-        for (size_t i = 0; i + 1 < g.net.size(); i += 2) {
-            front_.write(uint32_t(g.net[i]), g.net[i + 1]);
-        }
-        counts_.ad_writes += g.net.size() / 2;
+        counts_.ad_writes += g.net_count;
         counts_.meshes_culled++;
     }
 
@@ -4417,6 +4670,14 @@ private:
     Recent<FragmentProgram, 64> programs_recent_;
     Recent<GpuMesh, 4096> meshes_recent_;
     Recent<Bound, 512> bound_recent_;
+    // (the kept set-ups, each in one of the two places its registers name; and the runs' lists of writes)
+    static constexpr uint32_t KEPT = 1024;
+    std::vector<Kept> kept_ = std::vector<Kept>(KEPT);
+    uint32_t bound_serial_ = 0; // (bound_ emptied: the kept set-ups' textures are gone)
+    OpPool op_pool_;
+    // (KF4_VITA_GS_KEEP=0: every run's registers written one by one and its set-up made from them each time. Not
+    // with KF4_VITA_GS_FORCE, which changes a set-up after its texture is found)
+    const bool keep_ = !(getenv("KF4_VITA_GS_KEEP") && atoi(getenv("KF4_VITA_GS_KEEP")) == 0) && !getenv("KF4_VITA_GS_FORCE");
     std::unordered_map<uint64_t, Texels> texels_;
     std::unordered_map<uint64_t, void *> palettes_;
     std::unordered_map<uint64_t, Bound> bound_;

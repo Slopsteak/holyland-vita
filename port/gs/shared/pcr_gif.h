@@ -189,6 +189,21 @@ public:
     // during a feed's event but native_draw's.
     void write(uint32_t address, uint64_t value) { write_register(address, value); }
 
+    // The same with no event, for a caller that knows what its own register_written does with the address and does it
+    // itself (the Vita renderer's kept lists of a run's writes): true when the value changed. Only for a register
+    // that write_register stores as it is (none of its cases), and PRIM.
+    bool put(uint32_t address, uint64_t value) {
+        if (file_.reg[address] == value) {
+            return false;
+        }
+        file_.reg[address] = value;
+        return true;
+    }
+    void put_prim(uint64_t value) {
+        queued_ = 0;
+        file_.reg[gs_reg::prim] = value & 0x7FF;
+    }
+
     // A PACKED tag's PRE met (PRIM written, Q set to 1), then its data's qwords by their register descriptors: what a
     // native draw of a GIF packet built on the CPU writes (the weapon's trail, pcr_native.h). As write(): not during a
     // feed's event but native_draw's.

@@ -31,6 +31,9 @@ enum {
     ST_BIND,     /* a run's texture found */
     ST_BIND_SIG, /* ... by what its blocks hold, after an upload */
     ST_LEAVE,    /* a mesh out of view: its registers written */
+    ST_TEXW,     /* TEX0 written: the palette it loads, named */
+    ST_PLANES,   /* the view's planes, made or found unchanged */
+    ST_SURFACE,  /* the buffer a draw goes into, found */
     ST_COUNT
 };
 

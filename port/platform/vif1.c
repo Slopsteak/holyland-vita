@@ -15,9 +15,17 @@
 #include "port/debug.h"
 #include "port/gs_capture_format.h"
 #include "port/host.h"
+
 #include "port/platform.h"
 #include "port/savestate.h"
 #include "port/stage.h"
+
+/* (port_interp_packets(): the pictures between made from the packets, which number VU1's batches) */
+#ifdef __vita__
+#define INTERP_PACKETS 0
+#else
+#define INTERP_PACKETS (port_options.frame_rate > 30)
+#endif
 
 #define VU1_QWORDS 1024
 
@@ -182,7 +190,7 @@ static void do_unpack(void) {
         PORT_TODO("VIF1 UNPACK with WL 0");
         return;
     }
-    hashing = port_options.frame_rate > 30 && (address & (VU1_QWORDS - 1)) >= 0x80; /* (port_frame_interp()) */
+    hashing = INTERP_PACKETS && (address & (VU1_QWORDS - 1)) >= 0x80;
     /* Whole quadwords as they are (V4-32, no mask, no mode, every quadword written in turn): a copy. Nearly all of
        the game's are, and the loop below divides twice a quadword, which a CPU without a divide instruction (a
        Vita's) does in a library call: a model's fixed block of 28 quadwords took it about 10 us. */
@@ -460,7 +468,7 @@ static int register_packet(const uint32_t *words, size_t count) {
     /* (the unpack a copy, as do_unpack has it) */
     first = vif.tops & (VU1_QWORDS - 1);
     if (!wanted || vif.active || port_gs_capture_recording || vif.cl != vif.wl || vif.wl == 0 || vif.mode == 1 || vif.mode == 2 ||
-        (port_options.frame_rate > 30 && first >= 0x80) || first + n > VU1_QWORDS || !port_vu1_kick_ready()) {
+        (INTERP_PACKETS && first >= 0x80) || first + n > VU1_QWORDS || !port_vu1_kick_ready()) {
         return 0;
     }
     memcpy(port_vu1_data() + first * 16, words + 4, (size_t)n * 16);

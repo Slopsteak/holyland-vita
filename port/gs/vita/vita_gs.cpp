@@ -25,6 +25,7 @@
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
 #include <array>
 #include <atomic>
 #include <malloc.h>
@@ -57,6 +58,8 @@
 
 extern "C" {
 #include "port/host.h"
+#include "port/interp_camera.h"
+#include "port/platform.h"
 #include "port/stage.h"
 #include "port/quicksave.h"
 }
@@ -88,16 +91,163 @@ constexpr int SURFACES = SCREENS + 9, SNAPSHOT = SURFACES - 1;
 constexpr uint32_t GS_BLOCKS = 16384; // the GS's memory, in 256-byte blocks
 constexpr uint32_t FRAME_BLOCKS = 640 * 448 * 4 / 256; // a frame's 256-byte blocks of the GS's memory
 constexpr uint32_t MESH_BYTES = 24u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES = 1u << 20, PICTURE_BYTES = 4u << 20;
-constexpr int PRIM_ARENAS = 3;
+// (the primitives' memories: three, and six with pictures between, whose tape reads a frame's until the picture is drawn;
+// BETWEEN_NOTIFY: the place in the chip's notifications of a picture between's scene)
+constexpr int PRIM_ARENAS = 6, BETWEEN_NOTIFY = PRIM_ARENAS;
 constexpr uint32_t MESH_VERTEX = 28, PRIM_VERTEX = 32, SKIN_VERTEX = 64;
 
 // (every draw call given to the chip, for the counts on the screen)
 uint32_t draw_calls;
-inline int gxm_draw(SceGxmContext *context, SceGxmPrimitiveType type, SceGxmIndexFormat format, const void *indices,
-                    unsigned int count) {
-    draw_calls++;
-    return sceGxmDraw(context, type, format, indices, count);
+
+// ---- A picture between two of the game's frames (--frame-rate 60; docs/port/VITA.md, "Pictures between") -----------
+// The game draws 30 frames a second in play. With the switch on, everything the renderer tells the chip while it draws
+// a frame into a screen's buffer is also kept, as a list of words (the tape): the programs, the pixel state, the
+// textures, the uniforms, the vertex memory and each draw call. When the frame is whole (the first vblank after its
+// chain), the tape is played again into a buffer of its own, with the vertex matrix of every model the world's
+// camera drew taken on to the camera half way from the frame before's (T_MOVE), and that buffer is put on the
+// screen for the vblank between the two frames. Nothing the game sent is read again, so a picture between costs the
+// chip's calls and no more. The frame itself is drawn as without the switch, but for the models in view of the frame
+// before's camera and not of this one's, which are drawn too (out of the picture): the picture between needs them.
+enum : uint32_t {
+    T_VERTEX = 1,   // a vertex program: its address
+    T_FRAGMENT,     // a fragment program: its address
+    T_STREAM,       // the vertex memory
+    T_STENCIL_REF,  // the stencil's reference
+    T_RESERVE_V,    // a vertex uniform buffer taken; the T_UNIFORMs that follow are its
+    T_RESERVE_F,    // a fragment one
+    T_UNIFORM,      // | count << 8: a parameter's address, count floats
+    T_TEXTURE,      // a SceGxmTexture
+    T_STENCIL_FUNC, // | func << 8 | fail << 12 | zfail << 16 | zpass << 20
+    T_DEPTH,        // | func << 8 | write << 31
+    T_DRAW,         // the indices, their count
+    T_MOVE,         // | flags: the VertexProgram, the camera's index, gw, gh, ofx, ofy, zmax, the vertex matrix (two
+                    // with T_MOVE_SKIN): the uniforms just set are for this frame's camera
+};
+constexpr uint32_t T_MOVE_SKIN = 1u << 8, T_MOVE_FAR = 1u << 9, T_MOVE_CUT = 1u << 10;
+constexpr uint32_t TEXTURE_WORDS = (sizeof(SceGxmTexture) + 3) / 4;
+
+// A camera of the frame (RdDraw::camera's index), and how the vertex matrices made with it move
+struct TapeCamera {
+    bool known = false;
+    bool moves = false; // paired with the frame before's, which was elsewhere: `before` is made
+    bool cut = false;   // (the mirror's) `plane` is made
+    RdCamera cam;
+    float before[16];   // from this camera's screen space to the frame before's camera's: S D S^-1
+    float at[16];       // and to the picture's
+    float plane[4];     // the mirror's cut at the water, for the picture's camera
+};
+
+// 4 x 4 matrices of VU layout as doubles (m[col * 4 + row]): out = a b, and the inverse
+void mul4(double *out, const double *a, const double *b) {
+    for (int col = 0; col < 4; col++) {
+        for (int row = 0; row < 4; row++) {
+            out[col * 4 + row] = a[row] * b[col * 4] + a[4 + row] * b[col * 4 + 1] + a[8 + row] * b[col * 4 + 2] +
+                                 a[12 + row] * b[col * 4 + 3];
+        }
+    }
 }
+
+bool inverse4(double *inv, const double *m) {
+    double a[4][8];
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            a[r][c] = m[c * 4 + r];
+            a[r][4 + c] = r == c ? 1.0 : 0.0;
+        }
+    }
+    for (int c = 0; c < 4; c++) {
+        int best = c;
+        for (int r = c + 1; r < 4; r++) {
+            if (std::fabs(a[r][c]) > std::fabs(a[best][c])) {
+                best = r;
+            }
+        }
+        if (std::fabs(a[best][c]) < 1e-12) {
+            return false;
+        }
+        for (int k = 0; k < 8; k++) {
+            std::swap(a[c][k], a[best][k]);
+        }
+        const double d = 1.0 / a[c][c];
+        for (int k = 0; k < 8; k++) {
+            a[c][k] *= d;
+        }
+        for (int r = 0; r < 4; r++) {
+            if (r != c && a[r][c] != 0.0) {
+                const double f = a[r][c];
+                for (int k = 0; k < 8; k++) {
+                    a[r][k] -= f * a[c][k];
+                }
+            }
+        }
+    }
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            inv[c * 4 + r] = a[r][4 + c];
+        }
+    }
+    return true;
+}
+
+// A vertex matrix (to the screen's space) taken on by a camera's move there: out = move vm
+inline void moved(const float *move, const float *vm, float *out) {
+    for (int col = 0; col < 4; col++) {
+        const float *v = &vm[col * 4];
+        for (int row = 0; row < 4; row++) {
+            out[col * 4 + row] = move[row] * v[0] + move[4 + row] * v[1] + move[8 + row] * v[2] + move[12 + row] * v[3];
+        }
+    }
+}
+
+// A camera's world to view as interp_camera.h has it, and whether it is a turn and a move (not a mirror's)
+InterpCamera interp_of(const RdCamera &c, bool &proper) {
+    InterpCamera out;
+    for (int row = 0; row < 3; row++) {
+        for (int col = 0; col < 3; col++) {
+            out.r[row][col] = c.view[col][row];
+        }
+        out.t[row] = c.view[3][row];
+    }
+    for (int col = 0; col < 3; col++) {
+        out.eye[col] = -(out.r[0][col] * out.t[0] + out.r[1][col] * out.t[1] + out.r[2][col] * out.t[2]);
+    }
+    const double (*r)[3] = out.r;
+    const double det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0]) +
+                       r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+    proper = det > 0.9 && det < 1.1;
+    return out;
+}
+
+// For camera c, the move in its screen's space that is the camera going to `to`: S (to's view) (c's view)^-1 S^-1.
+// What c's world_screen is besides S and its view (the mirror) stays as it is: the move goes in front of it.
+bool screen_move(const RdCamera &c, const InterpCamera &to, float out[16]) {
+    double v[16], v_inv[16], sc[16], sc_inv[16], vt[16] = {}, d[16], sd[16], p[16];
+    for (int i = 0; i < 16; i++) {
+        v[i] = (&c.view[0][0])[i];
+        sc[i] = (&c.screen[0][0])[i];
+    }
+    if (!inverse4(v_inv, v) || !inverse4(sc_inv, sc)) {
+        return false;
+    }
+    for (int row = 0; row < 3; row++) {
+        for (int col = 0; col < 3; col++) {
+            vt[col * 4 + row] = to.r[row][col];
+        }
+        vt[12 + row] = to.t[row];
+    }
+    vt[15] = 1.0;
+    mul4(d, vt, v_inv);
+    mul4(sd, sc, d);
+    mul4(p, sd, sc_inv);
+    for (int i = 0; i < 16; i++) {
+        out[i] = float(p[i]);
+    }
+    return true;
+}
+
+// (with pictures between, a buffer queued for the screen stays there for a vblank: a frame and the picture after it
+// are queued one after the other when the frame took more than a vblank to draw)
+bool display_waits;
 
 // The counts on the screen's letters: 5 by 7, a row after a row
 struct HudGlyph {
@@ -610,6 +760,11 @@ struct Screen {
     bool live = false;       // its pixels are what the GS's memory holds there: no upload over them since a draw
     bool depth_kept = false; // a scene drew into it since the last vblank: its depth is that scene's
     uint64_t scenes = 0, reads = 0;
+    // (with pictures between) which of the buffers that go on the screen its pixels are (on_screen's index), and the
+    // last scene drawn into it: the chip writes done_serial, or a later scene's, at notify_[done_slot] when it is drawn
+    int phys = -1;
+    uint32_t done_slot = 0, done_serial = 0;
+    bool done_any = false;
 };
 
 // A batch of primitives kept for a buffer whose scene is not open (Renderer::add_primitive)
@@ -621,20 +776,51 @@ struct Held {
     uint32_t at, count; // its vertices, in the memory for kept batches
 };
 
+// With pictures between, the buffers that go on the screen are the game's three (SCREENS), a spare for them and two
+// for the pictures, and the renderer keeps their turns itself, without the chip's sync objects: those make a scene wait
+// from its beginning for a buffer that is still on the screen, and with two pictures shown for each of the game's
+// frames the buffer the game draws its next frame into is on the screen for most of that frame's drawing. Instead:
+//  - on_screen[buffer] counts the times the buffer is on the screen or queued for it. The display's callback takes
+//    one off for the buffer before, once the one after it is on the screen.
+//  - a game's frame begun in a buffer that is on the screen with a picture between queued after it goes into the
+//    spare instead (begin_scene), and the buffer is the spare from then. What the buffer held is not copied (4 ms of
+//    the chip's time for the screen's 522 thousand pixels): such a frame has the world's camera moving, and the
+//    game draws all of it, as it must with its own two buffers, where what was there is two frames old;
+//  - a scene's end waits a little for its buffer to be off the screen (end_scene), which after that is rare;
+//  - with a game's frame alone queued after it, a buffer is drawn into as without pictures between;
+//  - the callback waits for the chip to have drawn the buffer's last scene before it shows it.
+constexpr int PHYS_SPARE = SCREENS, PHYS_BETWEEN = SCREENS + 1, PHYS_COUNT = SCREENS + 3;
+std::atomic<int> on_screen[PHYS_COUNT];
+std::atomic<int> display_queued; // the buffers queued for the screen and not on it yet
+
 struct DisplayData {
     void *address;
+    const volatile unsigned int *done; // null, or where the chip writes the number of the scene it has drawn
+    uint32_t serial;                   // ... and the buffer's last scene's
+    int before;                        // the buffer this one takes the screen from (on_screen's index); -1: not counted
 };
 
 void display_callback(const void *data) {
+    const DisplayData *d = static_cast<const DisplayData *>(data);
+    for (int i = 0; d->done && i < 3000 && int32_t(*d->done - d->serial) < 0; i++) {
+        sceKernelDelayThread(100); // (its last scene is still being drawn)
+    }
     SceDisplayFrameBuf buffer;
     memset(&buffer, 0, sizeof(buffer));
     buffer.size = sizeof(buffer);
-    buffer.base = static_cast<const DisplayData *>(data)->address;
+    buffer.base = d->address;
     buffer.pitch = SCREEN_STRIDE;
     buffer.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
     buffer.width = SCREEN_W;
     buffer.height = SCREEN_H;
     sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    if (display_waits) {
+        sceDisplayWaitVblankStart();
+    }
+    if (d->before >= 0) {
+        on_screen[d->before].fetch_sub(1);
+        display_queued.fetch_sub(1);
+    }
 }
 
 // A register write of a run, sorted once when its mesh is made (Renderer::put_ops): most are registers the front end
@@ -725,6 +911,7 @@ struct Run {
     uint16_t prim = 0;
     bool fogcol = false;
     mutable uint16_t kept = 0;
+    uint8_t amin = 255, amax = 0; // the least and the most of its vertices' alphas (a mesh of program 0x000)
     // The box around its vertices in the mesh's own space, one for each matrix set its vertices use (sets' bits; a
     // mesh of program 0x000 has the first alone): least x, y, z then most while it is made, its middle then half
     // its size once the mesh is finished (centred). w: its vertices' w (1 for the maps', 16 for the effects'). Not
@@ -935,6 +1122,13 @@ struct Counts {
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
     uint64_t setups_kept = 0, setups_made = 0, lists_kept = 0, lists_made = 0, lists_culled = 0;
     uint64_t us_native = 0, us_prims = 0, us_scene = 0, us_uploads = 0, us_setup = 0;
+    uint64_t between_drawn = 0, between_shown = 0, between_bad = 0, between_cuts = 0, between_words = 0, us_between = 0;
+    uint64_t between_slow = 0, between_slow_windows = 0, between_rests = 0;
+    uint64_t blended_runs[5] = {}, blended_tris[5] = {};
+    uint64_t us_begin_call[2] = {}, us_end_call[2] = {}, between_arena_waits = 0, us_arena_waits = 0;
+    uint64_t us_gpu_idle = 0, us_gpu_idle2 = 0, between_behind = 0, between_rested = 0, solid_runs = 0;
+    uint64_t us_gpu_frame_left = 0, us_gpu_between = 0, between_spare_busy = 0;
+    uint64_t between_widened = 0, between_spares = 0, between_waits = 0, us_between_waits = 0, between_late = 0;
     std::map<uint32_t, uint64_t> programs_left, targets_left;
 };
 
@@ -993,7 +1187,8 @@ public:
         renderer_for_handler = this;
         SceGxmInitializeParams init;
         memset(&init, 0, sizeof(init));
-        init.displayQueueMaxPendingCount = 2;
+        // (with pictures between there are two buffers queued for each of the game's frames)
+        init.displayQueueMaxPendingCount = port_frame_interp() ? 3 : 2;
         init.displayQueueCallback = display_callback;
         init.displayQueueCallbackDataSize = sizeof(DisplayData);
         init.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
@@ -1028,7 +1223,9 @@ public:
         memset(&tp, 0, sizeof(tp));
         tp.width = SCREEN_W;
         tp.height = SCREEN_H;
-        tp.scenesPerFrame = 2;
+        // (how many scenes of the screens' size the chip may have in hand at once: with pictures between, a frame's
+        // and its picture's; KF4_VITA_SCENES=N)
+        tp.scenesPerFrame = uint16_t(getenv("KF4_VITA_SCENES") ? atoi(getenv("KF4_VITA_SCENES")) : port_frame_interp() ? 8 : 2);
         tp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
         tp.driverMemBlock = -1;
         if ((err = sceGxmCreateRenderTarget(&tp, &target_)) < 0) {
@@ -1041,6 +1238,7 @@ public:
                 return false;
             }
             checked(sceGxmSyncObjectCreate(&s.sync), "sceGxmSyncObjectCreate");
+            s.phys = i;
         }
         // (one depth buffer for every frame, as the GS's: kept from scene to scene; and a stencil, which stands for
         // the top bit of the frame's alpha where the game tests it: make_setup's DATE)
@@ -1056,6 +1254,23 @@ public:
         sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
         sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
         sceGxmDepthStencilSurfaceSetBackgroundDepth(&depth_, 0.0f);
+        if (port_frame_interp()) {
+            // (the pictures between have a depth buffer of their own, which starts each one at the farthest and is
+            // not kept after it: the frames' is as the game's frames left it, and the chip neither reads the one
+            // nor writes the other for a picture, 2 MB each way)
+            void *depth2 = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * SCREEN_W * SCREEN_H, rw);
+            void *stencil2 = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCREEN_W * SCREEN_H, rw);
+            if (!depth2 || !stencil2) {
+                return false;
+            }
+            checked(sceGxmDepthStencilSurfaceInit(&between_depth_, SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8,
+                                                  SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, SCREEN_W, depth2, stencil2),
+                    "sceGxmDepthStencilSurfaceInit");
+            sceGxmDepthStencilSurfaceSetForceLoadMode(&between_depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
+            sceGxmDepthStencilSurfaceSetForceStoreMode(&between_depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+            sceGxmDepthStencilSurfaceSetBackgroundDepth(&between_depth_, 0.0f);
+            sceGxmDepthStencilSurfaceSetBackgroundStencil(&between_depth_, 0);
+        }
 
         const uint32_t patch_bytes = 256u << 10;
         SceGxmShaderPatcherParams pp;
@@ -1094,7 +1309,10 @@ public:
         if (vis_base_) {
             memset(vis_base_, 0, (SCREENS + 1) * VIS_BYTES);
         }
-        for (int i = 0; i < PRIM_ARENAS; i++) {
+        between_on_ = port_frame_interp() && (!getenv("KF4_VITA_BETWEEN") || atoi(getenv("KF4_VITA_BETWEEN")) != 0);
+        prim_arenas_ = between_on_ ? PRIM_ARENAS : 3;
+        notify_[BETWEEN_NOTIFY] = 0;
+        for (int i = 0; i < prim_arenas_; i++) {
             prims_[i].base = static_cast<uint8_t *>(
                 gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, PRIM_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
             prims_[i].size = PRIM_BYTES;
@@ -1126,9 +1344,22 @@ public:
         fragment_program(0, SCE_GXM_COLOR_MASK_ALL, 0);
         front_.use_known_blocks(&process_known_blocks());
         // the screen: black until the game shows a frame
-        DisplayData shown = {screens_[0].pixels};
+        DisplayData shown = {screens_[0].pixels, nullptr, 0, -1};
         display_callback(&shown);
         shown_ = 0;
+        on_display_phys_ = 0;
+        on_screen[0].store(1);
+        if (between_on_) {
+            if (!make_screen_pixels(spare_) || !make_screen_pixels(between_[0]) || !make_screen_pixels(between_[1])) {
+                return false;
+            }
+            spare_.phys = PHYS_SPARE;
+            between_[0].phys = PHYS_BETWEEN;
+            between_[1].phys = PHYS_BETWEEN + 1;
+            checked(sceGxmSyncObjectCreate(&flip_sync_[0]), "sceGxmSyncObjectCreate");
+            checked(sceGxmSyncObjectCreate(&flip_sync_[1]), "sceGxmSyncObjectCreate");
+            display_waits = true;
+        }
         // (--widescreen, or the settings': the game draws its frame for a 16:9 picture, port/platform/gs.c, and the
         // screen, 960 by 544, is that but for 4 pixels across)
         view_w_ = port_widescreen() ? float(SCREEN_W) : VIEW_W;
@@ -1253,12 +1484,14 @@ public:
         if (hud_) {
             hud_sample();
         }
-        if (slot != shown_) {
-            DisplayData d = {screens_[slot].pixels};
-            sceGxmPadHeartbeat(&screens_[slot].surface, screens_[slot].sync);
-            checked(sceGxmDisplayQueueAddEntry(screens_[shown_].sync, screens_[slot].sync, &d), "sceGxmDisplayQueueAddEntry");
+        const bool flipped = slot != shown_;
+        if (flipped) {
+            show(screens_[slot]);
             shown_ = slot;
             counts_.shown++;
+        }
+        if (between_on_) {
+            between_vsync(slot, flipped);
         }
         water_unseen_now.store(water_unseen(), std::memory_order_relaxed); // (for the game: vita_gs_water_unseen)
         screens_[slot].drawn = false;
@@ -1299,6 +1532,7 @@ public:
             // (the meshes' or textures' memory is full: all let go between two scenes, each kept again as it is next
             // drawn; no draw's state is held here)
             sceGxmFinish(context_);
+            tape_forget(); // (its words name the meshes' and the textures' memory)
             meshes_.clear();
             meshes_recent_.forget();
             lists_forget();
@@ -1323,8 +1557,12 @@ public:
             end_scene();
         }
         sceGxmFinish(context_);
+        // (KF4_VITA_BETWEEN_DUMP=1: the picture between when that is what is on the screen, at a frame's second vblank.
+        // Without it --dump-frames gives the game's frames, as it does with no pictures between.)
+        static const bool between = getenv("KF4_VITA_BETWEEN_DUMP") != nullptr;
+        const Screen &on = between && on_display_phys_ >= PHYS_BETWEEN ? between_[on_display_phys_ - PHYS_BETWEEN] : screens_[shown_];
         for (uint32_t y = 0; y < SCREEN_H; y++) {
-            memcpy(rgba + size_t(y) * SCREEN_W, screens_[shown_].pixels + size_t(y) * SCREEN_STRIDE * 4, SCREEN_W * 4);
+            memcpy(rgba + size_t(y) * SCREEN_W, on.pixels + size_t(y) * SCREEN_STRIDE * 4, SCREEN_W * 4);
         }
         // (KF4_VITA_GS_DUMP_BUFFERS=1: with a picture of the screen, the small buffers the game draws into, as raw
         // files of 4 bytes a pixel)
@@ -1349,12 +1587,55 @@ public:
 
     void print(FILE *out) {
         const Counts &c = counts_;
+        if (between_on_) {
+            const double n = c.between_drawn ? double(c.between_drawn) : 1.0;
+            fprintf(out,
+                    "[stats] vita gs pictures between: %llu drawn (%.2f ms and %.0f KB of kept draws each), %llu shown; frames "
+                    "without one for a camera that jumped %llu, for something that cannot be drawn again %llu; %llu meshes "
+                    "drawn for the frame before's camera alone\n",
+                    (unsigned long long)c.between_drawn, double(c.us_between) / 1000.0 / n, double(c.between_words) * 4.0 / 1024.0 / n,
+                    (unsigned long long)c.between_shown, (unsigned long long)c.between_cuts, (unsigned long long)c.between_bad,
+                    (unsigned long long)c.between_widened);
+            fprintf(out,
+                    "[stats] vita gs pictures between, the chip's time (KF4_VITA_GPU_TIME=1): %.2f ms for a picture between, "
+                    "%.2f ms left of the frame's own scenes when it was whole; scenes begun in a buffer on the screen with the "
+                    "spare there too: %llu\n",
+                    double(c.us_gpu_between) / 1000.0 / n, double(c.us_gpu_frame_left) / 1000.0 / n,
+                    (unsigned long long)c.between_spare_busy);
+            fprintf(out, "[stats] vita gs (KF4_VITA_GPU_TIME=1) sceGxmFinish with nothing to wait for: %.2f ms; after the picture's scene was drawn: %.2f ms\n",
+                    double(c.us_gpu_idle) / 1000.0 / n, double(c.us_gpu_idle2) / 1000.0 / n);
+            fprintf(out,
+                    "[stats] vita gs pictures between, the screen's turns: %llu frames begun in the spare buffer, %llu scenes' "
+                    "ends waited for their buffer to leave the screen (%.2f ms each), %llu pictures not drawn with both their "
+                    "buffers on the screen or queued, %llu with the screen two buffers behind (%llu rests of 240 vblanks after "
+                    "four of those), %llu rests after 60 vblanks in which the game ran under its speed with them\n",
+                    (unsigned long long)c.between_spares, (unsigned long long)c.between_waits,
+                    double(c.us_between_waits) / 1000.0 / (c.between_waits ? double(c.between_waits) : 1.0),
+                    (unsigned long long)c.between_late, (unsigned long long)c.between_behind, (unsigned long long)c.between_rests,
+                    (unsigned long long)c.between_slow_windows);
+        }
         fprintf(out,
                 "[stats] vita gs: %llu scenes, %llu frames shown; native draws %llu in %llu runs (%llu triangles); "
                 "primitives %llu in %llu batches\n",
                 (unsigned long long)c.scenes, (unsigned long long)c.shown, (unsigned long long)c.draws,
                 (unsigned long long)c.runs, (unsigned long long)c.triangles, (unsigned long long)c.prims,
                 (unsigned long long)c.prim_batches);
+        fprintf(out, "[stats] vita gs: %llu runs of the maps' meshes drawn with no blend, their alpha being 1 all over\n",
+                (unsigned long long)c.solid_runs);
+        fprintf(out, "[stats] vita gs, the maps' meshes' runs left blended (runs, triangles): another blend than source over %llu %llu, "
+                     "a fixed alpha %llu %llu, the texture's alpha %llu %llu, a vertex's alpha under 0x80 %llu %llu, the alpha test "
+                     "%llu %llu\n",
+                (unsigned long long)c.blended_runs[0], (unsigned long long)c.blended_tris[0], (unsigned long long)c.blended_runs[1],
+                (unsigned long long)c.blended_tris[1], (unsigned long long)c.blended_runs[2], (unsigned long long)c.blended_tris[2],
+                (unsigned long long)c.blended_runs[3], (unsigned long long)c.blended_tris[3], (unsigned long long)c.blended_runs[4],
+                (unsigned long long)c.blended_tris[4]);
+        fprintf(out, "[stats] vita gs, the chip's calls for a scene, in all: %.0f ms beginning the screens' scenes and %.0f ms ending them; "
+                     "%.0f ms and %.0f ms the other buffers'\n",
+                double(c.us_begin_call[0]) / 1000.0, double(c.us_end_call[0]) / 1000.0, double(c.us_begin_call[1]) / 1000.0,
+                double(c.us_end_call[1]) / 1000.0);
+        fprintf(out, "[stats] vita gs, the primitives' memories: %.0f ms in all waiting for the scene that last read one, %llu waits for "
+                     "a picture between that did\n",
+                double(c.us_arena_waits) / 1000.0, (unsigned long long)c.between_arena_waits);
         fprintf(out,
                 "[stats] vita gs kept: %llu meshes (%.1f MB, %llu refused), %llu textures (%.1f MB), %llu palettes, "
                 "%llu times all let go (%llu of them with the open scene ended for it); %u pixel programs\n",
@@ -1838,7 +2119,23 @@ public:
     }
 
     void upload_again(uint64_t) override {}
-    void frame_mark(uint64_t) override {}
+    // The game's marks in its frame (game/frame_interp.c; sent with --frame-rate 60): around the pieces its near cut
+    // makes of a map record's triangles (FRAME_ONLY), which are the frame's alone: the chip cuts the mesh's own
+    // triangles at the picture's camera
+    void frame_mark(uint64_t value) override {
+        if (!between_on_) {
+            return;
+        }
+        static const bool pieces = getenv("KF4_VITA_BETWEEN_PIECES") != nullptr; // (the pieces in the pictures too)
+        if (uint32_t(value >> 32) == PORT_FRAME_INTERP_FRAME_ONLY && !pieces) {
+            flush_prims();
+            if (uint32_t(value) != 0) {
+                tape_pause(2);
+            } else {
+                tape_resume(2);
+            }
+        }
+    }
     void widescreen(uint64_t) override {}
     void gs_sync(uint32_t, uint64_t) override {}
     void kick_numbered(const GifVertex &, uint32_t) override {}
@@ -2549,6 +2846,9 @@ private:
             return false;
         }
         flush_prims();
+        if (slot == tape_slot_) {
+            tape_bad_ = true; // (pixels put into the frame: not a draw the tape has)
+        }
         uint8_t *data = static_cast<uint8_t *>(pictures_.take(size, 16));
         if (!data) {
             if (open_ >= 0) {
@@ -2600,7 +2900,7 @@ private:
                 memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
             }
             stream(v);
-            checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
+            checked(draw_call(prim_indices_, 6),
                     "sceGxmDraw (a picture into a frame)");
             drawn = true;
         }
@@ -2651,7 +2951,7 @@ private:
                 memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
             }
             stream(v);
-            checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
+            checked(draw_call(prim_indices_, 6),
                     "sceGxmDraw (a buffer's copy)");
         }
         texture_set_ = false; // (b is gone)
@@ -2759,11 +3059,26 @@ private:
         // (a screen's scene takes the next of the primitives' memories; another buffer's goes on in the one in use,
         // after what is there, while that is under half full)
         if (slot < SCREENS || prims_[prim_arena_].used > prims_[prim_arena_].size / 2) {
-            prim_arena_ = int(++arena_serial_ % PRIM_ARENAS);
+            prim_arena_ = int(++arena_serial_ % uint64_t(prim_arenas_));
             if (notify_[prim_arena_] != notify_want_[prim_arena_]) {
+                const uint64_t from = now_us();
                 SceGxmNotification n = {&notify_[prim_arena_], notify_want_[prim_arena_]};
                 sceGxmNotificationWait(&n); // (the scene that last read this memory is still being drawn)
+                counts_.us_arena_waits += now_us() - from;
             }
+            if (between_reads_[prim_arena_]) {
+                // (and so may be the last picture between whose tape read it: the chip writes the pictures' numbers
+                // in turn, so that one or a later)
+                const uint64_t from = now_us();
+                bool waited = false;
+                while (int32_t(notify_[BETWEEN_NOTIFY] - between_read_serial_[prim_arena_]) < 0 && now_us() - from < 100000) {
+                    sceKernelDelayThread(100);
+                    waited = true;
+                }
+                counts_.between_arena_waits += waited;
+                between_reads_[prim_arena_] = false;
+            }
+            arena_gen_[prim_arena_]++;
             prims_[prim_arena_].used = 0;
         }
         if (sc.depth) {
@@ -2774,9 +3089,33 @@ private:
             sc.depth_kept = true;
         }
         vis_begin(slot);
+        // (with pictures between: the comment at on_screen) a frame begun in a buffer that is leaving the screen goes
+        // into the spare, which that buffer then is
+        bool moved_in = false;
+        if (between_on_ && slot < SCREENS && on_display_phys_ >= PHYS_BETWEEN && on_screen[sc.phys].load() > 0 &&
+            on_screen[spare_.phys].load() == 0) {
+            std::swap(sc.pixels, spare_.pixels);
+            std::swap(sc.surface, spare_.surface);
+            std::swap(sc.texture, spare_.texture);
+            std::swap(sc.phys, spare_.phys);
+            std::swap(sc.done_slot, spare_.done_slot);
+            std::swap(sc.done_serial, spare_.done_serial);
+            std::swap(sc.done_any, spare_.done_any);
+            // (what the game's buffer held is copied in, for the pixels the frame leaves as they were: the first
+            // row, the cracks between some meshes. The chip draws the copy only where nothing solid of the frame
+            // covers it, which costs it nothing that shows in a run. KF4_VITA_BETWEEN_COPY=0, a test: without.)
+            static const bool copies = !getenv("KF4_VITA_BETWEEN_COPY") || atoi(getenv("KF4_VITA_BETWEEN_COPY")) != 0;
+            moved_in = copies;
+            counts_.between_spares++;
+        } else if (between_on_ && slot < SCREENS && on_display_phys_ >= PHYS_BETWEEN && on_screen[sc.phys].load() > 0) {
+            counts_.between_spare_busy++;
+        }
+        const uint64_t begin_from = now_us();
         checked(sceGxmBeginScene(context_, sc.target ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0, sc.target ? sc.target : target_,
-                                 nullptr, nullptr, sc.sync, &sc.surface, sc.depth ? sc.depth : &depth_),
+                                 nullptr, nullptr, between_on_ && slot < SCREENS ? nullptr : sc.sync, &sc.surface,
+                                 sc.depth ? sc.depth : &depth_),
                 "sceGxmBeginScene");
+        counts_.us_begin_call[slot < SCREENS ? 0 : 1] += now_us() - begin_from;
         // the game's frame: 4:3 in the middle of a screen, the whole of another buffer
         sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
@@ -2794,7 +3133,59 @@ private:
         last_stencil_ = 0xFF;
         last_stream_ = nullptr;
         fragment_uniforms_ = false;
+        tape_open_ = false;
+        if (between_on_ && slot < SCREENS) {
+            if (tape_done_ || tape_slot_ != slot) { // (a frame's first scene)
+                tape_.clear();
+                tape_arenas_.clear();
+                tape_slot_ = slot;
+                tape_done_ = tape_bad_ = false;
+                tape_moves_ = 0;
+                tape_serial_ = 0xFFFFFFFFu;
+                tape_live_ = between_active(); // (while the pictures rest, nothing is kept: a frame costs what it did)
+            }
+            tape_open_ = tape_live_;
+            if (tape_open_) {
+                tape_arenas_.push_back({prim_arena_, arena_gen_[prim_arena_]});
+            }
+        }
+        if (moved_in) {
+            tape_pause(4);
+            copy_whole(spare_, slot);
+            tape_resume(4);
+        }
         draw_held(slot);
+    }
+
+    // The whole of a buffer of a screen's size drawn into the scene that is open, on buffer `to`
+    void copy_whole(const Screen &f, int to) {
+        Setup s;
+        s.draw = true;
+        s.screen = to;
+        s.variant = F_TME | 1 * F_TFX | F_TCC | F_SURF;
+        s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
+        Bound b;
+        const Screen &t = screens_[to];
+        b.texture = f.texture;
+        sceGxmTextureSetMagFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetMinFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_POINT);
+        sceGxmTextureSetUAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        s.texture = &b;
+        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        if (v && apply(s, prim_program_, 0)) {
+            const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+            const float edge = float(t.w) / t.vw; // (the whole buffer: the view is the middle of it)
+            for (int i = 0; i < 6; i++) {
+                float q[7] = {corner[i][0] ? edge : -edge, corner[i][1] ? -1.0f : 1.0f, 0.0f, 1.0f,
+                              corner[i][0] ? float(f.w) / float(f.stride) : 0.0f, corner[i][1] ? 1.0f : 0.0f, 1.0f};
+                memcpy(v + i * PRIM_VERTEX, q, sizeof(q));
+                memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
+            }
+            stream(v);
+            checked(draw_call(prim_indices_, 6, false), "sceGxmDraw (a buffer's copy)");
+        }
+        texture_set_ = false; // (b is gone)
     }
 
     // A draw into a buffer met (now, or kept for its scene): the GS's memory there is the buffer's
@@ -2843,7 +3234,7 @@ private:
             }
             memcpy(v, hold_.base + h.at, size_t(h.count) * PRIM_VERTEX);
             stream(v);
-            checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, h.count),
+            checked(draw_call(prim_indices_, h.count),
                     "sceGxmDraw (primitives kept)");
             counts_.prim_batches++;
         }
@@ -2923,7 +3314,9 @@ private:
         Stage stage(ST_SCENE);
         uint64_t t0 = now_us();
         if (open_ < SCREENS) {
+            tape_pause(1);
             vis_draw();
+            tape_resume(1);
             // (the bars are always in the picture: the proof, for the answer, that the chip counts)
             const bool proof = vis_[open_].asked;
             if (proof) {
@@ -2941,7 +3334,26 @@ private:
         scene_serial_++;
         notify_want_[prim_arena_] = uint32_t(scene_serial_);
         SceGxmNotification n = {&notify_[prim_arena_], uint32_t(scene_serial_)};
+        if (between_on_ && open_ < SCREENS) {
+            // (the comment at on_screen) the chip draws the scene from here on: not into a buffer that is on the screen
+            // with another queued after it. One the game draws into while it shows it is drawn into as ever.
+            Screen &sc = screens_[open_];
+            if (on_display_phys_ >= PHYS_BETWEEN && on_screen[sc.phys].load() > 0) {
+                const uint64_t from = now_us();
+                for (int i = 0; i < 40 && on_screen[sc.phys].load() > 0; i++) { // (4 ms at most: the game is not held up)
+                    sceKernelDelayThread(100);
+                }
+                counts_.between_waits++;
+                counts_.us_between_waits += now_us() - from;
+            }
+            sc.done_slot = uint32_t(prim_arena_);
+            sc.done_serial = uint32_t(scene_serial_);
+            sc.done_any = true;
+        }
+        const uint64_t end_from = now_us();
         checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene");
+        counts_.us_end_call[open_ < SCREENS ? 0 : 1] += now_us() - end_from;
+        tape_open_ = false;
         if (open_ < SCREENS && vis_[open_].asked) {
             vis_[open_].asked = false;
             vis_[open_].pending = true;
@@ -3100,8 +3512,7 @@ private:
         }
         stream(hud_vertices_[hud_buffer_]);
         // (not one of the draw calls counted)
-        checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, hud_count_),
-                "sceGxmDraw (the counts)");
+        checked(draw_call(prim_indices_, hud_count_, false), "sceGxmDraw (the counts)");
     }
 
     // Black over what a draw left beside the game's frame (the chip clips whole tiles, not the view's edge)
@@ -3152,7 +3563,7 @@ private:
         }
         apply(s, prim_program_, 0);
         stream(v - 12 * PRIM_VERTEX);
-        checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, count),
+        checked(draw_call(prim_indices_, count),
                 "sceGxmDraw (the bars)");
     }
 
@@ -3171,13 +3582,13 @@ private:
             memset(v + i * PRIM_VERTEX + 28, 0, 4);
         }
         sceGxmSetVertexProgram(context_, prim_program_.program);
+        tape_2(T_VERTEX, prim_program_.program);
         sceGxmSetFragmentProgram(context_, f->program);
-        sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_ZERO, SCE_GXM_STENCIL_OP_ZERO,
-                                  SCE_GXM_STENCIL_OP_ZERO, 0xFF, 0xFF);
-        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
-        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+        tape_2(T_FRAGMENT, f->program);
+        stencil_func(SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_ZERO, SCE_GXM_STENCIL_OP_ZERO, SCE_GXM_STENCIL_OP_ZERO);
+        depth(SCE_GXM_DEPTH_FUNC_ALWAYS, false);
         stream(v);
-        checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
+        checked(draw_call(prim_indices_, 6),
                 "sceGxmDraw (the stencil's clear)");
         // (the scene's state is no longer what the last draw set)
         last_vertex_ = nullptr;
@@ -3538,6 +3949,33 @@ private:
         }
     }
 
+    // A run of a map's mesh that is blended into the frame by its alpha, source over (the game leaves the GS's blend on
+    // for the world's walls), when every vertex of it has alpha 0x80 or more, the GS's 1, and the texture's alpha is
+    // not used: each pixel is the source's alone, and the set-up is that with no blend, and with no alpha test where
+    // that alpha passes it. The pixels are the same; the chip, which with a blend draws every pixel of every
+    // triangle in turn, draws only those not hidden behind a nearer one (4.5 of the 10 ms of a view of map 9's
+    // picture). KF4_VITA_SOLID=0: as the game has it.
+    const Setup &solid_of(const Setup &s, const Run &run, Setup &made) {
+        constexpr uint32_t over = SCE_GXM_BLEND_FUNC_ADD << 4 | SCE_GXM_BLEND_FACTOR_SRC_ALPHA << 8 |
+                                  SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA << 12;
+        if (!s.draw || (s.blend & ~0xFu) != over || (s.variant & F_AFIX) || ((s.variant & F_TME) && (s.variant & F_TCC))) {
+            return s;
+        }
+        if (s.variant & F_AT) {
+            // (the test is of alpha against a threshold half way between two values: sure for all the run's)
+            const bool passes = s.alpha[1] > 0.0f ? float(run.amin) / 255.0f - s.alpha[0] > 0.001f
+                                                  : float(run.amax) / 255.0f - s.alpha[0] < -0.001f;
+            if (!passes) {
+                return s;
+            }
+        }
+        made = s;
+        made.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, s.blend & 0xF);
+        made.variant &= ~uint32_t(F_AT);
+        counts_.solid_runs++;
+        return made;
+    }
+
     // A native draw's run's set-up: one kept (kept_) that was made from what the registers hold now, or made
     // (make_setup) and kept. A run's registers are the same frame after frame, and the runs of one material have the
     // same: a map's view has a few hundred set-ups, which stay in the CPU's cache (docs/port/VITA.md, "Set-ups
@@ -3626,15 +4064,17 @@ private:
         return made;
     }
 
-    static void set(void *buffer, const SceGxmProgramParameter *parameter, uint32_t count, const float *data) {
+    void set(void *buffer, const SceGxmProgramParameter *parameter, uint32_t count, const float *data) {
         if (buffer && parameter) { // (a uniform the compiler found unused has no parameter)
             sceGxmSetUniformDataF(buffer, parameter, 0, count, data);
+            tape_uniform(parameter, count, data);
         }
     }
 
     void stream(const void *vertices) {
         if (last_stream_ != vertices) {
             sceGxmSetVertexStream(context_, 0, vertices);
+            tape_2(T_STREAM, vertices);
             last_stream_ = vertices;
         }
     }
@@ -3657,6 +4097,7 @@ private:
         }
         if (last_vertex_ != vertex.program) {
             sceGxmSetVertexProgram(context_, vertex.program);
+            tape_2(T_VERTEX, vertex.program);
             last_vertex_ = vertex.program;
             vertex_uniforms_ = false;
         }
@@ -3664,21 +4105,17 @@ private:
                         memcmp(s.fogcol, last_fogcol_, sizeof(s.fogcol)) != 0 || memcmp(fog_ab_, last_fog_ab_, sizeof(fog_ab_)) != 0;
         if (last_fragment_ != f->program) {
             sceGxmSetFragmentProgram(context_, f->program);
+            tape_2(T_FRAGMENT, f->program);
             last_fragment_ = f->program;
             uniforms = true;
         }
         if (uniforms && f->shader->uniforms) {
             void *buffer = nullptr;
             checked(sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer), "sceGxmReserveFragmentDefaultUniformBuffer");
-            if (f->shader->fogcol) {
-                sceGxmSetUniformDataF(buffer, f->shader->fogcol, 0, 4, s.fogcol);
-            }
-            if (f->shader->alpha) {
-                sceGxmSetUniformDataF(buffer, f->shader->alpha, 0, 4, s.alpha);
-            }
-            if (f->shader->fogab) {
-                sceGxmSetUniformDataF(buffer, f->shader->fogab, 0, 4, fog_ab_);
-            }
+            tape_1(T_RESERVE_F);
+            set(buffer, f->shader->fogcol, 4, s.fogcol);
+            set(buffer, f->shader->alpha, 4, s.alpha);
+            set(buffer, f->shader->fogab, 4, fog_ab_);
             memcpy(last_alpha_, s.alpha, sizeof(s.alpha));
             memcpy(last_fogcol_, s.fogcol, sizeof(s.fogcol));
             memcpy(last_fog_ab_, fog_ab_, sizeof(fog_ab_));
@@ -3686,28 +4123,614 @@ private:
         }
         if (s.texture && (!texture_set_ || memcmp(&last_texture_, &s.texture->texture, sizeof(SceGxmTexture)) != 0)) {
             checked(sceGxmSetFragmentTexture(context_, 0, &s.texture->texture), "sceGxmSetFragmentTexture");
+            tape_texture(s.texture->texture);
             last_texture_ = s.texture->texture;
             texture_set_ = true;
         }
         if (last_stencil_ != s.stencil) {
             if (s.stencil == 0) {
-                sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
-                                          SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
+                stencil_func(SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP);
             } else {
                 sceGxmSetFrontStencilRef(context_, s.stencil == 3 ? 1 : 0);
-                sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
-                                          s.stencil == 1 ? SCE_GXM_STENCIL_OP_INCR : SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
+                tape_2(T_STENCIL_REF, reinterpret_cast<const void *>(uintptr_t(s.stencil == 3 ? 1 : 0)));
+                stencil_func(SCE_GXM_STENCIL_FUNC_EQUAL, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                             s.stencil == 1 ? SCE_GXM_STENCIL_OP_INCR : SCE_GXM_STENCIL_OP_KEEP);
             }
             last_stencil_ = s.stencil;
         }
         date_run_ = s.stencil != 0;
         uint32_t z = uint32_t(s.zfunc) | uint32_t(s.zwrite);
         if (last_z_ != z) {
-            sceGxmSetFrontDepthFunc(context_, s.zfunc);
-            sceGxmSetFrontDepthWriteEnable(context_, s.zwrite ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
+            depth(s.zfunc, s.zwrite);
             last_z_ = z;
         }
         return true;
+    }
+
+    void stencil_func(SceGxmStencilFunc func, SceGxmStencilOp fail, SceGxmStencilOp zfail, SceGxmStencilOp zpass) {
+        sceGxmSetFrontStencilFunc(context_, func, fail, zfail, zpass, 0xFF, 0xFF);
+        if (tape_open_ && !tape_pause_) {
+            tape_.push_back(T_STENCIL_FUNC | (uint32_t(func) >> 25) << 8 | uint32_t(fail) << 12 | uint32_t(zfail) << 16 | uint32_t(zpass) << 20);
+        }
+    }
+
+    void depth(SceGxmDepthFunc func, bool write) {
+        sceGxmSetFrontDepthFunc(context_, func);
+        sceGxmSetFrontDepthWriteEnable(context_, write ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
+        if (tape_open_ && !tape_pause_) {
+            tape_.push_back(T_DEPTH | (uint32_t(func) >> 22) << 8 | uint32_t(write) << 31);
+        }
+    }
+
+    // The chip's draw call: counted, and kept for a picture between
+    int draw_call(const void *indices, uint32_t count, bool counted = true) {
+        draw_calls += counted;
+        if (tape_open_ && !tape_pause_) {
+            tape_.push_back(T_DRAW);
+            tape_.push_back(uint32_t(uintptr_t(indices)));
+            tape_.push_back(count);
+        }
+        return sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, indices, count);
+    }
+
+    // ---- The tape (a picture between; the comment at T_VERTEX) ------------------------------------------------
+    void tape_1(uint32_t op) {
+        if (tape_open_ && !tape_pause_) {
+            tape_.push_back(op);
+        }
+    }
+    void tape_2(uint32_t op, const void *address) {
+        if (tape_open_ && !tape_pause_) {
+            tape_.push_back(op);
+            tape_.push_back(uint32_t(uintptr_t(address)));
+        }
+    }
+    void tape_uniform(const SceGxmProgramParameter *parameter, uint32_t count, const float *data) {
+        if (tape_open_ && !tape_pause_) {
+            const size_t at = tape_.size();
+            tape_.resize(at + 2 + count);
+            tape_[at] = T_UNIFORM | count << 8;
+            tape_[at + 1] = uint32_t(uintptr_t(parameter));
+            memcpy(&tape_[at + 2], data, size_t(count) * 4);
+        }
+    }
+    void tape_texture(const SceGxmTexture &texture) {
+        if (tape_open_ && !tape_pause_) {
+            const size_t at = tape_.size();
+            tape_.resize(at + 1 + TEXTURE_WORDS);
+            tape_[at] = T_TEXTURE;
+            memcpy(&tape_[at + 1], &texture, sizeof(texture));
+        }
+    }
+    // The uniforms just set hold vertex matrices made with a camera that moves: what a picture needs to make its own
+    void tape_move(const VertexProgram &program, uint32_t camera, const Setup &s, const float *vm0, const float *vm1, bool far,
+                   bool cut) {
+        if (!tape_open_ || tape_pause_) {
+            return;
+        }
+        const size_t at = tape_.size(), matrices = vm1 ? 2 : 1;
+        tape_.resize(at + 8 + 16 * matrices);
+        tape_[at] = T_MOVE | (vm1 ? T_MOVE_SKIN : 0) | (far ? T_MOVE_FAR : 0) | (cut ? T_MOVE_CUT : 0);
+        tape_[at + 1] = uint32_t(uintptr_t(&program));
+        tape_[at + 2] = camera;
+        const float placed[5] = {s.gw, s.gh, s.ofx, s.ofy, s.zmax};
+        memcpy(&tape_[at + 3], placed, sizeof(placed));
+        memcpy(&tape_[at + 8], vm0, 64);
+        if (vm1) {
+            memcpy(&tape_[at + 24], vm1, 64);
+        }
+        if (tape_serial_ == 0xFFFFFFFFu) {
+            tape_serial_ = cams_serial_;
+        } else if (tape_serial_ != cams_serial_) {
+            tape_bad_ = true; // (two of the game's frames in one tape)
+        }
+        tape_moves_++;
+    }
+    // Draws that are the frame's alone: not kept. The scene's state is no longer what the tape last had, so after
+    // them every part of it is set again.
+    void tape_pause(uint32_t why) { tape_pause_ |= why; }
+    void tape_resume(uint32_t why) {
+        if (!(tape_pause_ & why)) {
+            return;
+        }
+        tape_pause_ &= ~why;
+        if (between_on_) {
+            last_vertex_ = nullptr;
+            last_fragment_ = nullptr;
+            texture_set_ = false;
+            last_z_ = 0xFFFFFFFFu;
+            last_stencil_ = 0xFF;
+            last_stream_ = nullptr;
+            fragment_uniforms_ = false;
+            vertex_uniforms_ = false;
+        }
+    }
+    void tape_forget() {
+        tape_.clear();
+        tape_arenas_.clear();
+        tape_done_ = true;
+        tape_slot_ = -1;
+        between_ready_ = -1;
+    }
+
+    // The frame's camera of index `index` (a native draw's), met for the first time in the frame: paired with the
+    // frame before's of that index
+    TapeCamera &tape_camera(uint64_t value, uint32_t index, const RdCamera &cam) {
+        const uint32_t serial = uint32_t(value >> 32) & 0xFFFFFF;
+        if (serial != cams_serial_) { // (the game's next frame)
+            prev_cams_.swap(tape_cams_);
+            tape_cams_.clear();
+            prev_cams_ok_ = serial == ((cams_serial_ + 1) & 0xFFFFFF);
+            cams_serial_ = serial;
+            cams_cut_ = false;
+            cams_moving_ = 0;
+        }
+        if (index >= tape_cams_.size()) {
+            tape_cams_.resize(index + 1);
+        }
+        TapeCamera &c = tape_cams_[index];
+        if (c.known) {
+            return c;
+        }
+        c.known = true;
+        c.cam = cam;
+        if (cam.mode == 2 || !prev_cams_ok_ || index >= prev_cams_.size() || !prev_cams_[index].known) {
+            return c; // (before the eye: where it is whatever the camera does; or no frame before)
+        }
+        const RdCamera &prev = prev_cams_[index].cam;
+        if (prev.mode != cam.mode || prev.projection != cam.projection || memcmp(prev.view, cam.view, sizeof(cam.view)) == 0) {
+            return c;
+        }
+        bool proper_a = false, proper_b = false;
+        const InterpCamera a = interp_of(prev, proper_a), b = interp_of(cam, proper_b);
+        if (!proper_a || !proper_b) {
+            return c;
+        }
+        const MouseTurn none = {0.0, 0.0};
+        if (interp_cameras_cut(&a, none, &b, none)) {
+            cams_cut_ = true; // (the camera jumped: no picture between, as on the PS2)
+            return c;
+        }
+        c.moves = screen_move(cam, a, c.before);
+        cams_moving_ += c.moves;
+        return c;
+    }
+
+    // The frame's cameras at a picture's time, t of the way from the frame before's
+    void cameras_at(double t) {
+        for (size_t i = 0; i < tape_cams_.size(); i++) {
+            TapeCamera &c = tape_cams_[i];
+            c.cut = false;
+            if (!c.known || !c.moves) {
+                continue;
+            }
+            bool proper = false;
+            const InterpCamera a = interp_of(prev_cams_[i].cam, proper), b = interp_of(c.cam, proper);
+            const InterpCamera m = interp_camera_between(&a, &b, t);
+            if (!screen_move(c.cam, m, c.at)) {
+                memcpy(c.at, c.before, sizeof(c.at));
+            }
+            if (c.cam.mode == 1 && cut_ok_ && port_reflection_clip()) {
+                // (the mirror's cut at the water, in the picture's screen space: vu1_mirror_plane of that camera)
+                RdCamera at = c.cam;
+                moved(c.at, &c.cam.world_screen[0][0], &at.world_screen[0][0]);
+                for (int row = 0; row < 3; row++) {
+                    for (int col = 0; col < 3; col++) {
+                        at.view[col][row] = float(m.r[row][col]);
+                    }
+                    at.view[3][row] = float(m.t[row]);
+                }
+                c.cut = vu1_mirror_plane(at, c.plane);
+            }
+        }
+    }
+
+    // A vertex matrix on to the chip's clip space (draw_native's and clip_rows' maths)
+    static void rows_of(const float *vm, const float *placed, bool far, float rows[4][4]) {
+        const float gw = placed[0], gh = placed[1], ofx = placed[2], ofy = placed[3], zmax = placed[4];
+        const float ax = -(ofx - 0.5f) * (2.0f / gw) - 1.0f, ay = -(ofy - 0.5f) * (2.0f / gh) - 1.0f;
+        for (int col = 0; col < 4; col++) {
+            float x = vm[col * 4], y = vm[col * 4 + 1], z = vm[col * 4 + 2], w = vm[col * 4 + 3];
+            rows[0][col] = x * (2.0f / gw) + w * ax;
+            rows[1][col] = -(y * (2.0f / gh) + w * ay);
+            rows[2][col] = far ? -w : z * (2.0f / zmax) - w;
+            rows[3][col] = w;
+        }
+    }
+
+    // The tape given to the chip again, in the scene that is open
+    void tape_play(uint32_t draws = 0xFFFFFFFFu) { // (draws: only the first so many, for tape_profile)
+        const uint32_t *w = tape_.data(), *const end = w + tape_.size();
+        void *buffer = nullptr;
+        uint32_t drawn = 0;
+        while (w < end) {
+            switch (*w & 0xFF) {
+            case T_VERTEX:
+                sceGxmSetVertexProgram(context_, reinterpret_cast<SceGxmVertexProgram *>(uintptr_t(w[1])));
+                w += 2;
+                break;
+            case T_FRAGMENT:
+                sceGxmSetFragmentProgram(context_, reinterpret_cast<SceGxmFragmentProgram *>(uintptr_t(w[1])));
+                w += 2;
+                break;
+            case T_STREAM:
+                sceGxmSetVertexStream(context_, 0, reinterpret_cast<const void *>(uintptr_t(w[1])));
+                w += 2;
+                break;
+            case T_STENCIL_REF:
+                sceGxmSetFrontStencilRef(context_, w[1]);
+                w += 2;
+                break;
+            case T_RESERVE_V:
+                buffer = nullptr;
+                sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer);
+                w += 1;
+                break;
+            case T_RESERVE_F:
+                buffer = nullptr;
+                sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer);
+                w += 1;
+                break;
+            case T_UNIFORM: {
+                const uint32_t count = *w >> 8;
+                if (buffer) {
+                    sceGxmSetUniformDataF(buffer, reinterpret_cast<const SceGxmProgramParameter *>(uintptr_t(w[1])), 0, count,
+                                          reinterpret_cast<const float *>(w + 2));
+                }
+                w += 2 + count;
+                break;
+            }
+            case T_TEXTURE:
+                sceGxmSetFragmentTexture(context_, 0, reinterpret_cast<const SceGxmTexture *>(w + 1));
+                w += 1 + TEXTURE_WORDS;
+                break;
+            case T_STENCIL_FUNC:
+                sceGxmSetFrontStencilFunc(context_, SceGxmStencilFunc((*w >> 8 & 0xF) << 25), SceGxmStencilOp(*w >> 12 & 0xF),
+                                          SceGxmStencilOp(*w >> 16 & 0xF), SceGxmStencilOp(*w >> 20 & 0xF), 0xFF, 0xFF);
+                w += 1;
+                break;
+            case T_DEPTH:
+                sceGxmSetFrontDepthFunc(context_, SceGxmDepthFunc((*w >> 8 & 0xF) << 22));
+                sceGxmSetFrontDepthWriteEnable(context_, *w >> 31 ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
+                w += 1;
+                break;
+            case T_DRAW:
+                if (drawn++ < draws) {
+                    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                               reinterpret_cast<const void *>(uintptr_t(w[1])), w[2]);
+                    draw_calls++;
+                }
+                w += 3;
+                break;
+            case T_MOVE: {
+                const bool skin = (*w & T_MOVE_SKIN) != 0;
+                const VertexProgram &program = *reinterpret_cast<const VertexProgram *>(uintptr_t(w[1]));
+                const TapeCamera &c = tape_cams_[w[2]];
+                const float *placed = reinterpret_cast<const float *>(w + 3);
+                float vm[2][16], rows[8][4], cut[2][4];
+                for (int k = 0; k < (skin ? 2 : 1); k++) {
+                    moved(c.at, reinterpret_cast<const float *>(w + 8 + 16 * k), vm[k]);
+                    rows_of(vm[k], placed, (*w & T_MOVE_FAR) != 0, &rows[k * 4]);
+                    for (int col = 0; col < 4; col++) {
+                        const float *v = &vm[k][col * 4];
+                        cut[k][col] = c.plane[0] * v[0] + c.plane[1] * v[1] + c.plane[2] * v[2] + c.plane[3] * v[3];
+                    }
+                }
+                if (buffer && skin) {
+                    sceGxmSetUniformDataF(buffer, program.sets, 0, 32, &rows[0][0]);
+                    if ((*w & T_MOVE_CUT) && c.cut && program.cut) {
+                        sceGxmSetUniformDataF(buffer, program.cut, 0, 8, &cut[0][0]);
+                    }
+                } else if (buffer) {
+                    for (int i = 0; i < 4; i++) {
+                        if (program.m[i]) {
+                            sceGxmSetUniformDataF(buffer, program.m[i], 0, 4, rows[i]);
+                        }
+                    }
+                    if ((*w & T_MOVE_CUT) && c.cut && program.cut) {
+                        sceGxmSetUniformDataF(buffer, program.cut, 0, 4, cut[0]);
+                    }
+                }
+                w += 8 + (skin ? 32 : 16);
+                break;
+            }
+            default:
+                fprintf(stderr, "[vita gs] a picture between's tape has a word it does not know (0x%08x)\n", unsigned(*w));
+                return;
+            }
+        }
+    }
+
+    // KF4_VITA_BETWEEN_PROFILE=N, a measurement: at the Nth picture between, where the chip's time for a picture goes.
+    // The frame's kept draws are drawn again and again into the picture's buffer, each time more of them, and the
+    // chip's time from the scene's end to its last pixel is printed with what the added draws were; then all of them
+    // with the pixels kept to one corner tile, which leaves the vertices' share.
+    void tape_profile(Screen &sc) {
+        struct Draw {
+            uint32_t indices;
+            uint64_t key;
+        };
+        std::vector<Draw> draws;
+        uint64_t key = 0;
+        for (const uint32_t *w = tape_.data(), *const end = w + tape_.size(); w < end;) {
+            switch (*w & 0xFF) {
+            case T_VERTEX: case T_STREAM: case T_STENCIL_REF: w += 2; break;
+            case T_FRAGMENT:
+                key = ~0ull;
+                for (const auto &f : fragment_programs_) {
+                    if (uintptr_t(f.second.program) == w[1]) {
+                        key = f.first;
+                    }
+                }
+                w += 2;
+                break;
+            case T_RESERVE_V: case T_RESERVE_F: case T_STENCIL_FUNC: case T_DEPTH: w += 1; break;
+            case T_UNIFORM: w += 2 + (*w >> 8); break;
+            case T_TEXTURE: w += 1 + TEXTURE_WORDS; break;
+            case T_DRAW: draws.push_back({w[2], key}); w += 3; break;
+            case T_MOVE: w += 8 + ((*w & T_MOVE_SKIN) ? 32 : 16); break;
+            default: return;
+            }
+        }
+        auto timed = [&](uint32_t count, bool corner) {
+            sceGxmFinish(context_);
+            checked(sceGxmBeginScene(context_, 0, target_, nullptr, nullptr, nullptr, &sc.surface, &between_depth_), "sceGxmBeginScene (profile)");
+            sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
+            sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+            if (corner) {
+                sceGxmSetRegionClip(context_, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, 31, 31);
+            }
+            tape_play(count);
+            if (corner) {
+                sceGxmSetRegionClip(context_, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, SCREEN_W - 1, SCREEN_H - 1);
+            }
+            between_serial_++;
+            SceGxmNotification n = {&notify_[BETWEEN_NOTIFY], between_serial_};
+            const uint64_t from = now_us();
+            checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene (profile)");
+            while (notify_[BETWEEN_NOTIFY] != between_serial_ && now_us() - from < 500000) {
+                sceKernelDelayThread(50);
+            }
+            return double(now_us() - from) / 1000.0;
+        };
+        const uint32_t total = uint32_t(draws.size()), steps = 24;
+        fprintf(stderr, "[vita gs] the chip's time for a picture of %u draws (vblank %llu):\n", total, (unsigned long long)vblanks_);
+        fprintf(stderr, "[vita gs]   no draws: %.2f ms; all, pixels in one corner tile only: %.2f ms; all: %.2f ms\n", timed(0, false),
+                timed(total, true), timed(total, false));
+        uint32_t before = 0;
+        const uint32_t singly = std::min<uint32_t>(total, 12); // (the first draws one at a time: the frame's clears)
+        for (uint32_t step = 1; step <= singly + steps; step++) {
+            const uint32_t count = step <= singly ? step : std::max(singly, total * (step - singly) / steps);
+            if (count == before) {
+                continue;
+            }
+            const double ms = timed(count, false);
+            std::map<uint64_t, std::pair<uint32_t, uint32_t>> kinds;
+            for (uint32_t i = before; i < count; i++) {
+                kinds[draws[i].key].first++;
+                kinds[draws[i].key].second += draws[i].indices / 3;
+            }
+            fprintf(stderr, "[vita gs]   the first %u draws: %.2f ms; added:", count, ms);
+            for (const auto &k : kinds) {
+                // (the pixel program's variant, its blend as blend_of made it, 1 for a mesh's; draws, triangles)
+                fprintf(stderr, " [v%x b%x %u: %u draws %u tris]", unsigned(k.first & 0xFFFF), unsigned(k.first >> 16 & 0xFFFFFFFF),
+                        unsigned(k.first >> 48), k.second.first, k.second.second);
+            }
+            fprintf(stderr, "\n");
+            before = count;
+        }
+    }
+
+    // A buffer queued for the screen, after the one that is there
+    void show(Screen &s) {
+        if (!between_on_) {
+            DisplayData d = {s.pixels, nullptr, 0, -1};
+            sceGxmPadHeartbeat(&s.surface, s.sync);
+            checked(sceGxmDisplayQueueAddEntry(screens_[shown_].sync, s.sync, &d), "sceGxmDisplayQueueAddEntry");
+            return;
+        }
+        if (s.phys == on_display_phys_) {
+            return;
+        }
+        // (the comment at on_screen: the queue's own sync objects are two that no scene has)
+        DisplayData d = {s.pixels, s.done_any ? &notify_[s.done_slot] : nullptr, s.done_serial, on_display_phys_};
+        SceGxmSyncObject *from = flip_sync_[flips_ & 1], *to = flip_sync_[~flips_ & 1];
+        flips_++;
+        on_screen[s.phys].fetch_add(1);
+        display_queued.fetch_add(1);
+        sceGxmPadHeartbeat(&s.surface, to);
+        checked(sceGxmDisplayQueueAddEntry(from, to, &d), "sceGxmDisplayQueueAddEntry");
+        on_display_phys_ = s.phys;
+    }
+
+    // Each 60 vblanks, how long they took: when that is over 2.5% more than the PS2's twice in a row (the game is
+    // running slow), no picture between is drawn for the next 300 vblanks, so that they are never what holds the
+    // game under its speed for long; then they are tried again, and a try that is slow again at once rests twice as
+    // long, up to half a minute. Once is not enough, and a vblank of over 100 ms counts as one of the PS2's: a map's
+    // load or a mesh first seen is not the game running slow. (Not in a run that is not paced: --fast.)
+    void between_pace() {
+        const uint64_t now = now_us();
+        if (pace_last_) {
+            pace_sum_ += now - pace_last_ > 100000 ? 16683 : now - pace_last_;
+        }
+        pace_last_ = now;
+        if (++pace_count_ < 60) {
+            return;
+        }
+        if (!port_options.fast) {
+            const bool slow_now = pace_sum_ > uint64_t(60.0 * 16683.4 * 1.025);
+            const bool slow = slow_now && pace_was_slow_;
+            const bool active = between_active();
+            pace_was_slow_ = slow_now;
+            static const int log = getenv("KF4_VITA_BETWEEN_LOG") ? atoi(getenv("KF4_VITA_BETWEEN_LOG")) : 0;
+            if (log && (slow_now || active != pace_was_active_)) {
+                fprintf(stderr, "[vita gs] vblank %llu: 60 vblanks in %.1f ms, pictures between %s\n", (unsigned long long)vblanks_,
+                        double(pace_sum_) / 1000.0, active ? "on" : "resting");
+            }
+            pace_was_active_ = active;
+            if (slow && active) {
+                slow_until_ = vblanks_ + slow_rest_;
+                slow_rest_ = std::min<uint64_t>(slow_rest_ * 2, 1800);
+                slow_tried_ = 0;
+                counts_.between_slow_windows++;
+            } else if (slow) {
+                slow_until_ = std::max(slow_until_, vblanks_ + 120); // (without them: no use trying yet)
+            } else if (active && ++slow_tried_ >= 3) {
+                slow_rest_ = 300; // (three seconds at speed with them)
+            }
+        }
+        pace_sum_ = 0;
+        pace_count_ = 0;
+    }
+
+    // Whether pictures between are being made: not in the rests the game's pace (between_pace) and the screen's
+    // (between_vsync) call. KF4_VITA_BETWEEN_ALWAYS=1, for tests: whatever those say.
+    bool between_active() const {
+        static const bool always = getenv("KF4_VITA_BETWEEN_ALWAYS") != nullptr;
+        return always || (vblanks_ >= slow_until_ && vblanks_ >= between_off_until_);
+    }
+
+    // A vblank with pictures between. One drawn at the vblank before is put on the screen, unless the game has shown
+    // its next frame since. Then, at the first vblank after a frame's chain (the frame is whole, in the buffer the
+    // game does not show yet), the picture between the frame on the screen and that one is drawn.
+    void between_vsync(int slot, bool flipped) {
+        between_pace();
+        if (between_ready_ >= 0) {
+            if (!flipped) {
+                show(between_[between_ready_]);
+                counts_.between_shown++;
+                hud_frames_ += hud_;
+            }
+            between_ready_ = -1;
+        }
+        if (tape_done_) {
+            return;
+        }
+        if (tape_.empty()) {
+            tape_done_ = true;
+            return;
+        }
+        if (open_ >= 0) { // (the frame's scene is still open: nothing more comes for it before the game's next frame)
+            flush_prims();
+            end_scene();
+        }
+        tape_done_ = true;
+        bool whole = tape_slot_ != slot && !tape_bad_ && !tape_pause_ && tape_serial_ == cams_serial_;
+        for (const auto &a : tape_arenas_) {
+            whole = whole && arena_gen_[a.first] == a.second;
+        }
+        if (!whole) {
+            counts_.between_bad += tape_moves_ != 0;
+            return;
+        }
+        if (tape_moves_ == 0 || cams_cut_) {
+            counts_.between_cuts += cams_cut_;
+            return; // (no camera moved, or it jumped: the frames as they are)
+        }
+        // Not when the screen is behind: two buffers queued for it besides this vblank's own. The chip then takes
+        // longer over a frame and its picture than the game's frame lasts, and each picture more would hold the
+        // game up. After four such in 64 frames, none for the next 240 vblanks: the game's own frames, evenly, and
+        // then another try.
+        static const bool always = getenv("KF4_VITA_BETWEEN_ALWAYS") != nullptr;
+        between_frames_++;
+        if (display_queued.load() - (flipped ? 1 : 0) >= 2 && !always) {
+            counts_.between_behind++;
+            if (between_frames_ - between_behind_from_ > 64) {
+                between_behind_from_ = between_frames_;
+                between_behind_count_ = 0;
+            }
+            if (++between_behind_count_ >= 4) {
+                between_off_until_ = vblanks_ + 240;
+                between_behind_count_ = 0;
+                counts_.between_rests++;
+            }
+            return;
+        }
+        // (the one of the two buffers that is not on the screen, nor queued for it: the other was the last picture's)
+        int b = between_last_ ^ 1;
+        if (on_screen[PHYS_BETWEEN + b].load() > 0) {
+            b ^= 1;
+            if (on_screen[PHYS_BETWEEN + b].load() > 0) {
+                counts_.between_late++; // (the screen is two pictures behind)
+                return;
+            }
+        }
+        between_last_ = b;
+        // (KF4_VITA_BETWEEN_LOG=N: the cameras of 12 pictures from the Nth)
+        static const uint64_t log_from = getenv("KF4_VITA_BETWEEN_LOG") ? strtoull(getenv("KF4_VITA_BETWEEN_LOG"), nullptr, 0) : 0;
+        if (log_from && counts_.between_drawn + 1 >= log_from && counts_.between_drawn + 1 < log_from + 12) {
+            fprintf(stderr, "[vita gs] vblank %llu, picture between %llu: frame %u in buffer %d, shown %d, %u moves\n",
+                    (unsigned long long)vblanks_, (unsigned long long)counts_.between_drawn + 1, cams_serial_, tape_slot_, slot,
+                    tape_moves_);
+            for (size_t i = 0; i < tape_cams_.size(); i++) {
+                const TapeCamera &c = tape_cams_[i];
+                if (!c.known) {
+                    continue;
+                }
+                bool proper = false;
+                const InterpCamera now = interp_of(c.cam, proper);
+                fprintf(stderr, "[vita gs]   camera %u: mode %d, projection %d, %s; eye %.1f %.1f %.1f, looks %.3f %.3f %.3f", unsigned(i),
+                        int(c.cam.mode), int(c.cam.projection), c.moves ? "moves" : "still", now.eye[0], now.eye[1], now.eye[2],
+                        now.r[2][0], now.r[2][1], now.r[2][2]);
+                if (i < prev_cams_.size() && prev_cams_[i].known) {
+                    const InterpCamera was = interp_of(prev_cams_[i].cam, proper);
+                    fprintf(stderr, "; before: mode %d, eye %.1f %.1f %.1f, looks %.3f %.3f %.3f", int(prev_cams_[i].cam.mode), was.eye[0],
+                            was.eye[1], was.eye[2], was.r[2][0], was.r[2][1], was.r[2][2]);
+                }
+                fprintf(stderr, "\n");
+            }
+        }
+        Stage stage(ST_BETWEEN);
+        // (KF4_VITA_GPU_TIME=1, a measurement that slows the run: how long the chip takes to draw a picture. The
+        // frame's scenes are waited for, then the picture between's, which is the frame's draws again.)
+        static const bool gpu_time = getenv("KF4_VITA_GPU_TIME") != nullptr;
+        if (gpu_time) {
+            const uint64_t from = now_us();
+            sceGxmFinish(context_);
+            counts_.us_gpu_frame_left += now_us() - from;
+            const uint64_t again = now_us();
+            sceGxmFinish(context_);
+            counts_.us_gpu_idle += now_us() - again;
+        }
+        const uint64_t t0 = now_us();
+        cameras_at(0.5);
+        Screen &sc = between_[b];
+        static const uint64_t profile_at = getenv("KF4_VITA_BETWEEN_PROFILE") ? strtoull(getenv("KF4_VITA_BETWEEN_PROFILE"), nullptr, 0) : 0;
+        if (profile_at && counts_.between_drawn + 1 == profile_at) {
+            tape_profile(sc);
+        }
+        checked(sceGxmBeginScene(context_, 0, target_, nullptr, nullptr, nullptr, &sc.surface, &between_depth_),
+                "sceGxmBeginScene (a picture between)");
+        sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
+        sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+        static const bool empty = getenv("KF4_VITA_BETWEEN_EMPTY") != nullptr; // (a test: a scene of nothing)
+        if (!empty) {
+            tape_play();
+        }
+        between_serial_++;
+        SceGxmNotification n = {&notify_[BETWEEN_NOTIFY], between_serial_};
+        checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene (a picture between)");
+        for (const auto &a : tape_arenas_) {
+            between_reads_[a.first] = true;
+            between_read_serial_[a.first] = between_serial_;
+        }
+        sc.done_slot = BETWEEN_NOTIFY;
+        sc.done_serial = between_serial_;
+        sc.done_any = true;
+        between_ready_ = b;
+        if (gpu_time) {
+            const uint64_t from = now_us();
+            while (notify_[BETWEEN_NOTIFY] != between_serial_ && now_us() - from < 200000) {
+                sceKernelDelayThread(50);
+            }
+            counts_.us_gpu_between += now_us() - from;
+            const uint64_t again = now_us();
+            sceGxmFinish(context_);
+            counts_.us_gpu_idle2 += now_us() - again;
+        }
+        counts_.between_drawn++;
+        counts_.between_words += tape_.size();
+        counts_.us_between += now_us() - t0;
     }
 
     // ---- The GIF's primitives -------------------------------------------------------------------------
@@ -3906,7 +4929,7 @@ private:
             return;
         }
         stream(first);
-        checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, count),
+        checked(draw_call(prim_indices_, count),
                 "sceGxmDraw (primitives)");
         if (water_now_ && open_ < SCREENS && water_batches_.size() < 8) {
             water_batches_.push_back({first, count, prim_setup_});
@@ -4007,6 +5030,9 @@ private:
                 const int32_t *v = &m.vertices[size_t(b.first + k) * 16];
                 run.add(0, float(v[0]), float(v[1]), float(v[2]));
                 run.add_w(float(v[3]));
+                const uint8_t a = uint8_t(std::min(std::max(v[15], 0), 255));
+                run.amin = std::min(run.amin, a);
+                run.amax = std::max(run.amax, a);
             }
             for (uint8_t t : b.triangles) {
                 index[at++] = uint16_t(b.first + t);
@@ -4056,6 +5082,8 @@ private:
         } release{held};
         const RdDraw &d = *held.draw;
         const RdCamera &cam = *held.camera;
+        // (pictures between: how this frame's camera moved from the frame before's)
+        const TapeCamera *tc = between_on_ ? &tape_camera(value, d.camera, cam) : nullptr;
         // (the meshes' kept list, for the programs drawn below: without their memory read. The others' draws, and
         // all with KF4_VITA_GS_KEEP=0 or KF4_VITA_GS_SLOW, have their meshes fetched)
         DrawList *list = nullptr;
@@ -4076,7 +5104,7 @@ private:
             }
         }
         if (d.program == 0x280) {
-            draw_skinned(d, cam, at);
+            draw_skinned(d, cam, at, tc);
             return;
         }
         if (d.program == RD_PROGRAM_PASS) {
@@ -4162,7 +5190,31 @@ private:
             }
             lights_made = true;
         };
-        ViewPlanes planes;
+        ViewPlanes planes, planes_before;
+        // Out of this camera's view. With pictures between, of the frame before's camera's too: what only that one
+        // sees is drawn (outside the picture), since the picture between the two frames sees some of it.
+        const bool widen = tc && tc->moves && !cams_cut_ && tape_live_;
+        float vm_before[16];
+        bool before_made = false;
+        auto outside = [&](const float *box, float w) {
+            view_planes(vm, front_.registers(), planes);
+            if (!planes.outside(box, w)) {
+                return false;
+            }
+            if (!widen) {
+                return true;
+            }
+            if (!before_made) {
+                moved(tc->before, vm, vm_before);
+                before_made = true;
+            }
+            view_planes(vm_before, front_.registers(), planes_before);
+            if (planes_before.outside(box, w)) {
+                return true;
+            }
+            counts_.between_widened++;
+            return false;
+        };
         float cut[2][4];
         const bool mirror = mirror_cut(cam, vm, nullptr, cut);
         const VertexProgram &program = mesh_programs_[(mirror ? 5 : 0) + (effect ? 4 : (points ? 1 : 0) | (wave ? 2 : 0))];
@@ -4172,7 +5224,7 @@ private:
         float placed[3] = {-1.0f, 0.0f, 0.0f}; // (the Z range and XYOFFSET the matrix was made for)
         float tex_scale[2] = {0.0f, 0.0f};
         bool uniforms_set = false;
-        Setup made;
+        Setup made, solid;
         lap(at, 0);
         if (!list) {
             make_list(scratch_list_, shadow);
@@ -4185,8 +5237,7 @@ private:
             // (every mesh of the draw out of view at once: the box around them all outside a plane)
             bool out = unseen;
             if (!out) {
-                view_planes(vm, front_.registers(), planes);
-                out = planes.outside(list->box, list->w);
+                out = outside(list->box, list->w);
             }
             if (out) {
                 Stage leaving(ST_LEAVE);
@@ -4219,8 +5270,7 @@ private:
                     counts_.reflection_skipped++;
                     continue;
                 }
-                view_planes(vm, front_.registers(), planes);
-                if (planes.outside(e.box, e.w)) {
+                if (outside(e.box, e.w)) {
                     leave_out(e.fogcol, e.net, e.net_count, d);
                     lap(at, 3);
                     continue;
@@ -4268,15 +5318,24 @@ private:
                 PORT_STAGE(ST_CULL);
                 // (out of view: its registers are written as if it were drawn, the rest is saved)
                 if (cull_ && run.cullable && g.runs.size() > 1) { // (a mesh of one run: the mesh's test was this one)
-                    view_planes(vm, front_.registers(), planes);
-                    if (planes.outside(run.box[0], run.w)) {
+                    if (outside(run.box[0], run.w)) {
                         counts_.runs_culled++;
                         lap(at, 3);
                         continue;
                     }
                 }
                 PORT_STAGE(ST_SETUP);
-                const Setup &s = keep_ ? setup_of(run, prim, made) : (make_setup(front_.registers(), prim, true, 0, 0, made), made);
+                const Setup &s0 = keep_ ? setup_of(run, prim, made) : (make_setup(front_.registers(), prim, true, 0, 0, made), made);
+                const Setup &s = solid_ && run.amin >= 128 && !effect && !shadow ? solid_of(s0, run, solid) : s0;
+                if (!effect && !shadow && s0.draw && &s == &s0 && (s0.blend >> 4 & 0xF) != 0) {
+                    // (why a blended run of a map's mesh stays blended, for --stats)
+                    constexpr uint32_t over = SCE_GXM_BLEND_FUNC_ADD << 4 | SCE_GXM_BLEND_FACTOR_SRC_ALPHA << 8 |
+                                              SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA << 12;
+                    const int why = (s0.blend & ~0xFu) != over ? 0 : (s0.variant & F_AFIX) ? 1 :
+                                    (s0.variant & F_TME) && (s0.variant & F_TCC) ? 2 : run.amin < 128 ? 3 : 4;
+                    counts_.blended_runs[why]++;
+                    counts_.blended_tris[why] += run.index_count / 3;
+                }
                 lap(at, 3);
                 PORT_STAGE(ST_APPLY);
                 if (!s.draw || !apply(s, program, 1)) {
@@ -4306,6 +5365,7 @@ private:
                     u.tex[1] = sy;
                     void *buffer = nullptr;
                     checked(sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer), "sceGxmReserveVertexDefaultUniformBuffer");
+                    tape_1(T_RESERVE_V);
                     for (int i = 0; i < 4; i++) {
                         set(buffer, program.m[i], 4, u.m[i]);
                     }
@@ -4320,6 +5380,9 @@ private:
                     set(buffer, program.wave, 64, u.wave);
                     set(buffer, program.col, 4, d.colour[0]);
                     set(buffer, program.cut, 4, cut[0]);
+                    if (widen) {
+                        tape_move(program, d.camera, s, vm, nullptr, d.program == 0 && (d.flags & RD_DRAW_FAR_Z), mirror);
+                    }
                     placed[0] = s.zmax;
                     placed[1] = s.ofx;
                     placed[2] = s.ofy;
@@ -4331,8 +5394,7 @@ private:
                 lap(at, 5);
                 PORT_STAGE(ST_DRAW);
                 stream(g.vertices);
-                checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                                   g.indices + run.first_index, run.index_count),
+                checked(draw_call(g.indices + run.first_index, run.index_count),
                         "sceGxmDraw (a mesh)");
                 counts_.runs++;
                 counts_.triangles += run.index_count / 3;
@@ -4513,7 +5575,7 @@ private:
                     continue;
                 }
                 stream(b.first);
-                checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, b.count),
+                checked(draw_call(prim_indices_, b.count),
                         "sceGxmDraw (is the water seen?)");
                 vis_[open_].asked = true;
             }
@@ -4912,7 +5974,7 @@ private:
     // A draw of program 0x280: each run's first pass, lit and tinted, then its sphere pass when it has one, each with
     // the registers VU1's run kicks before it (pcr_native.cpp's draw_280). VU1 leaves out the triangles with a corner
     // past its guard band; here the chip cuts them.
-    void draw_skinned(const RdDraw &d, const RdCamera &cam, uint64_t at) {
+    void draw_skinned(const RdDraw &d, const RdCamera &cam, uint64_t at, const TapeCamera *tc) {
         Stage stage(ST_SKINNED);
         counts_.draws++;
         counts_.skinned++;
@@ -4940,7 +6002,29 @@ private:
             }
             lights_made = true;
         };
-        ViewPlanes planes[2];
+        ViewPlanes planes[2], planes_before[2];
+        // (out of view, as draw_native's `outside`: of the frame before's camera's too with pictures between)
+        const bool widen = tc && tc->moves && !cams_cut_ && tape_live_;
+        float vm_before[2][16];
+        bool before_made = false;
+        auto outside = [&](uint32_t sets, const float (*box)[6], float w) {
+            view_planes(vm[0], front_.registers(), planes[0]);
+            view_planes(vm[1], front_.registers(), planes[1]);
+            if (!((!(sets & 1) || planes[0].outside(box[0], w)) && (!(sets & 2) || planes[1].outside(box[1], w)))) {
+                return false;
+            }
+            if (!widen) {
+                return true;
+            }
+            if (!before_made) {
+                moved(tc->before, vm[0], vm_before[0]);
+                moved(tc->before, vm[1], vm_before[1]);
+                before_made = true;
+            }
+            view_planes(vm_before[0], front_.registers(), planes_before[0]);
+            view_planes(vm_before[1], front_.registers(), planes_before[1]);
+            return (!(sets & 1) || planes_before[0].outside(box[0], w)) && (!(sets & 2) || planes_before[1].outside(box[1], w));
+        };
         const float *scale = d.colour[0], *bias = d.colour[1];
         counts_.skinned_tinted += scale[0] != 0.0f || scale[1] != 0.0f || scale[2] != 0.0f;
         float cut[2][4];
@@ -4967,9 +6051,7 @@ private:
                     counts_.reflection_skipped++;
                     continue;
                 }
-                view_planes(vm[0], front_.registers(), planes[0]);
-                view_planes(vm[1], front_.registers(), planes[1]);
-                if ((!(g.sets & 1) || planes[0].outside(g.box[0], g.w)) && (!(g.sets & 2) || planes[1].outside(g.box[1], g.w))) {
+                if (outside(g.sets, g.box, g.w)) {
                     leave_out(g, d);
                     lap(at, 11);
                     continue;
@@ -4997,10 +6079,7 @@ private:
                     lap(at, 10);
                     PORT_STAGE(ST_CULL);
                     if (cull_ && run.cullable && g.runs.size() > 1) { // (a mesh of one run: the mesh's test was this one)
-                        view_planes(vm[0], front_.registers(), planes[0]);
-                        view_planes(vm[1], front_.registers(), planes[1]);
-                        if ((!(run.sets & 1) || planes[0].outside(run.box[0], run.w)) &&
-                            (!(run.sets & 2) || planes[1].outside(run.box[1], run.w))) {
+                        if (outside(run.sets, run.box, run.w)) {
                             counts_.skinned_culled++;
                             lap(at, 11);
                             continue;
@@ -5027,6 +6106,7 @@ private:
                     clip_rows(vm[1], s, &rows[4]);
                     void *buffer = nullptr;
                     checked(sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer), "sceGxmReserveVertexDefaultUniformBuffer");
+                    tape_1(T_RESERVE_V);
                     set(buffer, program.sets, 32, &rows[0][0]);
                     set(buffer, program.set_lights, 24, &lights[0][0]);
                     for (int i = 0; i < 3; i++) {
@@ -5040,11 +6120,13 @@ private:
                     set(buffer, program.pp, 32, pp);
                     set(buffer, program.pc, 16, pc);
                     set(buffer, program.cut, 8, &cut[0][0]);
+                    if (widen) {
+                        tape_move(program, d.camera, s, vm[0], vm[1], false, mirror);
+                    }
                     counts_.vertex_uniforms++;
                     PORT_STAGE(ST_DRAW);
                     stream(g.vertices);
-                    checked(gxm_draw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                                       g.indices + run.first_index, run.index_count),
+                    checked(draw_call(g.indices + run.first_index, run.index_count),
                             "sceGxmDraw (a skinned mesh)");
                     counts_.runs++;
                     counts_.triangles += run.index_count / 3;
@@ -5071,7 +6153,7 @@ private:
     SceGxmContext *context_ = nullptr;
     SceGxmRenderTarget *target_ = nullptr;
     SceGxmShaderPatcher *patcher_ = nullptr;
-    SceGxmDepthStencilSurface depth_;
+    SceGxmDepthStencilSurface depth_, between_depth_;
     Screen screens_[SURFACES];
     std::unordered_map<uint64_t, Bound> surface_bound_;
     bool surfaces_failed_ = false, snapshot_valid_ = false;
@@ -5108,6 +6190,38 @@ private:
     int snapshot_of_ = -1;
     uint64_t arena_serial_ = 0;
     int open_ = -1, shown_ = 0;
+    const bool solid_ = !getenv("KF4_VITA_SOLID") || atoi(getenv("KF4_VITA_SOLID")) != 0; // (solid_of)
+    // (pictures between: the comment at T_VERTEX)
+    bool between_on_ = false;
+    int prim_arenas_ = 3;
+    Screen between_[2], spare_;       // the buffers the pictures between are drawn into, in turn; the game's frames' spare
+    SceGxmSyncObject *flip_sync_[2] = {nullptr, nullptr};
+    uint32_t flips_ = 0;
+    int on_display_phys_ = 0;         // the buffer last queued for the screen (on_screen's index)
+    int between_ready_ = -1;          // the picture (between_'s index) drawn at the last vblank, to be shown at this one
+    int between_last_ = 0;
+    uint64_t between_frames_ = 0, between_off_until_ = 0, between_behind_from_ = 0; // (in moving frames)
+    uint64_t pace_last_ = 0, pace_sum_ = 0, slow_until_ = 0, slow_rest_ = 300;
+    uint32_t slow_tried_ = 0;
+    bool pace_was_active_ = true, pace_was_slow_ = false;
+    bool tape_live_ = false;          // the frame's draws are kept (said at its first scene)
+    uint32_t pace_count_ = 0;
+    uint32_t between_behind_count_ = 0;
+    uint32_t between_serial_ = 0;     // the last picture's, which the chip writes at BETWEEN_NOTIFY when it is drawn
+    bool between_reads_[PRIM_ARENAS] = {}; // the primitives' memories the last pictures read
+    uint32_t between_read_serial_[PRIM_ARENAS] = {}; // ... and the last picture that read each
+    uint32_t arena_gen_[PRIM_ARENAS] = {}; // how many times each was started again
+    std::vector<uint32_t> tape_;      // the frame's
+    std::vector<std::pair<int, uint32_t>> tape_arenas_; // the primitives' memories it reads, each with its arena_gen_
+    int tape_slot_ = -1;              // the screen's buffer the frame is drawn into
+    bool tape_open_ = false;          // the scene that is open is that buffer's: what the chip is told is kept
+    bool tape_done_ = true;           // the frame is over (its picture drawn or not): the next scene starts another
+    bool tape_bad_ = false;           // something in the frame the tape cannot draw again
+    uint32_t tape_pause_ = 0;         // (bits) draws of the frame alone: 1 the questions to the chip, 2 the near cut's pieces
+    uint32_t tape_moves_ = 0, tape_serial_ = 0xFFFFFFFFu;
+    std::vector<TapeCamera> tape_cams_, prev_cams_; // this frame's cameras by index, and the frame before's
+    uint32_t cams_serial_ = 0xFFFFFFFFu, cams_moving_ = 0;
+    bool prev_cams_ok_ = false, cams_cut_ = false;
     uint64_t clock_ = 0, scene_serial_ = 0;
     Arena meshes_arena_, textures_arena_, pictures_, prims_[PRIM_ARENAS];
     uint32_t reset_waits_ = 0;

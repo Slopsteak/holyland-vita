@@ -34,6 +34,7 @@ enum {
     ST_TEXW,     /* TEX0 written: the palette it loads, named */
     ST_PLANES,   /* the view's planes, made or found unchanged */
     ST_SURFACE,  /* the buffer a draw goes into, found */
+    ST_BETWEEN,  /* a picture between two frames, drawn from the frame's kept draws (--frame-rate 60) */
     ST_COUNT
 };
 

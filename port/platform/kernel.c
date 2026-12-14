@@ -453,7 +453,7 @@ static void wait_reading_mouse(double until) {
         if (rest <= 0) {
             return;
         }
-        if (port_frame_interp()) {
+        if (port_interp_packets()) {
             port_controls_sample_mouse();
             rest = rest < 0.0005 ? rest : 0.0005;
         }
@@ -615,7 +615,7 @@ static void vblank_start(void) {
 
 /* Moves EE time on to `until`, raising the vblank and timer interrupts it passes, in their order. */
 static void advance_to(uint64_t until) {
-    if (port_frame_interp()) {
+    if (port_interp_packets()) {
         /* (--frame-rate above 60) a picture between two vblanks that is due while the game works */
         uint32_t mode = port_host_float_begin();
 

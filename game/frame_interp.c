@@ -155,8 +155,14 @@ void FrameInterp_EndWorld(void) {
    the other). Triangles cut for the wider window and not for the screen are wholly beyond one side of the screen, so
    the frame shown is the PS2's. */
 void ModelScreen_CutWindow(s32 window[4]) {
+#ifdef __vita__
+    /* (the Vita's renderer has the chip cut the mesh's own triangles in a picture between, and leaves the pieces out
+       of it: vita_gs.cpp's frame_mark) */
+    s32 more_x = 0, more_y = 0;
+#else
     s32 more_x = port_frame_interp() ? 0x2800 : 0; /* 640 pixels */
     s32 more_y = port_frame_interp() ? 0x1C00 : 0; /* 448 */
+#endif
 
     window[0] = 0x6C00 - more_x;
     window[1] = 0x9400 + more_x;

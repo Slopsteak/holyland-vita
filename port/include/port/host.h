@@ -247,6 +247,14 @@ float port_attack_tracking_scale(void);
    PORT_FRAME_INTERP_, bits 0-31 its value (a float's bits, or the header). The GS front end draws the
    frame again for each picture between, everything moved to that picture's time. */
 int port_frame_interp(void);
+/* 1 while they are made from the game's packets kept and sent again (port/platform/frame_interp.c): every renderer
+   but the PS Vita's, which keeps what it told its chip (port/gs/vita/vita_gs.cpp, "A picture between") and has no use
+   for the packets, their numbering or the mouse's readings between vblanks */
+#ifdef __vita__
+#define port_interp_packets() 0
+#else
+#define port_interp_packets() port_frame_interp()
+#endif
 #define PORT_GS_REG_FRAME_INTERP 0x7D
 #define PORT_GS_REG_REPLAY_UPLOAD 0x7C /* (port/platform/frame_interp.c to the renderer) */
 #define PORT_FRAME_INTERP_HEADER 0  /* last: projection | mode << 8 (GameLoop_SetCameraMatrices'), or _END */

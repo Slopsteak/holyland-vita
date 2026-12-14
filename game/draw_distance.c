@@ -65,7 +65,14 @@ f32 DrawDistance_FarZ(f32 farz) {
 /* a map record wholly behind the player, its flags (MapDrawRecord.flags): drawn too (into the draw lists, not in
    view), for the pictures between; never a mirror (flags 2) or rippled water (0x200) */
 int DrawDistance_KeepBehind(s32 flags) {
+#ifdef __vita__
+    /* (a Vita's pictures between are half a frame's turn of the pad from the frame, never a mouse's quarter turn: what
+       is behind the player stays out of the draw lists, which the Vita has no time for) */
+    (void)flags;
+    return 0;
+#else
     return port_frame_interp() && !(flags & 0x202);
+#endif
 }
 
 /* The map records drawn behind the player this frame (DrawDistance_KeepBehind's), so that their map objects are drawn

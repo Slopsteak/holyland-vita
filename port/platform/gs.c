@@ -838,7 +838,7 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
     if (port_gs_capture_recording) {
         port_gs_capture_gif(path, data, bytes);
     }
-    if (port_frame_interp() && backend) {
+    if (port_interp_packets() && backend) {
         port_interp_keep(path, data, bytes); /* --frame-rate 60 (port/platform/frame_interp.c) */
     }
     if (port_whole_fields() && backend && !have_vita) { /* (not the Vita's renderer: it has no use for the copy) */
@@ -899,7 +899,7 @@ void port_gs_registers(const void *packet, size_t bytes) {
     uint64_t *q = (uint64_t *)packet;
     size_t count = bytes / 16 - 1, i;
     int squeeze = port_widescreen();
-    int plain = have_vita && !port_gs_capture_recording && !port_frame_interp() && p->left == 0;
+    int plain = have_vita && !port_gs_capture_recording && !port_interp_packets() && p->left == 0;
 
     for (i = 0; plain && i < count; i++) {
         uint32_t reg = (uint32_t)(q[i * 2 + 3] & 0xFF);
@@ -1268,7 +1268,8 @@ void port_gs_glyph_device_changed(void) {
 
 int port_gs_native_draws_now(void) {
     /* (the PC renderer moves them only in its own pictures between: frame_interp.c's CPU way cannot) */
-    return port_frame_rate_hz() <= 30 || port_interp_on_gpu();
+    /* (and the Vita's renderer keeps what it drew of them, in its own: vita_gs.cpp, "A picture between") */
+    return have_vita || port_frame_rate_hz() <= 30 || port_interp_on_gpu();
 }
 
 int port_native_clips(void) {
@@ -1548,7 +1549,7 @@ void port_gs_run_vsync(void) {
         gsr_set_present_scale(w, h, port_video_sharpen());
     }
 #endif
-    if (port_frame_interp()) {
+    if (port_interp_packets()) {
         /* the game's frame drawn again into the buffer shown, for the pictures between: at this vblank's
            start when the vblank's own picture is one (the second vblank of a game frame), and after it
            (frame rates above 60) */

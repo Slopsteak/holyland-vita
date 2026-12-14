@@ -648,6 +648,85 @@ fetched 0.8, and twenty smaller ones. Not done on the game's thread: the sum's 1
 writers said what they wrote (`Model_SetTexture`, `Model_SetPrimBits`, `Model_SetAlphaBlend`, `Model_SetVertexColour`,
 `Model_SetBlockGsWords`, `Model_SetUvsFromScreen`: in `patches32/`).
 
+### Pictures between the game's frames (2026-12-14)
+
+The game makes 30 frames a second. With `--frame-rate 60` (a line of `args.txt`) the Vita shows a picture between each
+two: the newer frame's draws again, with the camera halfway back to the frame before's. Without the option none of
+this runs and a frame is drawn as before. It is the PC's idea ("Concepts that span files" in `CLAUDE.md`) made another
+way: the PC keeps the game's packets and moves their vertices, which a Vita has no time for (`port_interp_packets()`
+is 0 there, so the game's thread and VIF1 work as at 30).
+
+- **The draws kept.** While a screen's scene is drawn, each call to the chip is also written to a list of words (the
+  programs, the uniforms' values, the textures, the vertex streams, the stencil and depth set-ups, the draw calls:
+  `tape_*` in `vita_gs.cpp`), about 40 KB a frame at map 9 and 320 KB at map 0. The vertices and the indices are the
+  frame's own, still in memory. A draw of the world also keeps where its matrix is in the list.
+- **The picture.** At the first vblank after the frame's packets the list is played into a buffer of its own with each
+  world matrix times the move from this frame's camera to the camera halfway (`interp_camera_between`: the PC's code;
+  a camera that jumped makes no picture). It is shown at the next vblank and the game's frame at the one after, so
+  what the player sees is one vblank later than at 30.
+- **What moves and what does not.** The map's meshes and the skinned models move with the camera. Their own motion
+  (a creature's step, a door) is the newer frame's. The interface, the game's 2D primitives, the effects' own pictures
+  and the small buffers the game draws into (the reflection, the textures that scroll) are the newer frame's as they
+  are. The pieces the game marks as of one frame only and the questions asked of the chip (the water's) are left out.
+- **Out of view.** A mesh is left out only when it is out of this frame's view and the frame before's.
+- **The screen's turns.** In this mode the renderer does not give the chip's sync objects to its scenes: a game's frame
+  begun in a buffer that is still on the screen would wait for it, 9 to 12 ms a vblank when first measured. It counts
+  itself which buffers are on the screen or queued, shows them through two sync objects of its own, and begins such a
+  frame in a spare buffer, with the buffer's old pixels copied in as the scene's first draw (the game leaves some
+  pixels as they were: the first row, cracks between meshes). The chip draws that copy only where nothing solid
+  covers it; a run shows no cost.
+- **When there is no time.** A picture is not made when the screen is two buffers behind (the chip is late); four of
+  those in 64 frames and none are made for 240 vblanks. When 60 vblanks take over 2.5% longer than the PS2's twice in
+  a row, none are made for 300 vblanks, then 600 and so on up to 1800 if the next try is slow at once
+  (`between_pace`). While none are made nothing is kept either. So a heavy place plays at 30 as it would without the
+  option, after about two seconds in which the option cost it speed.
+
+Two things found on the way cost the chip more than the picture's triangles, and the first is now gone at 30 too:
+
+- **The walls were blended.** The game draws nearly all of a map with blending on and an alpha of 1. The chip cannot
+  leave out what is behind a blended draw, so every wall behind a wall was drawn in full: 5 ms of the chip's time for a
+  picture at map 9, and 0.5 ms now. A run of a map's mesh whose vertices' alphas are all 0x80 and over, with the plain "source over" blend, no
+  fixed alpha and no alpha from its texture, is now drawn with no blend (`solid_of`; `KF4_VITA_SOLID=0` for the old
+  way). The pixels are the same: 40 maps' pictures on the Vita. `--stats` counts the runs made solid and, by reason,
+  the ones left blended (at map 0 half the world's triangles: an alpha under 0x80 at a vertex, or a texture's).
+- **A scene that draws anything costs about 3 ms before its first triangle**, for the depth and stencil read and written
+  for every tile. The pictures between have a depth buffer of their own that is neither read nor kept (1.5 ms for
+  the first draw in place of 3.9). The game's frames need theirs kept from scene to scene, and a frame is several
+  scenes (one more each time the game draws into a small buffer and comes back).
+
+| the chip's time for one picture between at map 9 (`KF4_VITA_BETWEEN_PROFILE=N`) | ms |
+| --- | --- |
+| no draws | 0.9 |
+| the first draw (the bars beside the frame), the frames' depth buffer | 3.9 |
+| the first draw, its own depth buffer | 1.5 |
+| a whole picture before these, in the same walk | 10.8 to 18.7 |
+| all 98 draws now | 8.1 |
+
+Measured at the game's real speed, 1300 vblanks of a pad file that walks and turns (ms a vblank over three
+stretches of 300; 16.68 is full speed):
+
+| map | at 30 | with `--frame-rate 60` | pictures between made, of about 500 frames |
+| --- | --- | --- | --- |
+| 9 | 16.67 16.70 16.66 | 16.66 16.80 16.58 | 246 (two rests for a late chip, in the view of the fire) |
+| 110 | 16.62 17.28 16.09 | 16.08 18.70 16.40 | 228 (two rests for a slow game) |
+| 0 | 18.20 19.76 17.00 | 20.40 21.34 17.17 | 61 (it is under full speed without them) |
+
+So a place that runs at full speed with time to spare gets 60 pictures a second, and a place that does not gets 30
+after a slow two seconds. Map 0 has to be faster at 30 before the option is of use there.
+
+Checked: with the option off, 40 maps' pictures on the Vita and the VU1's cycles and PATH1's hash are the build
+before's. With it on (`KF4_VITA_BETWEEN_ALWAYS=1`, a picture between whatever the pace), the game's own frames at 14
+vblanks of the pad file's walk are the same bytes as with it off, at maps 9 and 110. Pictures between were looked at
+at map 9 (`KF4_VITA_BETWEEN_DUMP=1` makes `--dump-frames` take the picture on the screen): each is whole and differs
+less from the frames on its two sides than they do from each other. Not checked: a picture between by eye for a
+whole play of a map, and what a creature's own motion looks like at 60.
+
+Switches, all tests': `KF4_VITA_BETWEEN=0` (no pictures with the option on), `KF4_VITA_BETWEEN_ALWAYS=1`,
+`KF4_VITA_BETWEEN_COPY=0` (a frame begun in the spare buffer without the old pixels), `KF4_VITA_BETWEEN_LOG=N` (the
+cameras and the pace), `KF4_VITA_BETWEEN_PROFILE=N` and `KF4_VITA_GPU_TIME=1` (the chip's time), `KF4_VITA_BETWEEN_DUMP=1`,
+`KF4_VITA_BETWEEN_PIECES=1` (the one-frame pieces kept), `KF4_VITA_BETWEEN_EMPTY=1` (a picture of no draws),
+`KF4_VITA_SCENES=N` (the chip's scenes a frame: 8 with the option, 2 without).
+
 ### Crash dumps
 
 A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,

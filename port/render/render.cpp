@@ -552,6 +552,9 @@ uint64_t hash_bytes(const uint8_t *p, size_t n) {
     };
     size_t i = 0;
     for (; i + 32 <= n; i += 32) {
+        // (a block is hashed one frame in 8 and is megabytes from the one before: its lines are asked for four ahead,
+        // which runs on into the part's next block)
+        __builtin_prefetch(p + i + 128);
         take(p + i);
     }
     if (i < n) {
@@ -601,22 +604,106 @@ std::unordered_map<uint32_t, CacheEntry> cache;
 // A look-up of one block costs a Vita 2.6 us (1.1 us with all of it in the cache), and a map's frame asks for
 // 4600: 5.9 ms of the 26 its game thread took for a vblank at map 9. So a part's list of meshes is kept, with a
 // sum of its blocks' first 0x80 bytes (each block's size, and the GS words the game's code writes: Model_SetTexture,
-// Model_SetBlockGsWords, Model_SetPrimBits). The list is given again without a look-up while that sum is the same,
-// but the blocks are looked up (and so hashed whole, as on every other host) one frame in 8, at the first call
-// after any mesh of the list ended, and at every call for 64 frames after a look-up gave another mesh than the
-// list had (a block that changes every frame, the water's, is then always looked up). So a change outside those
-// first bytes of a block that was still shows up to 8 frames late: NOT exact, unlike every other host.
-// KF4_ND_LISTS=0 looks every block up at every call.
+// Model_SetBlockGsWords, Model_SetPrimBits). The list is given again without more while that sum is the same,
+// but the blocks are hashed whole, as on every other host, one frame in 8, at the first call after any mesh of the
+// list ended, and at every call for 64 frames after a block gave another mesh than the list had (a block that
+// changes every frame, the water's, is then always hashed). So a change outside those first bytes of a block that
+// was still shows up to 8 frames late: NOT exact, unlike every other host. KF4_ND_LISTS=0 looks every block up at
+// every call.
+//
+// The list keeps each block's place and hash (2026-12-13: the sum and the look-ups were 6.2 of the game thread's
+// 18.3 ms a vblank at map 0). With the places the sum does not have to read a block's size to find the next, so the
+// next blocks' lines are asked for while this one is summed (a block is 600 bytes on average: every header is a
+// line a Vita has to fetch). With the hashes a block that hashes as it did is the mesh it was, with no look-up in
+// the cache: that is the cache's own test (CacheEntry::gen), and what else the cache tests ends the mesh
+// (mesh_ended), which the list sees. The cache is asked all the same every list_asks frames, which is what keeps a
+// mesh in use from its sweep (rd_begin_frame sets it: a third of the frames a mesh not asked for stays). A look-up is
+// 6 us a block on a Vita, of which the hash is one.
+uint32_t list_asks = 200;
+struct PartBlock {
+    RdMesh id;
+    uint32_t gen;    // its bytes' hash folded, as the cache has it
+    uint32_t offset; // from the part's first block
+};
 struct PartList {
     bool used = false;
     uint32_t key = 0, count = 0, format = 0, sum = 0, program = 0;
-    uint32_t checked = 0; // the frame its blocks were last looked up in
-    uint32_t changed = 0; // the frame a look-up last gave another mesh than it had
-    uint32_t stamp = 0;   // mesh_stamp then
-    std::vector<RdMesh> ids;
+    uint32_t checked = 0;   // the frame its blocks were last hashed in
+    uint32_t changed = 0;   // the frame a block last gave another mesh than the list had
+    uint32_t stamp = 0;     // mesh_stamp when its meshes were last known to be the cache's
+    uint32_t looked_up = 0; // the frame its blocks were last all looked up in the cache
+    std::vector<PartBlock> blocks;
 };
-constexpr uint32_t PART_LISTS = 4096, ENDED_STAMPS = 16384;
+// The sum of a block's first 0x80 bytes (fewer for a block smaller than that), four steps of the hash's own kind
+struct PartSum {
+    uint64x2_t a0 = vdupq_n_u64(0x9E3779B97F4A7C15ull), a1 = vdupq_n_u64(0xC2B2AE3D27D4EB4Full);
+    uint32x4_t k0 = vcombine_u32(vcreate_u32(0x23A44BBEB8FE6C39ull), vcreate_u32(0xF721AD1C7C01812Cull));
+    uint32x4_t k1 = vcombine_u32(vcreate_u32(0x839097DBDED46DE9ull), vcreate_u32(0xB7B3671F7240A4A4ull));
+    inline void take(const uint8_t *at) {
+        const uint32x4_t step = vcombine_u32(vcreate_u32(0x85EBCA779E3779B1ull), vcreate_u32(0x27D4EB2FC2B2AE3Dull));
+        uint32x4_t d0 = vreinterpretq_u32_u8(vld1q_u8(at)), d1 = vreinterpretq_u32_u8(vld1q_u8(at + 16));
+        uint64x2_t x0 = vreinterpretq_u64_u32(veorq_u32(d0, k0)), x1 = vreinterpretq_u64_u32(veorq_u32(d1, k1));
+        a0 = vaddq_u64(a0, vreinterpretq_u64_u32(vrev64q_u32(d0)));
+        a1 = vaddq_u64(a1, vreinterpretq_u64_u32(vrev64q_u32(d1)));
+        a0 = vmlal_u32(a0, vmovn_u64(x0), vshrn_n_u64(x0, 32));
+        a1 = vmlal_u32(a1, vmovn_u64(x1), vshrn_n_u64(x1, 32));
+        k0 = vaddq_u32(k0, step);
+        k1 = vaddq_u32(k1, step);
+    }
+    inline void block(const uint8_t *at, uint32_t qwc) {
+        if (qwc >= 7) {
+            take(at);
+            take(at + 32);
+            take(at + 64);
+            take(at + 96);
+        } else {
+            uint8_t small[128] = {0};
+            memcpy(small, at, size_t(qwc + 1) * 16);
+            take(small);
+            take(small + 32);
+            take(small + 64);
+            take(small + 96);
+        }
+    }
+    inline uint32_t folded() const {
+        uint64_t lanes[4];
+        vst1q_u64(lanes, a0);
+        vst1q_u64(lanes + 2, a1);
+        uint64_t h = 0x9E3779B97F4A7C15ull;
+        for (uint64_t lane : lanes) {
+            h = (h ^ lane) * 0xFF51AFD7ED558CCDull;
+            h ^= h >> 32;
+        }
+        return uint32_t(h);
+    }
+};
+// (the lines of a block's first 0x80 bytes: a line is 32 bytes and a block starts on any 16)
+inline void part_ask_for(const uint8_t *at) {
+    __builtin_prefetch(at);
+    __builtin_prefetch(at + 32);
+    __builtin_prefetch(at + 64);
+    __builtin_prefetch(at + 96);
+    __builtin_prefetch(at + 127);
+}
+constexpr uint32_t PART_LISTS = 8192, ENDED_STAMPS = 16384;
 std::vector<PartList> part_lists(PART_LISTS);
+// A part's list is one of the two at its place: its own if one is, else the one not hashed for longer. (With one
+// list a place, two parts of a map that shared it took it from each other at every call, and a list taken is every
+// block looked up: a third of the look-ups at map 0.)
+inline PartList *part_list(uint32_t key, uint32_t count, uint32_t format) {
+    const uint32_t at = (((key >> 4) * 2654435761u + format * 0x9E3779B1u) >> 19) & ~1u;
+    PartList *a = &part_lists[at], *b = a + 1;
+    if (a->used && a->key == key && a->count == count && a->format == format) {
+        return a;
+    }
+    if (b->used && b->key == key && b->count == count && b->format == format) {
+        return b;
+    }
+    if (!a->used || !b->used) {
+        return a->used ? b : a;
+    }
+    return int32_t(a->checked - b->checked) <= 0 ? a : b;
+}
 // a mesh id that ended (parsed again, or not asked for in 600 frames) stamps its place: a list with an id whose
 // place was stamped after the list was checked looks its blocks up again (another id of that place may have ended)
 std::vector<uint32_t> ended_stamps(ENDED_STAMPS);
@@ -767,19 +854,20 @@ std::atomic<uint64_t> drawn{0}; // rd_draw's calls (rd_capture_poll looks for ne
 
 } // namespace
 
-extern "C" RdMesh rd_mesh_from_block(const void *block, uint32_t qwords, uint32_t key, uint32_t gen, RdVertexFormat fmt) {
-    const uint8_t *bytes = static_cast<const uint8_t *>(block);
-    uint32_t want = gen;
-    if (gen == RD_GEN_HASH) {
-        auto t0 = dump.file() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
-        uint64_t h = hash_bytes(bytes, size_t(qwords) * 16);
-        want = uint32_t(h ^ (h >> 32)) | 1u;
-        rd_stats.hash_bytes += uint64_t(qwords) * 16;
-        if (dump.f) { // (KF4_ND_DUMP)
-            dump.hash_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
-            dump.hashed += uint64_t(qwords) * 16;
-        }
+// The gen of a block asked for with RD_GEN_HASH: its bytes' hash folded
+static uint32_t gen_of_block(const uint8_t *bytes, uint32_t qwords) {
+    auto t0 = dump.file() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    uint64_t h = hash_bytes(bytes, size_t(qwords) * 16);
+    rd_stats.hash_bytes += uint64_t(qwords) * 16;
+    if (dump.f) { // (KF4_ND_DUMP)
+        dump.hash_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        dump.hashed += uint64_t(qwords) * 16;
     }
+    return uint32_t(h ^ (h >> 32)) | 1u;
+}
+
+// rd_mesh_from_block with the gen worked out
+static RdMesh mesh_from_block(const uint8_t *bytes, uint32_t qwords, uint32_t key, uint32_t want, RdVertexFormat fmt) {
     auto it = cache.find(key);
     bool hit = it != cache.end() && it->second.gen == want && !it->second.touched && it->second.format == uint32_t(fmt);
     if (dump.f && !hit) { // (KF4_ND_DUMP)
@@ -841,6 +929,11 @@ extern "C" RdMesh rd_mesh_from_block(const void *block, uint32_t qwords, uint32_
     return mesh->id;
 }
 
+extern "C" RdMesh rd_mesh_from_block(const void *block, uint32_t qwords, uint32_t key, uint32_t gen, RdVertexFormat fmt) {
+    const uint8_t *bytes = static_cast<const uint8_t *>(block);
+    return mesh_from_block(bytes, qwords, key, gen == RD_GEN_HASH ? gen_of_block(bytes, qwords) : gen, fmt);
+}
+
 extern "C" int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t key, RdVertexFormat fmt, RdMesh *meshes,
                                      uint32_t *program) {
     const uint8_t *block = static_cast<const uint8_t *>(first);
@@ -850,38 +943,107 @@ extern "C" int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t
     uint32_t sum = 0;
     bool known = false;
     if (lists && count != 0) {
-        // (two sums side by side: a multiply waits for the one before it)
-        uint32_t a = 0x9E3779B9u, b = 0x85EBCA6Bu;
-        const uint8_t *at = block;
-        for (uint32_t j = 0; j < count; j++) {
-            uint32_t words[32];
-            uint32_t qwc;
-            memcpy(&qwc, at, 4);
-            qwc &= 0xFFFF;
-            const uint32_t n = std::min<uint32_t>((qwc + 1) * 4, 32);
-            memcpy(words, at, n * 4);
-            for (uint32_t i = 0; i + 1 < n; i += 2) {
-                a = (a ^ words[i]) * 0x01000193u;
-                b = (b ^ words[i + 1]) * 0x01000193u;
-            }
-            at += size_t(qwc + 1) * 16;
-        }
-        sum = a ^ (b << 16 | b >> 16);
-        list = &part_lists[((key >> 4) * 2654435761u + uint32_t(fmt) * 0x9E3779B1u) >> 20];
+        list = part_list(key, count, uint32_t(fmt));
         known = list->used && list->key == key && list->count == count && list->format == uint32_t(fmt);
-        if (known && list->sum == sum && frame_count - list->changed > 64 && frame_count - list->checked < 16 &&
-            (list->checked == frame_count || ((frame_count + (key >> 4)) & 7) != 0)) {
-            bool live = true;
-            for (uint32_t j = 0; j < count && live; j++) {
-                live = int32_t(ended_stamps[list->ids[j] % ENDED_STAMPS] - list->stamp) <= 0;
+        // the sum, by the places the list has while each block is as long as it was, else by each block's size
+        PartSum summed;
+        bool placed = known;
+        if (known) {
+            const PartBlock *b = list->blocks.data();
+            const uint32_t ahead = 3;
+            for (uint32_t j = 0; j < ahead && j < count; j++) {
+                part_ask_for(block + b[j].offset);
             }
-            if (live) {
-                memcpy(meshes, list->ids.data(), size_t(count) * sizeof(RdMesh));
+            for (uint32_t j = 0; j < count; j++) {
+                const uint8_t *at = block + b[j].offset;
+                if (j + ahead < count) {
+                    part_ask_for(block + b[j + ahead].offset);
+                }
+                uint32_t qwc;
+                memcpy(&qwc, at, 4);
+                qwc &= 0xFFFF;
+                if (j + 1 < count && b[j + 1].offset != b[j].offset + (qwc + 1) * 16) {
+                    placed = false; // (a block of another length: the places after it are not these)
+                    break;
+                }
+                summed.block(at, qwc);
+            }
+        }
+        if (!placed) {
+            summed = PartSum();
+            const uint8_t *at = block;
+            for (uint32_t j = 0; j < count; j++) {
+                uint32_t qwc;
+                memcpy(&qwc, at, 4);
+                qwc &= 0xFFFF;
+                summed.block(at, qwc);
+                at += size_t(qwc + 1) * 16;
+            }
+        }
+        sum = summed.folded();
+        if (placed) {
+            // are the list's meshes still the cache's? (none ended since they were last known to be)
+            PartBlock *b = list->blocks.data();
+            bool live = list->stamp == mesh_stamp;
+            if (!live) {
+                live = true;
+                for (uint32_t j = 0; j < count && live; j++) {
+                    live = int32_t(ended_stamps[b[j].id % ENDED_STAMPS] - list->stamp) <= 0;
+                }
+                if (live) {
+                    list->stamp = mesh_stamp;
+                }
+            }
+            if (live && list->sum == sum && frame_count - list->changed > 64 && frame_count - list->checked < 16 &&
+                (list->checked == frame_count || ((frame_count + (key >> 4)) & 7) != 0)) {
+                for (uint32_t j = 0; j < count; j++) {
+                    meshes[j] = b[j].id;
+                }
                 *program = list->program;
                 rd_stats.mesh_hits += count;
                 return 1;
             }
+            if (live && frame_count - list->looked_up < list_asks) {
+                // each block hashed: one that hashes as it did is the mesh it was, another is looked up
+                bool same = true;
+                for (uint32_t j = 0; j < count; j++) {
+                    const uint8_t *at = block + b[j].offset;
+                    uint32_t qwc;
+                    memcpy(&qwc, at, 4);
+                    qwc &= 0xFFFF;
+                    const uint32_t gen = gen_of_block(at + 0x10, qwc);
+                    if (gen == b[j].gen) {
+                        meshes[j] = b[j].id;
+                        rd_stats.mesh_hits++;
+                        continue;
+                    }
+                    // (this ends the block's old mesh and no other: the list's others are the cache's as before)
+                    meshes[j] = mesh_from_block(at + 0x10, qwc, key + b[j].offset, gen, fmt);
+                    if (meshes[j] == 0) {
+                        list->used = false;
+                        return 0;
+                    }
+                    same = same && meshes[j] == b[j].id;
+                    b[j].id = meshes[j];
+                    b[j].gen = gen;
+                    if (j == 0) {
+                        list->program = rd_mesh_program(meshes[0]);
+                    }
+                }
+                if (!same) {
+                    list->changed = frame_count;
+                }
+                list->sum = sum;
+                list->checked = frame_count;
+                list->stamp = mesh_stamp;
+                *program = list->program;
+                return 1;
+            }
         }
+    }
+    static std::vector<PartBlock> looked_up; // (the game's thread's alone)
+    if (list) {
+        looked_up.resize(count);
     }
 #endif
     const uint8_t *at = block;
@@ -889,7 +1051,16 @@ extern "C" int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t
         uint32_t qwc;
         memcpy(&qwc, at, 4);
         qwc &= 0xFFFF;
-        meshes[j] = rd_mesh_from_block(at + 0x10, qwc, key + uint32_t(at - block), RD_GEN_HASH, fmt);
+#ifdef __vita__
+        if (list) {
+            const uint32_t gen = gen_of_block(at + 0x10, qwc);
+            meshes[j] = mesh_from_block(at + 0x10, qwc, key + uint32_t(at - block), gen, fmt);
+            looked_up[j] = {meshes[j], gen, uint32_t(at - block)};
+        } else
+#endif
+        {
+            meshes[j] = rd_mesh_from_block(at + 0x10, qwc, key + uint32_t(at - block), RD_GEN_HASH, fmt);
+        }
         if (meshes[j] == 0) {
 #ifdef __vita__
             if (list) {
@@ -903,7 +1074,10 @@ extern "C" int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t
     *program = count ? rd_mesh_program(meshes[0]) : RD_PROGRAM_CONTINUE;
 #ifdef __vita__
     if (list) {
-        bool same = known && memcmp(list->ids.data(), meshes, size_t(count) * sizeof(RdMesh)) == 0;
+        bool same = known;
+        for (uint32_t j = 0; j < count && same; j++) {
+            same = list->blocks[j].id == meshes[j];
+        }
         if (!known) {
             list->changed = frame_count - 65; // (a list not kept before: taken as still)
         } else if (!same) {
@@ -916,8 +1090,9 @@ extern "C" int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t
         list->sum = sum;
         list->program = *program;
         list->checked = frame_count;
+        list->looked_up = frame_count;
         list->stamp = mesh_stamp;
-        list->ids.assign(meshes, meshes + count);
+        list->blocks.assign(looked_up.begin(), looked_up.end());
     }
 #endif
     return 1;
@@ -1049,9 +1224,20 @@ extern "C" uint64_t rd_begin_frame(void) {
     if (frame_count % 64 == 0) {
 #ifdef __vita__
         // (a Vita's heap is 112 MB for everything: past 8 MB of meshes, as after a change of map, only the last 96
-        // frames' stay. A list of parts is looked up again within 16 frames, so a mesh in use is never that old. On
+        // frames' stay. A part's list then asks the cache again within 40 frames, so a mesh in use is never that old. On
         // 2026-12-13 twelve maps loaded one after another held 25 MB of them, and the heap ran out.)
-        const uint64_t keep_frames = rd_stats.mesh_bytes > (8u << 20) ? 96 : 600;
+        const bool tight = rd_stats.mesh_bytes > (8u << 20);
+        const uint64_t keep_frames = tight ? 96 : 600;
+        if (tight && list_asks != 32) {
+            // (until now a part's list asked the cache for its meshes every 200 frames, with 8 for its turn: one
+            // asked for that lately may be in use, and counts as asked for now)
+            for (auto &e : cache) {
+                if (frame_count - e.second.frame <= 200 + 8) {
+                    e.second.frame = frame_count;
+                }
+            }
+        }
+        list_asks = tight ? 32 : 200;
 #else
         const uint64_t keep_frames = 600;
 #endif

@@ -623,12 +623,30 @@ are found in a small table (`mesh_by_id`). This is every host's code. Recording 
 vblank, beginning a frame from 0.9 to 0.04, and map 0 from 20.6 to 18.7 ms a vblank; 40 maps' pictures on the Vita
 and four on the Mac are the same.
 
-What is left at map 0 is both threads at once: the game's thread is at work 18.3 ms a vblank and the DMA thread waits
-for only 1.0. On the game's thread the sum and the look-ups are still 6.2 ms. They can be made cheaper as they are
-(a part's list keeping its blocks' places and cache entries, so that the headers are read side by side and a look-up
-is a hash and a comparison), or done without by having the game's own writers say so (`Model_SetTexture`,
-`Model_SetPrimBits`, `Model_SetAlphaBlend`, `Model_SetVertexColour`, `Model_SetBlockGsWords`, `Model_SetUvsFromScreen`:
-in `patches32/`, which would make a change from a writer not found show up to 8 frames late, as a vertex's does now).
+Then the sum and the look-ups, 6.2 ms a vblank, with nothing they catch given up (`PartList`, the Vita only):
+
+- A part's list keeps each block's place, so the sum does not read a block's size to find the next one and asks for
+  the lines of the blocks three ahead while it sums this one. The sum is four steps of the hash's kind in NEON.
+  3.9 to 1.5 ms a vblank.
+- The list keeps each block's hash. One frame in 8, as before, every block is hashed whole; one that hashes as it did
+  is the mesh it was, with no look-up in the cache, and one that does not is looked up alone. That is the cache's own
+  test, and what else the cache tests ends the mesh, which the list sees. The cache is asked all the same every 200
+  frames (every 32 with more than 8 MB of meshes held), which is what keeps a mesh in use from its sweep. A look-up is
+  6 us a block, of which the hash is one. The hash asks for its lines four ahead.
+- A list is one of two at its place (`part_list`). With one, two parts of a map that shared a place took it from each
+  other at every call, and a list taken is every block looked up: a third of map 0's look-ups.
+
+Hashing and looking up went from 2.3 to 0.7 ms a vblank, the record layer as a whole from 9.1 to 3.0, and map 0 from
+18.7 to 17.8 ms a vblank; maps 110 and 9 are at full speed with the game's thread asleep for 1.1 and 4.2 ms of a
+vblank. 40 maps' pictures on the Vita are the same, and the VU1's cycles and the PATH1 hash of those runs.
+
+Map 0 is now the DMA thread's again: it waits for work for 0.2 ms of a vblank's 17.8, and the game's thread waits for
+it (in the game's own loops on a channel, which the sampler counts as the game's code). Its 17.6 ms are, by stage:
+the native draws' tests for being out of view 2.2, the draw call 1.9, the set-up from the registers 1.4 and given to
+the chip 1.2, uniforms 1.4, register writes 1.1, VIF1 1.1, uploads and copies 1.4, naming uploads 0.8, the record
+fetched 0.8, and twenty smaller ones. Not done on the game's thread: the sum's 1.5 ms could go if the game's own
+writers said what they wrote (`Model_SetTexture`, `Model_SetPrimBits`, `Model_SetAlphaBlend`, `Model_SetVertexColour`,
+`Model_SetBlockGsWords`, `Model_SetUvsFromScreen`: in `patches32/`).
 
 ### Crash dumps
 

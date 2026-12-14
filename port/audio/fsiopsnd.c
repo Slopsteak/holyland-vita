@@ -19,6 +19,7 @@
    Behaviour the PS2 has and this keeps: the replies, including the IOP addresses the game is given
    (the driver's buffers sit where FSIOPSND's own did), and the retail bugs that the game reaches.
    Where the PS2 would hang (adsPreset, reached only by commands KF4 never sends), this does not. */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,7 @@
 #include "port/audio.h"
 #include "port/platform.h"
 #include "port/savestate.h"
+#include "port/thread_name.h"
 #include "sd.h"
 #include "sifdev.h"
 #include "sifrpc.h"
@@ -154,11 +156,164 @@ static uint8_t *se_stream(void) {
 
 /* ---- Files (ioman on cdrom0:) ---------------------------------------------------------------- */
 /* "cdrom0:\DATA\TITLE.ADS;1" (any device prefix) to the file on the disc */
+/* ---- Reading ahead -----------------------------------------------------------------------------------
+   A stream's ring is refilled from the disc when the SPU2 has read half of it: on the thread that renders the sound,
+   in the middle of rendering (ads_wakeup). A PC reads those 32 KB in microseconds; a PS Vita's memory card took 45 ms
+   over them a sector at a time, six times a second, and its sound output holds 5 ms: the title's music crackled.
+   So there (KF4_AUDIO_READ_AHEAD=1 anywhere, =0 for none) a thread reads what a file's next read will most likely ask
+   for, the same length on from where the last one ended, and file_read takes it from memory; and a file's first big
+   read is kept, since that is the start of the stream's body, which a looped stream goes back to. What is kept is
+   known by its place on the disc, so it is the disc's bytes whatever happened between. Not in the driver's state
+   (`w`): a save state has none of it. */
+#define AHEAD_MAX (256 * 1024)
+#define AHEAD_MIN 4096
+
+typedef struct {
+    uint32_t typical; /* the longest read of the file since it was opened */
+    /* the first big read */
+    uint32_t head_lsn, head_pos, head_len;
+    uint8_t *head;
+    /* (with ahead_lock) what is read ahead, and what is asked for or being read */
+    uint32_t have_lsn, have_pos, have_len, have_skip;
+    uint8_t *have;
+    uint32_t want_lsn, want_pos, want_len;
+    int want, busy;
+} Ahead;
+
+static Ahead ahead[2];
+static pthread_mutex_t ahead_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ahead_wake = PTHREAD_COND_INITIALIZER, ahead_done = PTHREAD_COND_INITIALIZER;
+static int ahead_state; /* 0: not asked yet, 1: on, -1: off */
+
+static void *ahead_thread(void *unused) {
+    uint8_t *work = malloc(AHEAD_MAX + 2 * DISC_SECTOR_SIZE);
+
+    (void)unused;
+    port_name_thread("sound stream reader");
+    pthread_mutex_lock(&ahead_lock);
+    for (;;) {
+        Ahead *a = ahead[0].want ? &ahead[0] : ahead[1].want ? &ahead[1] : NULL;
+        uint32_t lsn, pos, len, skip;
+        int ok;
+
+        if (a == NULL || work == NULL) {
+            pthread_cond_wait(&ahead_wake, &ahead_lock);
+            continue;
+        }
+        a->want = 0;
+        a->busy = 1;
+        lsn = a->want_lsn;
+        pos = a->want_pos;
+        len = a->want_len;
+        skip = pos % DISC_SECTOR_SIZE;
+        pthread_mutex_unlock(&ahead_lock);
+        ok = port_disc_read(lsn + pos / DISC_SECTOR_SIZE, (skip + len + DISC_SECTOR_SIZE - 1) / DISC_SECTOR_SIZE, work);
+        pthread_mutex_lock(&ahead_lock);
+        a->busy = 0;
+        if (ok) {
+            uint8_t *old = a->have;
+
+            a->have = work;
+            work = old != NULL ? old : malloc(AHEAD_MAX + 2 * DISC_SECTOR_SIZE);
+            a->have_lsn = lsn;
+            a->have_pos = pos;
+            a->have_len = len;
+            a->have_skip = skip;
+        }
+        pthread_cond_broadcast(&ahead_done);
+    }
+    return NULL;
+}
+
+static int ahead_on(void) {
+    if (ahead_state == 0) {
+        const char *asked = getenv("KF4_AUDIO_READ_AHEAD");
+        pthread_t thread;
+#ifdef __vita__
+        int on = asked == NULL || atoi(asked) != 0;
+#else
+        int on = asked != NULL && atoi(asked) != 0;
+#endif
+
+        ahead_state = -1;
+        if (on && pthread_create(&thread, NULL, ahead_thread, NULL) == 0) {
+            pthread_detach(thread);
+            ahead_state = 1;
+        }
+    }
+    return ahead_state > 0;
+}
+
+static int ahead_within(uint32_t lsn, uint32_t pos, uint32_t len, uint32_t of_lsn, uint32_t of_pos, uint32_t of_len) {
+    return of_len != 0 && lsn == of_lsn && pos >= of_pos && pos + len <= of_pos + of_len;
+}
+
+/* The file's next n bytes from what is kept; 0 when they are not there. Waits for a read of them that is under way. */
+static int ahead_take(int fd, const IopFile *f, uint8_t *out, uint32_t n) {
+    Ahead *a = &ahead[fd];
+    int taken = 0;
+
+    if (ahead_within(f->lsn, f->position, n, a->head_lsn, a->head_pos, a->head_len)) {
+        memcpy(out, a->head + (f->position - a->head_pos), n);
+        return 1;
+    }
+    pthread_mutex_lock(&ahead_lock);
+    while ((a->busy || a->want) && ahead_within(f->lsn, f->position, n, a->want_lsn, a->want_pos, a->want_len)) {
+        pthread_cond_wait(&ahead_done, &ahead_lock);
+    }
+    if (ahead_within(f->lsn, f->position, n, a->have_lsn, a->have_pos, a->have_len)) {
+        memcpy(out, a->have + a->have_skip + (f->position - a->have_pos), n);
+        taken = 1;
+    }
+    pthread_mutex_unlock(&ahead_lock);
+    return taken;
+}
+
+/* After a read of n bytes that ended at the file's position: the read was `out`; asks for the next. */
+static void ahead_ask(int fd, const IopFile *f, const uint8_t *out, uint32_t n) {
+    Ahead *a = &ahead[fd];
+    uint32_t len;
+
+    if (n >= AHEAD_MIN && n <= AHEAD_MAX && (a->head_len == 0 || a->head_lsn != f->lsn)) {
+        if (a->head == NULL) {
+            a->head = malloc(AHEAD_MAX);
+        }
+        if (a->head != NULL) {
+            memcpy(a->head, out, n);
+            a->head_lsn = f->lsn;
+            a->head_pos = f->position - n;
+            a->head_len = n;
+        }
+    }
+    if (n > a->typical) {
+        a->typical = n;
+    }
+    len = a->typical < f->size - f->position ? a->typical : f->size - f->position;
+    if (len > AHEAD_MAX) {
+        len = AHEAD_MAX;
+    }
+    if (len < AHEAD_MIN || ahead_within(f->lsn, f->position, len, a->head_lsn, a->head_pos, a->head_len)) {
+        return;
+    }
+    pthread_mutex_lock(&ahead_lock);
+    if (!ahead_within(f->lsn, f->position, len, a->have_lsn, a->have_pos, a->have_len) &&
+        !((a->busy || a->want) && ahead_within(f->lsn, f->position, len, a->want_lsn, a->want_pos, a->want_len))) {
+        a->want_lsn = f->lsn;
+        a->want_pos = f->position;
+        a->want_len = len;
+        a->want = 1;
+        pthread_cond_signal(&ahead_wake);
+    }
+    pthread_mutex_unlock(&ahead_lock);
+}
+
 static int file_open(int fd, const char *path) {
     IopFile *f = &w.files[fd];
     const char *colon = strchr(path, ':');
 
     memset(f, 0, sizeof(*f));
+    ahead[fd].typical = 0;
+    ahead[fd].head_len = 0;
     if (!port_disc_find(colon != NULL ? colon + 1 : path, &f->lsn, &f->size)) {
         port_event("FSIOPSND: no file %s on the disc", path);
         return -1;
@@ -190,6 +345,11 @@ static int file_read(int fd, void *dst, int n) {
     if ((uint32_t)n > f->size - f->position) {
         n = (int)(f->size - f->position);
     }
+    if (n > 0 && n <= AHEAD_MAX && ahead_on() && ahead_take(fd, f, out, (uint32_t)n)) {
+        f->position += (uint32_t)n;
+        ahead_ask(fd, f, out, (uint32_t)n);
+        return n;
+    }
     while (done < n) {
         uint32_t offset = f->position % DISC_SECTOR_SIZE;
         uint32_t chunk = DISC_SECTOR_SIZE - offset;
@@ -198,7 +358,13 @@ static int file_read(int fd, void *dst, int n) {
             chunk = (uint32_t)(n - done);
         }
         if (offset == 0 && chunk == DISC_SECTOR_SIZE) {
-            if (!port_disc_read(f->lsn + f->position / DISC_SECTOR_SIZE, 1, out + done)) {
+            /* the whole sectors in one read (a read is a call to the system each, 3 ms of a Vita's); if one of them
+               cannot be read, a sector at a time up to it, as before */
+            uint32_t sectors = (uint32_t)(n - done) / DISC_SECTOR_SIZE;
+
+            if (sectors > 1 && port_disc_read(f->lsn + f->position / DISC_SECTOR_SIZE, sectors, out + done)) {
+                chunk = sectors * DISC_SECTOR_SIZE;
+            } else if (!port_disc_read(f->lsn + f->position / DISC_SECTOR_SIZE, 1, out + done)) {
                 break;
             }
         } else {
@@ -209,6 +375,9 @@ static int file_read(int fd, void *dst, int n) {
         }
         f->position += chunk;
         done += (int)chunk;
+    }
+    if (done == n && n > 0 && n <= AHEAD_MAX && ahead_on()) {
+        ahead_ask(fd, f, out, (uint32_t)n);
     }
     return done;
 }

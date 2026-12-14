@@ -822,7 +822,29 @@ mended (`KF4_MOVIE_TIMES=1` prints a picture's time in the decoder, in the conve
 After: 16.7 ms a vblank from the movie's first to its last, its 2772 pictures in 5555 vblanks (92.6 s, the sound's
 length), no vblank over 100 ms after the start. Left: the DMA thread's 15 ms a picture on its own core (the upload
 named, kept and copied three times over: `known uploads`, the packet reader, the texture), and a picture's 24 ms or so
-of the game's thread out of 33. Not listened to yet with the sound on.
+of the game's thread out of 33.
+
+**The title's music full of noise, the movie's sound broken up.** Not the sound itself: `--audio-dump` on the Vita
+(what its thread hands the output, as made) is this computer's file sample for sample, moved in time. It was late: the
+output holds one buffer of 256 frames, 5.3 ms, and a buffer that comes after the one before it has played leaves a
+gap, a crackle. The sound thread now counts them (`[audio] of its N buffers ... came over 0.5 ms late`, and with
+`KF4_VITA_AUDIO_LATE=1` where its time went and each second's gaps; `KF4_VITA_AUDIO_SILENT=1` opens the output and
+gives it silence, so a run is paced as a played one and heard by nobody). Two causes:
+- *A stream's refill from the disc, inside the rendering.* The music is a stream (`fsiopsnd.c`'s ADS): when the SPU2
+  has read half of its ring, the other half is read from the disc, on the thread that renders, with the lock held,
+  a sector at a time: 16 calls to the system for 32 KB, 45 ms of a Vita's card, six times a second. On the title
+  screen 105 of 5766 buffers were late, 0.6 s of gaps in the music's 18 s. Now the whole sectors of a read are one
+  read (everywhere: the same bytes), and on a Vita a thread reads what a file's next read will ask for
+  ("Reading ahead"; `KF4_AUDIO_READ_AHEAD=1` anywhere, `=0` for none), with a file's first big read kept for a
+  stream's loop. 2 late buffers, 13 ms, both before the music starts.
+- *The sound thread waiting its turn.* A thread made with `pthread_create` starts at the lowest priority a program has
+  on a Vita (191; the game's own thread is above it), and during a movie three threads decode: 1026 of 19867 buffers
+  late, 5.7 s of gaps in the opening's 92. The sound thread now puts itself 32 above where it starts
+  (`KF4_VITA_AUDIO_PRIORITY=0`: left). It works a quarter to a third of the time (13.7 s of 36 walking map 0: the
+  SPU2's mixing is not cheap there) and sleeps in the output for the rest. The opening after: 2 late buffers, 17 ms,
+  before the movie; walking map 0 and 9: one of 2 ms.
+On this computer the sound file of the title and what follows it (66 s) is the same bytes before and after, with the
+reading ahead and without. Nobody has listened on the Vita yet.
 
 ### Crash dumps
 

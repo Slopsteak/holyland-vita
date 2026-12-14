@@ -980,6 +980,26 @@ int RotateThreadReadyQueue(int priority) {
         return -1;
     }
     /* a thread polling in a rotation loop lets EE time pass, so that its vblank comes */
+#ifdef __vita__
+    /* A movie's threads do nothing but turn like this, and their work between two turns takes no EE time at all: a
+       vblank comes after 19,000 turns, which a PC makes in a millisecond or two and then waits for the vblank's time
+       (vblank_start). A Vita took 380 ms over them with a picture to decode on the way, and the movie showed three
+       pictures a second. So there, while a movie plays, a vblank the host's clock says is due comes at the next turn.
+       (KF4_MOVIE_VBLANK_DUE=0: as on a PC) */
+    {
+        static int due_on = -1;
+
+        if (due_on < 0) {
+            const char *v = getenv("KF4_MOVIE_VBLANK_DUE");
+
+            due_on = v == NULL || atoi(v) != 0;
+        }
+        if (due_on && !port_options.fast && port_movie_playing() && next_vblank_start > ee_cycle + 256 &&
+            port_wall_seconds() >= pace_start_wall + host_seconds((double)next_vblank_start / (double)EE_BUS_HZ)) {
+            advance_to(next_vblank_start);
+        }
+    }
+#endif
     advance_to(ee_cycle + 256);
     for (id = 1; id < MAX_THREADS; id++) {
         Thread *t = &threads[id];

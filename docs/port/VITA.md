@@ -785,14 +785,44 @@ Four causes:
 Checked against this computer's pictures of the same vblanks (opening, the menu, closing, pause and back): the same
 but for the Vita's sharper scale, and this computer's one black frame as the menu opens, which the Vita does not have.
 
-**The movies, far too slow.** Measured, not yet mended. The opening (`KF4OP.PSS`, 86 MB) first stops the game for
-7.5 s: the player reads the whole file once for its sound before the first picture (`port_mpeg_load_pcm`), 7 s of it
-the card's at 12 MB a second. Then a picture takes 200 to 250 ms where 33 are there: `port/sdk/mpeg2.c` is a plain,
-exact decoder (a bit reader a byte at a time, an inverse DCT of 1024 multiplies a block, a prediction that asks its
-four cases at every pixel), and the picture's 1.1 MB then goes to the renderer as an upload named by its bytes. What
-it needs: the decoder's inner loops rewritten for this CPU (and its rows shared among the cores: a row of an MPEG-2
-picture is a slice of its own), the colours converted by NEON or by the chip, the picture given to the renderer
-without a hash, and the sound read as the movie goes.
+**The movies, at four pictures a second.** The opening (`KF4OP.PSS`, 86 MB, 2772 pictures) first stopped the game for
+7.5 s, then showed a picture every 380 ms where 33 are there, its sound long over before its end. Five causes, each
+mended (`KF4_MOVIE_TIMES=1` prints a picture's time in the decoder, in the conversion and outside them):
+- *The decoder.* `port/sdk/mpeg2.c` was a plain, exact one: a bit reader a byte at a time through a callback, an
+  inverse DCT of 1024 multiplies a block (64-bit in its columns), a prediction that asked its four cases at every
+  sample, coefficient tables of 256 KB looked up all over. 67 ms a picture. It is rewritten for speed with the same
+  pictures bit for bit: a picture's slices are gathered to memory first and read from there 32 bits at a time; the
+  tables are 5 KB each; the inverse DCT is the same sums in 22 multiplies a row of 8, in 32 bits, with a block of one
+  coefficient or one row done at once; the prediction and the samples' writing are NEON's (C beside each, the same
+  results). And a picture's slices are decoded on three threads (`mpeg2_set_runner`; libmpeg.c's "Threads",
+  `KF4_MOVIE_THREADS=N` anywhere, 3 on a Vita and 1 elsewhere): a slice is one row of macroblocks, it begins at a
+  start code with its predictions reset, and it writes its own rows. 12 to 16 ms a picture, 2.5 of them still the
+  stream's callback, a quadword at a time.
+  Checked against the first version (`git show bfc90095:port/sdk/mpeg2.c`) by a program that decodes a stream with
+  each and fingerprints every picture's three planes: the disc's three movies, 9432 pictures, are the same from the
+  old one, the new one, the new one on three threads and the new one without NEON, on this computer and (the first
+  300) built for a Cortex-A9; and the game's own pictures of the opening on this computer are the same files.
+  One thing found on the way: picture 1099 of the opening has a damaged macroblock (a coefficient's run goes past its
+  block's end), which the first version left half written, with what the buffer held before in the rest. The new one
+  does exactly that too (a macroblock's coefficients are read before any of it is written).
+- *The conversion to RGB*, 26 ms: NEON's (every luma and chroma value checked against the C), its rows shared among
+  the same threads. 4.2 ms.
+- *The vblank that never came.* The movie's threads do nothing but hand the CPU round (`RotateThreadReadyQueue`), each
+  turn worth 256 cycles of the EE's time, and their work takes none: a vblank is 19,000 turns. A PC makes those in a
+  millisecond and waits; a Vita, with a picture to decode on the way, took 380 ms. There, while a movie plays, a
+  vblank the clock says is due comes at the next turn (`KF4_MOVIE_VBLANK_DUE=0`: as on a PC).
+- *The game's thread waiting for each picture's upload*, 10 ms of the DMA thread for 1.1 MB: a transfer's end is told
+  at the first kernel call after its start, waited for if need be, so that it falls at the same place on every run.
+  While a movie plays on a Vita it is told when it has ended (`KF4_MOVIE_DMA_WAIT=1`: waited for), and the next
+  picture is decoded meanwhile: the movie's player is written for a transfer that takes time.
+- *The 7.5 s before the first picture*: the whole file read once for its sound (`port_mpeg_load_pcm`), 7 s of it the
+  card's. On a Vita a thread reads it as the movie plays, back after the first second of sound and kept ten seconds
+  in front of what is played (`port_mpeg_stream_pcm`; `KF4_MOVIE_PCM_STREAM=1` anywhere, `=0` on a Vita for the old
+  way). 0.14 s.
+After: 16.7 ms a vblank from the movie's first to its last, its 2772 pictures in 5555 vblanks (92.6 s, the sound's
+length), no vblank over 100 ms after the start. Left: the DMA thread's 15 ms a picture on its own core (the upload
+named, kept and copied three times over: `known uploads`, the packet reader, the texture), and a picture's 24 ms or so
+of the game's thread out of 33. Not listened to yet with the sound on.
 
 ### Crash dumps
 

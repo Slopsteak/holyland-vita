@@ -40,6 +40,7 @@
 #endif
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "port/host.h"
@@ -643,6 +644,19 @@ void port_dmac_wait(int channel) {
     }
 }
 
+#ifdef __vita__
+static int movie_ends_late(void) {
+    static int late = -1;
+
+    if (late < 0) {
+        const char *v = getenv("KF4_MOVIE_DMA_WAIT");
+
+        late = v == NULL || atoi(v) == 0;
+    }
+    return late && port_movie_playing();
+}
+#endif
+
 /* A channel's transfer takes no EE time, so it has ended by the first kernel call after its start:
    that is where its handler runs, whenever this thread gets to it. */
 uint32_t port_dmac_ends(uint32_t wanted) {
@@ -656,6 +670,16 @@ uint32_t port_dmac_ends(uint32_t wanted) {
         if (started == ends_reported[channel]) {
             continue;
         }
+#ifdef __vita__
+        /* A movie's picture is 1.1 MB for the GIF, 10 ms of the controller's thread on a Vita, and the game's thread
+           has the next picture to decode meanwhile: there the transfer's end is told when it has ended, at whichever
+           call that is, as on the PS2. (The movie's player is written for that: its handler lets a picture go, and
+           its vblank handler asks if the path is busy.) KF4_MOVIE_DMA_WAIT=1: waited for, as everywhere else. */
+        if ((wanted & (1u << channel)) && !port_options.fast && movie_ends_late() &&
+            __atomic_load_n(&ends[channel], __ATOMIC_ACQUIRE) < started) {
+            continue; /* (asked again at the next call) */
+        }
+#endif
         ends_reported[channel] = started;
         if (wanted & (1u << channel)) {
             if (__atomic_load_n(&ends[channel], __ATOMIC_ACQUIRE) < started) {

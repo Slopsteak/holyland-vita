@@ -58,4 +58,13 @@ void port_mpeg_set_linear_output(sceMpeg *mp, int linear);
 /* The disc movie's 48 kHz stereo PCM, in SPU2 input order. The caller owns the returned buffer. */
 uint8_t *port_mpeg_load_pcm(uint32_t lsn, uint32_t file_size, uint32_t *pcm_size);
 
+/* The same, read by a thread of its own as the movie plays: back once the first second of it is there (NULL if the
+   file has no such sound). `*have` is the count of its bytes read so far, which that thread moves on (read it as an
+   atomic); `played` is the count the sound has taken, which the reading keeps ten seconds in front of. The caller
+   owns the buffer, and frees it after port_mpeg_stream_pcm_end, which stops the thread.
+   (A PS Vita reads the whole of a movie's file in 7 s: port_mpeg_load_pcm is that long a black screen there.) */
+uint8_t *port_mpeg_stream_pcm(uint32_t lsn, uint32_t file_size, uint32_t *pcm_size, const uint32_t **have,
+                              const uint32_t *played);
+void port_mpeg_stream_pcm_end(void);
+
 #endif /* SCE_LIBMPEG_LIBMPEG_H */

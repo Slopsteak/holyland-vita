@@ -36,17 +36,38 @@ enum { MOVIE_PCM_BLOCK = 1024, MOVIE_PICTURES_PER_SECOND = 30 };
 static uint8_t *movie_pcm;
 static uint32_t movie_pcm_size;
 static uint32_t movie_pcm_next;
+/* the bytes of movie_pcm that are read: all of them, or (a PS Vita; KF4_MOVIE_PCM_STREAM=1 anywhere) what a thread
+   reading the file as the movie plays has got to (port_mpeg_stream_pcm) */
+static const uint32_t *movie_pcm_have = &movie_pcm_size;
+static int movie_pcm_streamed;
 static uint64_t movie_audio_start_frame;
 static int movie_audio_playing;
 static uint8_t movie_memin[2 * MOVIE_PCM_BLOCK];
 
 int port_movie_audio_load(uint32_t lsn, uint32_t file_size) {
-    movie_pcm = port_mpeg_load_pcm(lsn, file_size, &movie_pcm_size);
+    const char *asked = getenv("KF4_MOVIE_PCM_STREAM");
+#ifdef __vita__
+    int streamed = asked == NULL || atoi(asked) != 0;
+#else
+    int streamed = asked != NULL && atoi(asked) != 0;
+#endif
+
+    movie_pcm_next = 0;
+    movie_pcm_have = &movie_pcm_size;
+    movie_pcm_streamed = 0;
+    if (streamed) {
+        movie_pcm = port_mpeg_stream_pcm(lsn, file_size, &movie_pcm_size, &movie_pcm_have, &movie_pcm_next);
+        movie_pcm_streamed = movie_pcm != NULL;
+    } else {
+        movie_pcm = port_mpeg_load_pcm(lsn, file_size, &movie_pcm_size);
+    }
     if (movie_pcm == NULL) {
+        movie_pcm_have = &movie_pcm_size;
         port_event("movie: PCM preload unavailable, using the IOP stream");
         return 0;
     }
-    port_event("movie: preloaded %u bytes of PCM", movie_pcm_size);
+    port_event(movie_pcm_streamed ? "movie: %u bytes of PCM, read as the movie plays" : "movie: preloaded %u bytes of PCM",
+               movie_pcm_size);
     return 1;
 }
 
@@ -55,9 +76,12 @@ static void movie_audio_fill(int core, int half, void *user) {
 
     (void)core;
     (void)user;
-    if (movie_pcm_next < movie_pcm_size) {
+    /* (a block not read yet, which the reading's ten seconds in front keep from happening: silence, and the block
+       still to come) */
+    if (movie_pcm_next < movie_pcm_size &&
+        movie_pcm_next + MOVIE_PCM_BLOCK <= __atomic_load_n(movie_pcm_have, __ATOMIC_ACQUIRE)) {
         memcpy(dest, movie_pcm + movie_pcm_next, MOVIE_PCM_BLOCK);
-        movie_pcm_next += MOVIE_PCM_BLOCK;
+        __atomic_store_n(&movie_pcm_next, movie_pcm_next + MOVIE_PCM_BLOCK, __ATOMIC_RELAXED);
     } else {
         memset(dest, 0, MOVIE_PCM_BLOCK);
     }
@@ -65,7 +89,7 @@ static void movie_audio_fill(int core, int half, void *user) {
 
 static void movie_audio_start(void) {
     sd_block_trans(0, SD_TRANS_STOP, 0, 0);
-    movie_pcm_next = 0;
+    __atomic_store_n(&movie_pcm_next, 0, __ATOMIC_RELAXED);
     movie_audio_start_frame = spu2_time();
     movie_audio_fill(0, 0, NULL);
     movie_audio_fill(0, 1, NULL);
@@ -84,6 +108,11 @@ void port_movie_audio_unload(void) {
     port_audio_lock();
     movie_audio_stop();
     port_audio_unlock();
+    if (movie_pcm_streamed) {
+        port_mpeg_stream_pcm_end(); /* (its thread writes the buffer) */
+        movie_pcm_streamed = 0;
+    }
+    movie_pcm_have = &movie_pcm_size;
     free(movie_pcm);
     movie_pcm = NULL;
     movie_pcm_size = 0;

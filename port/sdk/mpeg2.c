@@ -6,6 +6,13 @@
 #include "mpeg2.h"
 #include "port/host.h"
 
+/* NEON where the CPU has it (a PS Vita, an Apple or other ARM computer): the samples' loops, with the same results as
+   the C beside each. MPEG2_NO_NEON leaves it out. */
+#if defined(__ARM_NEON) && !defined(MPEG2_NO_NEON)
+#include <arm_neon.h>
+#define MPEG2_NEON 1
+#endif
+
 /* ---- Variable-length codes (annex B) ----------------------------------------------------------
    Each table is written as its codes, and looked up by the next `bits` bits of the stream: an entry
    is the code's length << 24 | its value, 0 where no code starts. */
@@ -149,7 +156,13 @@ static const Vlc dct_one_codes[] = {
     {NULL, 0}};
 
 static VlcTable mba_table, mb_i_table, mb_p_table, mb_b_table, cbp_table, motion_table;
-static VlcTable dc_luma_table, dc_chroma_table, dct_zero_table, dct_one_table;
+static VlcTable dc_luma_table, dc_chroma_table;
+/* The DCT coefficients' two tables (B.14, B.15), each in two steps: a code of 8 bits or fewer by the next 8 bits, and
+   the longer ones, which all begin with six zeros, by the next 16 (so its first 1024 entries are all there is of a
+   table of 65536). 5 KB a table: one of 256 KB is looked up all over, by the bits after each short code, and a small
+   CPU's cache does not hold it. */
+static uint32_t dct_short[2][256];
+static uint32_t dct_long[2][1024];
 
 static void build_table(VlcTable *table, const Vlc *codes, int bits) {
     int i;
@@ -179,6 +192,23 @@ static void build_table(VlcTable *table, const Vlc *codes, int bits) {
     }
 }
 
+static void build_dct_table(int which, const Vlc *codes) {
+    VlcTable whole;
+    uint32_t i;
+
+    build_table(&whole, codes, 16);
+    for (i = 0; i < 256; i++) {
+        uint32_t entry = whole.lookup[i << 8];
+
+        if (i >= 4 && (entry >> 24) > 8) {
+            PORT_FATAL("movie: a DCT code of over 8 bits that does not begin with six zeros");
+        }
+        dct_short[which][i] = (entry >> 24) <= 8 ? entry : 0;
+    }
+    memcpy(dct_long[which], whole.lookup, sizeof(dct_long[which]));
+    free(whole.lookup);
+}
+
 static void build_tables(void) {
     static int built;
 
@@ -194,8 +224,8 @@ static void build_tables(void) {
     build_table(&motion_table, motion_codes, 10);
     build_table(&dc_luma_table, dc_luma_codes, 9);
     build_table(&dc_chroma_table, dc_chroma_codes, 10);
-    build_table(&dct_zero_table, dct_zero_codes, 16);
-    build_table(&dct_one_table, dct_one_codes, 16);
+    build_dct_table(0, dct_zero_codes);
+    build_dct_table(1, dct_one_codes);
 }
 
 /* ---- Tables of the standard ----------------------------------------------------------------- */
@@ -232,6 +262,8 @@ static const int32_t idct_basis[8][8] = {
 };
 
 /* ---- The bit reader --------------------------------------------------------------------------- */
+/* The stream's own, a byte at a time from the quadwords DMA channel 4 gives: the headers, and a picture's slices as
+   they are gathered (mpeg2_decode_picture). */
 static void fill(Mpeg2Decoder *d, int n) {
     while (d->bits < n) {
         if (d->qword_pos == 16) {
@@ -270,17 +302,6 @@ static uint32_t get(Mpeg2Decoder *d, int n) {
     return value;
 }
 
-/* A code of the table; -1 where none starts. */
-static int get_vlc(Mpeg2Decoder *d, const VlcTable *table) {
-    uint32_t entry = table->lookup[peek(d, table->bits)];
-
-    if (entry == 0) {
-        return -1;
-    }
-    skip(d, (int)(entry >> 24));
-    return (int)(entry & 0xFFFFFF);
-}
-
 /* 5.2.3 next_start_code: to a byte boundary, then over the zero bytes before the next 00 00 01. */
 static void next_start_code(Mpeg2Decoder *d) {
     skip(d, d->bits & 7);
@@ -291,6 +312,52 @@ static void next_start_code(Mpeg2Decoder *d) {
 
 int mpeg2_unused_bits(const Mpeg2Decoder *d) {
     return d->bits + (16 - d->qword_pos) * 8;
+}
+
+/* A slice's: its bytes are in memory by then, with SLICE_PAD zero bytes after them (a slice that reads past its end
+   reads zeros, which are no code of any table: it ends there). */
+#define SLICE_PAD 64
+#define SLICE_MAX (512 * 1024) /* (a slice's bytes kept: a row of the biggest picture is a tenth of this) */
+#define SLICES_MAX 4096        /* (a picture's slices kept) */
+
+typedef struct {
+    const uint8_t *data;
+    uint32_t pos; /* in bits */
+} Bits;
+
+/* The next 32 bits from the reader's place, of which the first 25 at least are the stream's. */
+static inline uint32_t bits_window(const Bits *b) {
+    const uint8_t *p = b->data + (b->pos >> 3);
+    uint32_t word = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | (uint32_t)p[3];
+
+    return word << (b->pos & 7);
+}
+
+/* the next n bits (1 to 25), not used */
+static inline uint32_t bits_peek(const Bits *b, int n) {
+    return bits_window(b) >> (32 - n);
+}
+
+static inline uint32_t bits_get(Bits *b, int n) {
+    uint32_t value;
+
+    if (n == 0) {
+        return 0;
+    }
+    value = bits_peek(b, n);
+    b->pos += (uint32_t)n;
+    return value;
+}
+
+/* A code of the table; -1 where none starts. */
+static inline int bits_vlc(Bits *b, const VlcTable *table) {
+    uint32_t entry = table->lookup[bits_peek(b, table->bits)];
+
+    if (entry == 0) {
+        return -1;
+    }
+    b->pos += entry >> 24;
+    return (int)(entry & 0xFFFFFF);
 }
 
 /* ---- Set-up -------------------------------------------------------------------------------- */
@@ -317,6 +384,12 @@ void mpeg2_free(Mpeg2Decoder *d) {
         free(d->frames[i]);
         d->frames[i] = NULL;
     }
+    free(d->picture);
+    free(d->slices);
+    d->picture = NULL;
+    d->slices = NULL;
+    d->picture_size = d->picture_used = 0;
+    d->slices_size = d->slice_count = 0;
 }
 
 void mpeg2_reset(Mpeg2Decoder *d) {
@@ -460,8 +533,23 @@ int mpeg2_next_picture(Mpeg2Decoder *d) {
 }
 
 /* ---- Blocks (7.2 to 7.5) ------------------------------------------------------------------ */
-/* The inverse DCT of a block of coefficients, rounded to integers (7.5). */
-static void idct(int16_t *block, int16_t *out) {
+/* What a slice keeps as it goes: a picture's slices are decoded each on its own, on several threads where the host
+   gives them (mpeg2_set_runner). */
+typedef struct {
+    const Mpeg2Decoder *d;
+    Bits bits;
+    int scale_code; /* quantiser_scale_code: d->quant's row */
+    int dc_pred[3];
+    int pmv[2][2]; /* [s forward/backward][t x/y] (a frame prediction's second vector is its first) */
+    int last_mb_flags;
+    int16_t blocks[6][64]; /* a macroblock's coefficients */
+    int rows[6];           /* and for each block, a bit for each row that may have one */
+} Slice;
+
+/* The inverse DCT of a block of coefficients, rounded to integers (7.5): each sample is the sum of its 64 products
+   with the basis, rounded once after the rows (to 1/8192ths times 8) and once after the columns. This is the plain
+   form, 64-bit in the columns, which holds for any 16-bit coefficients. */
+static void idct_any(const int16_t *block, int16_t *out) {
     int32_t rows[64];
     int nonzero_rows = 0;
     int u, v, x, y;
@@ -497,113 +585,277 @@ static void idct(int16_t *block, int16_t *out) {
     }
 }
 
-/* Reads and inverse-quantises one block's coefficients into d->block (7.2 to 7.4); 0 on a bad code. */
-static int decode_block(Mpeg2Decoder *d, int intra, int component) {
-    const VlcTable *table = (intra && d->intra_vlc_format) ? &dct_one_table : &dct_zero_table;
-    const uint8_t *matrix = intra ? d->intra_matrix : d->non_intra_matrix;
+/* The basis's eight numbers: row 0 and 4 are C4 with signs, 2 and 6 are C2 and C6, the odd rows C1 C3 C5 C7. A row
+   of the basis read backwards is itself (even rows) or its negative (odd rows), so a sample and its mirror are the
+   even rows' sum plus and minus the odd rows': the same sums as idct_any's, in 22 multiplies for 64. */
+#define C1 4017
+#define C2 3784
+#define C3 3406
+#define C4 2896
+#define C5 2276
+#define C6 1567
+#define C7 799
+
+/* The same samples as idct_any gives, for coefficients within -2048 to 2047 (all but a first one of a damaged
+   stream): the rows' sums are then under 2^26 and the columns' under 2^30, so 32 bits hold them. `rows_coded` has a
+   bit for each row of the block that may have a coefficient. */
+static void idct(const int16_t *block, int rows_coded, int16_t *out) {
+    int32_t rows[64];
+    int x, y;
+
+    if (block[0] < -2048 || block[0] > 2047) {
+        idct_any(block, out);
+        return;
+    }
+    for (y = 0; y < 8; y++) {
+        const int16_t *in = block + y * 8;
+        int32_t *row = rows + y * 8;
+
+        if (!(rows_coded & (1 << y))) {
+            row[0] = row[1] = row[2] = row[3] = row[4] = row[5] = row[6] = row[7] = 0;
+        } else if ((in[1] | in[2] | in[3] | in[4] | in[5] | in[6] | in[7]) == 0) {
+            row[0] = row[1] = row[2] = row[3] = row[4] = row[5] = row[6] = row[7] = (in[0] * C4 + (1 << 9)) >> 10;
+        } else {
+            int32_t a0 = C4 * (in[0] + in[4]), a1 = C4 * (in[0] - in[4]);
+            int32_t b0 = C2 * in[2] + C6 * in[6], b1 = C6 * in[2] - C2 * in[6];
+            int32_t e0 = a0 + b0 + (1 << 9), e1 = a1 + b1 + (1 << 9), e2 = a1 - b1 + (1 << 9), e3 = a0 - b0 + (1 << 9);
+            int32_t o0 = C1 * in[1] + C3 * in[3] + C5 * in[5] + C7 * in[7];
+            int32_t o1 = C3 * in[1] - C7 * in[3] - C1 * in[5] - C5 * in[7];
+            int32_t o2 = C5 * in[1] - C1 * in[3] + C7 * in[5] + C3 * in[7];
+            int32_t o3 = C7 * in[1] - C5 * in[3] + C3 * in[5] - C1 * in[7];
+
+            row[0] = (e0 + o0) >> 10;
+            row[7] = (e0 - o0) >> 10;
+            row[1] = (e1 + o1) >> 10;
+            row[6] = (e1 - o1) >> 10;
+            row[2] = (e2 + o2) >> 10;
+            row[5] = (e2 - o2) >> 10;
+            row[3] = (e3 + o3) >> 10;
+            row[4] = (e3 - o3) >> 10;
+        }
+    }
+    if ((rows_coded & 0xFE) == 0) {
+        /* the first row alone: a column is one number */
+        for (x = 0; x < 8; x++) {
+            int16_t value = (int16_t)((rows[x] * C4 + (1 << 15)) >> 16);
+
+            for (y = 0; y < 8; y++) {
+                out[y * 8 + x] = value;
+            }
+        }
+        return;
+    }
+    for (x = 0; x < 8; x++) {
+        const int32_t *in = rows + x;
+        int32_t a0 = C4 * (in[0] + in[32]), a1 = C4 * (in[0] - in[32]);
+        int32_t b0 = C2 * in[16] + C6 * in[48], b1 = C6 * in[16] - C2 * in[48];
+        int32_t e0 = a0 + b0 + (1 << 15), e1 = a1 + b1 + (1 << 15), e2 = a1 - b1 + (1 << 15), e3 = a0 - b0 + (1 << 15);
+        int32_t o0 = C1 * in[8] + C3 * in[24] + C5 * in[40] + C7 * in[56];
+        int32_t o1 = C3 * in[8] - C7 * in[24] - C1 * in[40] - C5 * in[56];
+        int32_t o2 = C5 * in[8] - C1 * in[24] + C7 * in[40] + C3 * in[56];
+        int32_t o3 = C7 * in[8] - C5 * in[24] + C3 * in[40] - C1 * in[56];
+
+        out[x] = (int16_t)((e0 + o0) >> 16);
+        out[56 + x] = (int16_t)((e0 - o0) >> 16);
+        out[8 + x] = (int16_t)((e1 + o1) >> 16);
+        out[48 + x] = (int16_t)((e1 - o1) >> 16);
+        out[16 + x] = (int16_t)((e2 + o2) >> 16);
+        out[40 + x] = (int16_t)((e2 - o2) >> 16);
+        out[24 + x] = (int16_t)((e3 + o3) >> 16);
+        out[32 + x] = (int16_t)((e3 - o3) >> 16);
+    }
+}
+
+/* Reads and inverse-quantises one block's coefficients into `block` (7.2 to 7.4); 0 on a bad code. `rows_coded`
+   gets a bit for each row of the block a coefficient was written in. */
+static int decode_block(Slice *s, int intra, int component, int16_t *block, int *rows_coded) {
+    const Mpeg2Decoder *d = s->d;
+    int which = (intra && d->intra_vlc_format) ? 1 : 0;
+    const uint32_t *short_codes = dct_short[which], *long_codes = dct_long[which];
+    const uint16_t *quant = d->quant[intra ? 0 : 1][s->scale_code]; /* by scan position: the matrix times the scale */
     const uint8_t *scan = d->alternate_scan ? alternate_scan : zigzag_scan;
-    int16_t *block = d->block;
-    int scale = d->quantiser_scale;
+    Bits bits = s->bits;
+    int rows = 0;
     int sum = 0;
     int i = 0;
 
-    memset(block, 0, sizeof(d->block));
+    memset(block, 0, 64 * sizeof(int16_t));
     if (intra) {
-        int size = get_vlc(d, component == 0 ? &dc_luma_table : &dc_chroma_table);
+        int size = bits_vlc(&bits, component == 0 ? &dc_luma_table : &dc_chroma_table);
         int diff = 0;
 
         if (size < 0) {
             return 0;
         }
         if (size > 0) {
-            diff = (int)get(d, size);
+            diff = (int)bits_get(&bits, size);
             if (diff < (1 << (size - 1))) {
                 diff -= (1 << size) - 1;
             }
         }
-        d->dc_pred[component] += diff;
-        block[0] = (int16_t)(d->dc_pred[component] << (3 - d->intra_dc_precision));
+        s->dc_pred[component] += diff;
+        block[0] = (int16_t)(s->dc_pred[component] << (3 - d->intra_dc_precision));
         sum = block[0];
+        rows = 1;
         i = 1;
-    } else if (peek(d, 1)) {
-        /* the first coefficient's code "1s": run 0, level 1 */
-        int level = 1;
-        int value;
+    } else if (bits_peek(&bits, 1)) {
+        /* the first coefficient's code "1s": run 0, level 1 (not held to 12 bits, as the others are) */
+        int value = (3 * quant[0]) >> 5;
 
-        skip(d, 1);
-        if (get(d, 1)) {
-            level = -1;
+        if (bits_peek(&bits, 2) & 1) {
+            value = -value;
         }
-        value = ((2 * level + (level > 0 ? 1 : -1)) * matrix[scan[0]] * scale) / 32;
+        bits.pos += 2;
         block[scan[0]] = (int16_t)value;
         sum = value;
+        rows = 1 << (scan[0] >> 3);
         i = 1;
     }
     for (;;) {
-        int code = get_vlc(d, table);
-        int run, level, value, position;
+        uint32_t window = bits_window(&bits);
+        uint32_t index = window >> 16;
+        uint32_t entry = index < 1024 ? long_codes[index] : short_codes[index >> 8];
+        uint32_t length = entry >> 24;
+        uint32_t code = entry & 0xFFFF;
+        int run, level, value, position, negative;
 
-        if (code < 0) {
+        if (entry == 0) {
             return 0;
         }
-        if (code == DCT_EOB) {
-            break;
-        }
-        if (code == DCT_ESCAPE) {
-            run = (int)get(d, 6);
-            level = (int)get(d, 12);
-            if (level & 0x800) {
-                level -= 0x1000;
+        bits.pos += length;
+        if (code >= DCT_ESCAPE) {
+            if (code == DCT_EOB) {
+                break;
             }
-            if (level == 0 || level == -2048) {
+            window = bits_window(&bits);
+            bits.pos += 18;
+            run = (int)(window >> 26);
+            level = (int)((window >> 14) & 0xFFF);
+            negative = level & 0x800;
+            if (negative) {
+                level = 0x1000 - level;
+            }
+            if (level == 0 || level == 2048) {
                 return 0;
             }
         } else {
-            run = code & 0xFF;
-            level = code >> 8;
-            if (get(d, 1)) {
-                level = -level;
-            }
+            run = (int)(code & 0xFF);
+            level = (int)(code >> 8);
+            negative = (int)((window << length) >> 31); /* the sign's bit follows the code */
+            bits.pos += 1;
         }
         i += run;
         if (i > 63) {
             return 0;
         }
         position = scan[i];
-        if (intra) {
-            value = (2 * level * matrix[position] * scale) / 32;
-        } else {
-            value = ((2 * level + (level > 0 ? 1 : -1)) * matrix[position] * scale) / 32;
-        }
-        if (value > 2047) {
+        /* (a division by 32 towards zero, as the standard's: the size divided, then the sign) */
+        value = ((intra ? 2 * level : 2 * level + 1) * quant[i]) >> 5;
+        if (negative) {
+            value = value > 2048 ? -2048 : -value;
+        } else if (value > 2047) {
             value = 2047;
-        } else if (value < -2048) {
-            value = -2048;
         }
         block[position] = (int16_t)value;
         sum += value;
+        rows |= 1 << (position >> 3);
         i++;
     }
     /* 7.4.4 mismatch control */
     if ((sum & 1) == 0) {
         block[63] ^= 1;
+        rows |= 0x80;
     }
+    s->bits = bits;
+    *rows_coded = rows;
     return 1;
 }
 
-static uint8_t clamp_pixel(int value) {
-    return (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value);
+/* ---- Samples -------------------------------------------------------------------------------- */
+/* A block's 64 samples written: an intra block's are the inverse DCT's, held to 0..255. */
+static void put_block(uint8_t *dest, int stride, const int16_t *samples) {
+    int j;
+
+    for (j = 0; j < 8; j++, dest += stride, samples += 8) {
+#ifdef MPEG2_NEON
+        vst1_u8(dest, vqmovun_s16(vld1q_s16(samples)));
+#else
+        int i;
+
+        for (i = 0; i < 8; i++) {
+            int value = samples[i];
+
+            dest[i] = (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value);
+        }
+#endif
+    }
+}
+
+/* A predicted block's: the inverse DCT's samples, held to -256..255, added to the prediction there. */
+static void add_block(uint8_t *dest, int stride, const int16_t *samples) {
+    int j;
+
+    for (j = 0; j < 8; j++, dest += stride, samples += 8) {
+#ifdef MPEG2_NEON
+        int16x8_t r = vmaxq_s16(vminq_s16(vld1q_s16(samples), vdupq_n_s16(255)), vdupq_n_s16(-256));
+
+        vst1_u8(dest, vqmovun_s16(vaddq_s16(r, vreinterpretq_s16_u16(vmovl_u8(vld1_u8(dest))))));
+#else
+        int i;
+
+        for (i = 0; i < 8; i++) {
+            int r = samples[i];
+            int value = dest[i] + (r < -256 ? -256 : r > 255 ? 255 : r);
+
+            dest[i] = (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value);
+        }
+#endif
+    }
+}
+
+/* (a block whose inverse DCT is one number: its first coefficient alone, which most blocks of a quiet picture are) */
+static void put_flat(uint8_t *dest, int stride, int value) {
+    int j;
+
+    value = value < 0 ? 0 : value > 255 ? 255 : value;
+    for (j = 0; j < 8; j++, dest += stride) {
+        memset(dest, value, 8);
+    }
+}
+
+static void add_flat(uint8_t *dest, int stride, int r) {
+    int j;
+
+    r = r < -256 ? -256 : r > 255 ? 255 : r;
+    if (r == 0) {
+        return;
+    }
+    for (j = 0; j < 8; j++, dest += stride) {
+#ifdef MPEG2_NEON
+        vst1_u8(dest, vqmovun_s16(vaddq_s16(vdupq_n_s16((int16_t)r), vreinterpretq_s16_u16(vmovl_u8(vld1_u8(dest))))));
+#else
+        int i;
+
+        for (i = 0; i < 8; i++) {
+            int value = dest[i] + r;
+
+            dest[i] = (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value);
+        }
+#endif
+    }
 }
 
 /* ---- Motion compensation (7.6) ------------------------------------------------------------- */
-/* One prediction of a size x size block at (x, y) of a plane, with a vector in half samples; into
-   `out`, or averaged with what is there (the second of a bidirectional prediction). */
+/* One prediction of a size x size block (16 or 8) at (x, y) of a plane, with a vector in half samples; into `out`,
+   or averaged with what is there (the second of a bidirectional prediction). A half sample is the mean of its two or
+   four neighbours, rounded up. */
 static void predict_block(const uint8_t *plane, int stride, int plane_width, int plane_height, int x, int y,
-                          int vector_x, int vector_y, int size, uint8_t *out, int average) {
+                          int vector_x, int vector_y, int size, uint8_t *out, int out_stride, int average) {
     int ix = x + (vector_x >> 1);
     int iy = y + (vector_y >> 1);
     int half_x = vector_x & 1;
     int half_y = vector_y & 1;
+    const uint8_t *a, *b;
     int i, j;
 
     /* a vector that points out of the picture is an error in the stream: keep to the picture */
@@ -617,62 +869,121 @@ static void predict_block(const uint8_t *plane, int stride, int plane_width, int
     } else if (iy > plane_height - size - half_y) {
         iy = plane_height - size - half_y;
     }
-    for (j = 0; j < size; j++) {
-        const uint8_t *a = plane + (iy + j) * stride + ix;
-        const uint8_t *b = a + half_y * stride;
-
-        for (i = 0; i < size; i++) {
-            int value;
+    a = plane + iy * stride + ix;
+    b = a + half_y * stride;
+#ifdef MPEG2_NEON
+    if (size == 16) {
+        for (j = 0; j < 16; j++, a += stride, b += stride, out += out_stride) {
+            uint8x16_t value;
 
             if (half_x && half_y) {
-                value = (a[i] + a[i + 1] + b[i] + b[i + 1] + 2) >> 2;
+                uint8x16_t a0 = vld1q_u8(a), a1 = vld1q_u8(a + 1), b0 = vld1q_u8(b), b1 = vld1q_u8(b + 1);
+                uint16x8_t low = vaddq_u16(vaddl_u8(vget_low_u8(a0), vget_low_u8(a1)),
+                                           vaddl_u8(vget_low_u8(b0), vget_low_u8(b1)));
+                uint16x8_t high = vaddq_u16(vaddl_u8(vget_high_u8(a0), vget_high_u8(a1)),
+                                            vaddl_u8(vget_high_u8(b0), vget_high_u8(b1)));
+
+                value = vcombine_u8(vrshrn_n_u16(low, 2), vrshrn_n_u16(high, 2));
             } else if (half_x) {
-                value = (a[i] + a[i + 1] + 1) >> 1;
+                value = vrhaddq_u8(vld1q_u8(a), vld1q_u8(a + 1));
             } else if (half_y) {
-                value = (a[i] + b[i] + 1) >> 1;
+                value = vrhaddq_u8(vld1q_u8(a), vld1q_u8(b));
             } else {
-                value = a[i];
+                value = vld1q_u8(a);
             }
             if (average) {
-                value = (out[j * size + i] + value + 1) >> 1;
+                value = vrhaddq_u8(vld1q_u8(out), value);
             }
-            out[j * size + i] = (uint8_t)value;
+            vst1q_u8(out, value);
+        }
+        return;
+    }
+    if (size == 8) {
+        for (j = 0; j < 8; j++, a += stride, b += stride, out += out_stride) {
+            uint8x8_t value;
+
+            if (half_x && half_y) {
+                value = vrshrn_n_u16(vaddq_u16(vaddl_u8(vld1_u8(a), vld1_u8(a + 1)), vaddl_u8(vld1_u8(b), vld1_u8(b + 1))),
+                                     2);
+            } else if (half_x) {
+                value = vrhadd_u8(vld1_u8(a), vld1_u8(a + 1));
+            } else if (half_y) {
+                value = vrhadd_u8(vld1_u8(a), vld1_u8(b));
+            } else {
+                value = vld1_u8(a);
+            }
+            if (average) {
+                value = vrhadd_u8(vld1_u8(out), value);
+            }
+            vst1_u8(out, value);
+        }
+        return;
+    }
+#endif
+    for (j = 0; j < size; j++, a += stride, b += stride, out += out_stride) {
+        if (half_x && half_y) {
+            for (i = 0; i < size; i++) {
+                int value = (a[i] + a[i + 1] + b[i] + b[i + 1] + 2) >> 2;
+
+                out[i] = (uint8_t)(average ? (out[i] + value + 1) >> 1 : value);
+            }
+        } else if (half_x) {
+            for (i = 0; i < size; i++) {
+                int value = (a[i] + a[i + 1] + 1) >> 1;
+
+                out[i] = (uint8_t)(average ? (out[i] + value + 1) >> 1 : value);
+            }
+        } else if (half_y) {
+            for (i = 0; i < size; i++) {
+                int value = (a[i] + b[i] + 1) >> 1;
+
+                out[i] = (uint8_t)(average ? (out[i] + value + 1) >> 1 : value);
+            }
+        } else if (average) {
+            for (i = 0; i < size; i++) {
+                out[i] = (uint8_t)((out[i] + a[i] + 1) >> 1);
+            }
+        } else {
+            memcpy(out, a, (size_t)size);
         }
     }
 }
 
-/* A macroblock's prediction from one reference picture, luma and both chroma blocks. */
-static void predict_macroblock(Mpeg2Decoder *d, const Mpeg2Frame *ref, int mb_x, int mb_y, const int *vector,
-                               uint8_t *luma, uint8_t *cb, uint8_t *cr, int average) {
+/* A macroblock's prediction from one reference picture, luma and both chroma blocks, into the three places given
+   (rows of 16 and of 8 samples, `stride` and half of it apart). */
+static void predict_macroblock(const Mpeg2Decoder *d, const Mpeg2Frame *ref, int mb_x, int mb_y, const int *vector,
+                               uint8_t *luma, uint8_t *cb, uint8_t *cr, int stride, int average) {
     int width = d->mb_width * 16;
     int height = d->mb_height * 16;
     /* 7.6.3.7: the chroma vector is half the luma one, truncated toward zero */
     int chroma_x = vector[0] / 2;
     int chroma_y = vector[1] / 2;
 
-    predict_block(ref->y, width, width, height, mb_x * 16, mb_y * 16, vector[0], vector[1], 16, luma, average);
-    predict_block(ref->cb, width / 2, width / 2, height / 2, mb_x * 8, mb_y * 8, chroma_x, chroma_y, 8, cb, average);
-    predict_block(ref->cr, width / 2, width / 2, height / 2, mb_x * 8, mb_y * 8, chroma_x, chroma_y, 8, cr, average);
+    predict_block(ref->y, width, width, height, mb_x * 16, mb_y * 16, vector[0], vector[1], 16, luma, stride, average);
+    predict_block(ref->cb, width / 2, width / 2, height / 2, mb_x * 8, mb_y * 8, chroma_x, chroma_y, 8, cb, stride / 2,
+                  average);
+    predict_block(ref->cr, width / 2, width / 2, height / 2, mb_x * 8, mb_y * 8, chroma_x, chroma_y, 8, cr, stride / 2,
+                  average);
 }
 
 /* 7.6.3.1: one motion vector component, from its prediction */
-static int motion_component(Mpeg2Decoder *d, int f_code, int prediction) {
+static int motion_component(Slice *s, int f_code, int prediction) {
     int r_size = f_code - 1;
     int f = 1 << r_size;
-    int code = get_vlc(d, &motion_table);
+    int code = bits_vlc(&s->bits, &motion_table);
     int delta;
     int vector;
 
     if (code < 0) {
         return prediction;
     }
-    if (code != 0 && get(d, 1)) {
+    if (code != 0 && bits_get(&s->bits, 1)) {
         code = -code;
     }
     if (f == 1 || code == 0) {
         delta = code;
     } else {
-        int residual = (int)get(d, r_size);
+        int residual = (int)bits_get(&s->bits, r_size);
 
         delta = ((code < 0 ? -code : code) - 1) * f + residual + 1;
         if (code < 0) {
@@ -688,118 +999,150 @@ static int motion_component(Mpeg2Decoder *d, int f_code, int prediction) {
     return vector;
 }
 
-/* A frame prediction's one vector (s: 0 forward, 1 backward); both predictions of it follow it. */
-static void motion_vector(Mpeg2Decoder *d, int s) {
+/* A frame prediction's one vector (s: 0 forward, 1 backward). */
+static void motion_vector(Slice *s, int direction) {
     int t;
 
     for (t = 0; t < 2; t++) {
-        int vector = motion_component(d, d->f_code[s][t], d->pmv[0][s][t]);
-
-        d->pmv[0][s][t] = vector;
-        d->pmv[1][s][t] = vector;
+        s->pmv[direction][t] = motion_component(s, s->d->f_code[direction][t], s->pmv[direction][t]);
     }
 }
 
-static void reset_dc(Mpeg2Decoder *d) {
-    d->dc_pred[0] = d->dc_pred[1] = d->dc_pred[2] = 1 << (7 + d->intra_dc_precision);
+static void reset_dc(Slice *s) {
+    s->dc_pred[0] = s->dc_pred[1] = s->dc_pred[2] = 1 << (7 + s->d->intra_dc_precision);
 }
 
-/* Writes a macroblock: its prediction (none when intra) plus the blocks coded. */
-static int reconstruct(Mpeg2Decoder *d, int mb_x, int mb_y, int flags, int pattern) {
+/* One block's samples from its coefficients, put (intra) or added to the prediction there. */
+static void write_block(const int16_t *block, int rows, int intra, uint8_t *dest, int stride) {
+    int16_t samples[64];
+
+    if (rows == 1 && (block[1] | block[2] | block[3] | block[4] | block[5] | block[6] | block[7]) == 0) {
+        /* the first coefficient alone: every sample is its two roundings */
+        int value = ((((block[0] * C4 + (1 << 9)) >> 10) * C4) + (1 << 15)) >> 16;
+
+        if (intra) {
+            put_flat(dest, stride, value);
+        } else {
+            add_flat(dest, stride, value);
+        }
+        return;
+    }
+    idct(block, rows, samples);
+    if (intra) {
+        put_block(dest, stride, samples);
+    } else {
+        add_block(dest, stride, samples);
+    }
+}
+
+/* Writes a macroblock: its prediction (none when intra) plus the blocks coded. 0 when a block's code is bad: the
+   blocks before that one are written, that one and those after it are left as they were. */
+static int reconstruct(Slice *s, int mb_x, int mb_y, int flags, int pattern) {
+    const Mpeg2Decoder *d = s->d;
     Mpeg2Frame *frame = d->frames[d->current];
     int width = d->mb_width * 16;
-    uint8_t luma[256], cb[64], cr[64];
-    int16_t residual[64];
+    uint8_t *luma = frame->y + mb_y * 16 * width + mb_x * 16;
+    uint8_t *cb = frame->cb + mb_y * 8 * (width / 2) + mb_x * 8;
+    uint8_t *cr = frame->cr + mb_y * 8 * (width / 2) + mb_x * 8;
+    const int zero[2] = {0, 0};
     int intra = flags & MB_INTRA;
+    int first = -1, second = -1; /* the pictures predicted from */
+    int good = 6;                /* the blocks to write: all, or those before a bad one */
     int b;
 
+    for (b = 0; b < 6; b++) {
+        if (((pattern >> (5 - b)) & 1) && !decode_block(s, intra, b < 4 ? 0 : b - 3, s->blocks[b], &s->rows[b])) {
+            good = b;
+            break;
+        }
+    }
     if (!intra) {
-        int average = 0;
-
         if (flags & MB_FORWARD || !(flags & MB_BACKWARD)) {
-            const int zero[2] = {0, 0};
-            int ref = d->type == MPEG2_B ? d->forward : d->backward;
-
-            if (ref < 0) {
-                ref = d->backward >= 0 ? d->backward : d->current;
+            first = d->type == MPEG2_B ? d->forward : d->backward;
+            if (first < 0) {
+                first = d->backward >= 0 ? d->backward : d->current;
             }
-            predict_macroblock(d, d->frames[ref], mb_x, mb_y, (flags & MB_FORWARD) ? d->pmv[0][0] : zero, luma,
-                               cb, cr, 0);
-            average = 1;
         }
         if (flags & MB_BACKWARD) {
-            int ref = d->backward >= 0 ? d->backward : d->current;
-
-            predict_macroblock(d, d->frames[ref], mb_x, mb_y, d->pmv[0][1], luma, cb, cr, average);
+            second = d->backward >= 0 ? d->backward : d->current;
         }
-    }
-    for (b = 0; b < 6; b++) {
-        int coded = (pattern >> (5 - b)) & 1;
-        uint8_t *dest;
-        const uint8_t *pred;
-        int stride;
-        int i, j;
+        if (good < 6 || first == d->current || second == d->current) {
+            /* Predicted aside, then copied: a macroblock with a bad block, whose last blocks keep what they had, and
+               one predicted from the picture being written (a stream that begins without its reference pictures),
+               which is read whole before any of it is written. */
+            uint8_t l[256], u[64], v[64];
+            int j;
 
-        if (b < 4) {
-            dest = frame->y + (mb_y * 16 + (b >> 1) * 8) * width + mb_x * 16 + (b & 1) * 8;
-            pred = luma + (b >> 1) * 8 * 16 + (b & 1) * 8;
-            stride = width;
-        } else {
-            dest = (b == 4 ? frame->cb : frame->cr) + mb_y * 8 * (width / 2) + mb_x * 8;
-            pred = b == 4 ? cb : cr;
-            stride = width / 2;
-        }
-        if (coded) {
-            if (!decode_block(d, intra, b < 4 ? 0 : b - 3)) {
-                return 0;
+            if (first >= 0) {
+                predict_macroblock(d, d->frames[first], mb_x, mb_y, (flags & MB_FORWARD) ? s->pmv[0] : zero, l, u, v, 16,
+                                   0);
             }
-            idct(d->block, residual);
-        }
-        for (j = 0; j < 8; j++) {
-            for (i = 0; i < 8; i++) {
-                int value;
-
-                if (intra) {
-                    value = residual[j * 8 + i];
-                } else {
-                    value = pred[j * (b < 4 ? 16 : 8) + i];
-                    if (coded) {
-                        int r = residual[j * 8 + i];
-
-                        value += r < -256 ? -256 : r > 255 ? 255 : r;
-                    }
+            if (second >= 0) {
+                predict_macroblock(d, d->frames[second], mb_x, mb_y, s->pmv[1], l, u, v, 16, first >= 0);
+            }
+            for (b = 0; b < good && b < 4; b++) {
+                for (j = 0; j < 8; j++) {
+                    memcpy(luma + ((b >> 1) * 8 + j) * width + (b & 1) * 8, l + ((b >> 1) * 8 + j) * 16 + (b & 1) * 8, 8);
                 }
-                dest[j * stride + i] = clamp_pixel(value);
+            }
+            for (j = 0; j < 8; j++) {
+                if (good > 4) {
+                    memcpy(cb + j * (width / 2), u + j * 8, 8);
+                }
+                if (good > 5) {
+                    memcpy(cr + j * (width / 2), v + j * 8, 8);
+                }
+            }
+        } else {
+            if (first >= 0) {
+                predict_macroblock(d, d->frames[first], mb_x, mb_y, (flags & MB_FORWARD) ? s->pmv[0] : zero, luma, cb,
+                                   cr, width, 0);
+            }
+            if (second >= 0) {
+                predict_macroblock(d, d->frames[second], mb_x, mb_y, s->pmv[1], luma, cb, cr, width, first >= 0);
             }
         }
     }
-    return 1;
+    for (b = 0; b < good; b++) {
+        if (!((pattern >> (5 - b)) & 1)) {
+            continue;
+        }
+        if (b < 4) {
+            write_block(s->blocks[b], s->rows[b], intra, luma + (b >> 1) * 8 * width + (b & 1) * 8, width);
+        } else {
+            write_block(s->blocks[b], s->rows[b], intra, b == 4 ? cb : cr, width / 2);
+        }
+    }
+    return good == 6;
 }
 
-/* 6.2.4 slice: its macroblocks, to the next start code. */
-static void decode_slice(Mpeg2Decoder *d, int row) {
+/* 6.2.4 slice: its macroblocks, to its end. All of them are in the one row (6.1.2: "the first and last macroblock of
+   a slice shall be in the same horizontal row"); a slice that goes on past it is cut there, since another thread may
+   be writing the next row. */
+static void decode_slice(Slice *s, int row) {
+    const Mpeg2Decoder *d = s->d;
     const VlcTable *type_table = d->type == MPEG2_I ? &mb_i_table : d->type == MPEG2_P ? &mb_p_table : &mb_b_table;
-    int mb_count = d->mb_width * d->mb_height;
+    int row_end = (row + 1) * d->mb_width;
     int address;
     int first = 1;
 
-    d->quantiser_scale = d->q_scale_type ? non_linear_scale[get(d, 5)] : (int)get(d, 5) * 2;
-    if (get(d, 1)) { /* intra_slice_flag, intra_slice, reserved_bits, then extra_bit_slice */
-        skip(d, 8);
-        while (get(d, 1)) {
-            skip(d, 8);
+    s->scale_code = (int)bits_get(&s->bits, 5);
+    if (bits_get(&s->bits, 1)) { /* intra_slice_flag, intra_slice, reserved_bits, then extra_bit_slice */
+        s->bits.pos += 8;
+        while (bits_get(&s->bits, 1)) {
+            s->bits.pos += 8;
         }
     }
-    reset_dc(d);
-    memset(d->pmv, 0, sizeof(d->pmv));
+    reset_dc(s);
+    memset(s->pmv, 0, sizeof(s->pmv));
     address = row * d->mb_width - 1;
-    d->last_mb_flags = 0;
+    s->last_mb_flags = 0;
     for (;;) {
         int increment = 0;
         int flags, pattern;
 
         for (;;) {
-            int code = get_vlc(d, &mba_table);
+            int code = bits_vlc(&s->bits, &mba_table);
 
             if (code < 0) {
                 return;
@@ -809,6 +1152,9 @@ static void decode_slice(Mpeg2Decoder *d, int row) {
                 break;
             }
             increment += 33;
+            if (increment > row_end) {
+                return;
+            }
         }
         if (!first) {
             /* 7.6.6 skipped macroblocks */
@@ -817,71 +1163,131 @@ static void decode_slice(Mpeg2Decoder *d, int row) {
             for (skipped = 1; skipped < increment; skipped++) {
                 int at = address + skipped;
 
-                if (at >= mb_count) {
+                if (at >= row_end) {
                     return;
                 }
-                reset_dc(d);
+                reset_dc(s);
                 if (d->type == MPEG2_P) {
-                    memset(d->pmv, 0, sizeof(d->pmv));
-                    reconstruct(d, at % d->mb_width, at / d->mb_width, MB_FORWARD, 0);
+                    memset(s->pmv, 0, sizeof(s->pmv));
+                    reconstruct(s, at % d->mb_width, at / d->mb_width, MB_FORWARD, 0);
                 } else {
-                    reconstruct(d, at % d->mb_width, at / d->mb_width,
-                                d->last_mb_flags & (MB_FORWARD | MB_BACKWARD), 0);
+                    reconstruct(s, at % d->mb_width, at / d->mb_width, s->last_mb_flags & (MB_FORWARD | MB_BACKWARD),
+                                0);
                 }
             }
         }
         address += increment;
         first = 0;
-        if (address >= mb_count) {
+        if (address >= row_end) {
             return;
         }
-        flags = get_vlc(d, type_table);
+        flags = bits_vlc(&s->bits, type_table);
         if (flags < 0) {
             return;
         }
         if (flags & MB_QUANT) {
-            int code = (int)get(d, 5);
-
-            d->quantiser_scale = d->q_scale_type ? non_linear_scale[code] : code * 2;
+            s->scale_code = (int)bits_get(&s->bits, 5);
         }
         if ((flags & MB_FORWARD) || ((flags & MB_INTRA) && d->concealment_vectors)) {
-            motion_vector(d, 0);
+            motion_vector(s, 0);
         }
         if (flags & MB_BACKWARD) {
-            motion_vector(d, 1);
+            motion_vector(s, 1);
         }
         if ((flags & MB_INTRA) && d->concealment_vectors) {
-            skip(d, 1); /* marker_bit */
+            s->bits.pos += 1; /* marker_bit */
         }
         if (flags & MB_INTRA) {
             pattern = 63;
             if (!d->concealment_vectors) {
-                memset(d->pmv, 0, sizeof(d->pmv));
+                memset(s->pmv, 0, sizeof(s->pmv));
             }
         } else {
-            reset_dc(d);
+            reset_dc(s);
             pattern = 0;
             if (flags & MB_PATTERN) {
-                pattern = get_vlc(d, &cbp_table);
+                pattern = bits_vlc(&s->bits, &cbp_table);
                 if (pattern < 0) {
                     return;
                 }
             }
             if (d->type == MPEG2_P && !(flags & MB_FORWARD)) {
-                memset(d->pmv, 0, sizeof(d->pmv));
+                memset(s->pmv, 0, sizeof(s->pmv));
             }
         }
-        if (!reconstruct(d, address % d->mb_width, address / d->mb_width, flags, pattern)) {
+        if (!reconstruct(s, address % d->mb_width, address / d->mb_width, flags, pattern)) {
             return;
         }
-        d->last_mb_flags = flags;
-        if (peek(d, 23) == 0) {
+        s->last_mb_flags = flags;
+        if (bits_peek(&s->bits, 23) == 0) {
             return;
         }
     }
 }
 
+/* ---- A picture ------------------------------------------------------------------------------ */
+/* One of the picture's slices, from the bytes gathered: on any thread. */
+static void slice_job(void *arg, int index) {
+    const Mpeg2Decoder *d = arg;
+    Slice s;
+
+    s.d = d;
+    s.bits.data = d->picture + d->slices[index].offset;
+    s.bits.pos = 0;
+    decode_slice(&s, d->slices[index].row);
+}
+
+void mpeg2_set_runner(Mpeg2Decoder *d, Mpeg2RunJobs run, void *ctx) {
+    d->run_jobs = run;
+    d->run_ctx = ctx;
+}
+
+/* The stream's next byte, at a byte's boundary. */
+static int take_byte(Mpeg2Decoder *d) {
+    if (d->bits != 0) {
+        return (int)get(d, 8);
+    }
+    if (d->qword_pos == 16) {
+        d->read_qword(d->read_ctx, d->qword);
+        d->qword_pos = 0;
+    }
+    return d->qword[d->qword_pos++];
+}
+
+static void picture_room(Mpeg2Decoder *d, size_t more) {
+    if (d->picture_used + more > d->picture_size) {
+        size_t size = d->picture_size ? d->picture_size * 2 : 256 * 1024;
+        uint8_t *bytes;
+
+        while (size < d->picture_used + more) {
+            size *= 2;
+        }
+        bytes = realloc(d->picture, size);
+        if (bytes == NULL) {
+            PORT_FATAL("movie: no memory for a picture's slices");
+        }
+        d->picture = bytes;
+        d->picture_size = size;
+    }
+}
+
+/* The matrices times each quantiser scale, in the scan's order (decode_block). */
+static void scale_matrices(Mpeg2Decoder *d) {
+    const uint8_t *scan = d->alternate_scan ? alternate_scan : zigzag_scan;
+    int code, i;
+
+    for (code = 0; code < 32; code++) {
+        int scale = d->q_scale_type ? non_linear_scale[code] : code * 2;
+
+        for (i = 0; i < 64; i++) {
+            d->quant[0][code][i] = (uint16_t)(d->intra_matrix[scan[i]] * scale);
+            d->quant[1][code][i] = (uint16_t)(d->non_intra_matrix[scan[i]] * scale);
+        }
+    }
+}
+
 void mpeg2_decode_picture(Mpeg2Decoder *d) {
+    uint32_t code;
     int i;
 
     /* the picture goes into the buffer neither reference is in */
@@ -891,17 +1297,65 @@ void mpeg2_decode_picture(Mpeg2Decoder *d) {
             break;
         }
     }
-    for (;;) {
-        uint32_t code;
-
-        next_start_code(d);
-        code = peek(d, 32) & 0xFF;
-        if (code < 0x01 || code > 0xAF) {
-            break;
-        }
+    /* The picture's slices are gathered first, each to the start code after it, and decoded then: every slice begins
+       at a start code and at a row's first macroblocks' predictions, so they can be decoded in any order and at once.
+       (No start code is found inside a slice: the standard keeps 23 zero bits out of one.) */
+    d->picture_used = 0;
+    d->slice_count = 0;
+    next_start_code(d);
+    code = peek(d, 32) & 0xFF;
+    if (code >= 0x01 && code <= 0xAF) {
         skip(d, 32);
-        if ((int)code <= d->mb_height) {
-            decode_slice(d, (int)code - 1);
+        for (;;) {
+            int kept = (int)code <= d->mb_height && d->slice_count < SLICES_MAX;
+            size_t start = d->picture_used;
+            int zeros = 0;
+
+            for (;;) {
+                int byte = take_byte(d);
+
+                if (byte == 1 && zeros >= 2) {
+                    break;
+                }
+                zeros = byte == 0 ? zeros + 1 : 0;
+                if (kept && d->picture_used - start < SLICE_MAX) {
+                    picture_room(d, 1);
+                    d->picture[d->picture_used++] = (uint8_t)byte;
+                }
+            }
+            if (kept) {
+                if (d->slice_count == d->slices_size) {
+                    int size = d->slices_size ? d->slices_size * 2 : 64;
+                    Mpeg2Slice *slices = realloc(d->slices, (size_t)size * sizeof(*slices));
+
+                    if (slices == NULL) {
+                        PORT_FATAL("movie: no memory for a picture's slices");
+                    }
+                    d->slices = slices;
+                    d->slices_size = size;
+                }
+                picture_room(d, SLICE_PAD);
+                memset(d->picture + d->picture_used, 0, SLICE_PAD);
+                d->picture_used += SLICE_PAD;
+                d->slices[d->slice_count].offset = (uint32_t)start;
+                d->slices[d->slice_count].row = (int)code - 1;
+                d->slice_count++;
+            }
+            code = (uint32_t)take_byte(d);
+            if (code < 0x01 || code > 0xAF) {
+                /* not a slice's: the picture's end. The start code is left in the stream, as it was peeked */
+                d->cache = (d->cache >> 32) | (uint64_t)(0x00000100u | code) << 32;
+                d->bits += 32;
+                break;
+            }
+        }
+    }
+    scale_matrices(d);
+    if (d->run_jobs != NULL && d->slice_count > 1) {
+        d->run_jobs(d->run_ctx, slice_job, d, d->slice_count);
+    } else {
+        for (i = 0; i < d->slice_count; i++) {
+            slice_job(d, i);
         }
     }
     if (d->type != MPEG2_B) {

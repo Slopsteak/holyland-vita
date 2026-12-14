@@ -18,7 +18,13 @@
    libmpeg suspends the IPU's input around each conversion (the stop and restart DMA callbacks); the
    decoder here does not use the IPU, so it never calls them, and the stream's DMA only moves as the
    decoder reads. Decoding takes no EE time. The player shows a picture every two fields and can
-   drop late pictures when the audio device clock runs ahead. */
+   drop late pictures when the audio device clock runs ahead.
+
+   A PS Vita has 33 ms for a picture and one of its cores does not do it: a picture's slices and the rows of its
+   conversion are shared among MOVIE_THREADS threads there ("Threads", below; KF4_MOVIE_THREADS=N anywhere), and the
+   conversion is NEON's where the CPU has it. The pictures are the same either way. */
+#include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,6 +34,12 @@
 #include "port/host.h"
 #include "port/platform.h"
 #include "port/savestate.h"
+#include "port/thread_name.h"
+
+#if defined(__ARM_NEON) && !defined(MPEG2_NO_NEON)
+#include <arm_neon.h>
+#define MOVIE_NEON 1
+#endif
 
 /* the callback types (sceMpegCbType) */
 #define CB_ERROR 0
@@ -99,10 +111,149 @@ static void dispatch_simple(sceMpeg *mp, int type) {
     dispatch(mp, &data);
 }
 
+/* ---- Threads ---------------------------------------------------------------------------------------
+   Jobs that do not touch each other's memory (a picture's slices, the rows of its conversion), run by the caller and
+   by MOVIE_THREADS - 1 threads that wait for them. A thread joins a batch only while the caller holds it open, and
+   the caller leaves only when none is in it: a batch's fields are written while no thread reads them. */
+#ifdef __vita__
+#define MOVIE_THREADS 3 /* (its three cores for a program; the DMA controller's and the sound's threads do little meanwhile) */
+#else
+#define MOVIE_THREADS 1
+#endif
+
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t wake, left;
+    void (*job)(void *arg, int index);
+    void *arg;
+    int count, next;
+    int open;       /* the caller is in the batch: a thread that wakes may join */
+    int working;    /* threads in the batch */
+    unsigned batch; /* counts them */
+    int threads;    /* 0: not asked yet */
+} pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER, NULL, NULL, 0, 0, 0, 0, 0, 0};
+
+static void pool_take(void) {
+    for (;;) {
+        int index = __atomic_fetch_add(&pool.next, 1, __ATOMIC_RELAXED);
+
+        if (index >= pool.count) {
+            break;
+        }
+        pool.job(pool.arg, index);
+    }
+}
+
+static void *pool_thread(void *unused) {
+    unsigned seen = 0;
+
+    (void)unused;
+    port_name_thread("movie decoder");
+    pthread_mutex_lock(&pool.lock);
+    for (;;) {
+        while (pool.batch == seen || !pool.open) {
+            seen = pool.batch;
+            pthread_cond_wait(&pool.wake, &pool.lock);
+        }
+        seen = pool.batch;
+        pool.working++;
+        pthread_mutex_unlock(&pool.lock);
+        pool_take();
+        pthread_mutex_lock(&pool.lock);
+        if (--pool.working == 0) {
+            pthread_cond_signal(&pool.left);
+        }
+    }
+    return NULL;
+}
+
+/* The threads a movie's work is shared among, the caller's with them (1: none but the caller's). */
+static int pool_threads(void) {
+    if (pool.threads == 0) {
+        const char *asked = getenv("KF4_MOVIE_THREADS");
+        int threads = asked != NULL ? atoi(asked) : MOVIE_THREADS;
+        int started = 1;
+
+        threads = threads < 1 ? 1 : threads > 8 ? 8 : threads;
+        while (started < threads) {
+            pthread_t thread;
+            pthread_attr_t attr;
+            int failed;
+
+            pthread_attr_init(&attr);
+            pthread_attr_setstacksize(&attr, 256 * 1024);
+            failed = pthread_create(&thread, &attr, pool_thread, NULL);
+            pthread_attr_destroy(&attr);
+            if (failed) {
+                break;
+            }
+            pthread_detach(thread);
+            started++;
+        }
+        pool.threads = started;
+    }
+    return pool.threads;
+}
+
+/* Runs job(arg, index) for each index below count, and returns when all have run. */
+static void pool_run(void *ctx, void (*job)(void *arg, int index), void *arg, int count) {
+    (void)ctx;
+    if (pool_threads() < 2 || count < 2) {
+        int index;
+
+        for (index = 0; index < count; index++) {
+            job(arg, index);
+        }
+        return;
+    }
+    pthread_mutex_lock(&pool.lock);
+    pool.job = job;
+    pool.arg = arg;
+    pool.count = count;
+    __atomic_store_n(&pool.next, 0, __ATOMIC_RELAXED);
+    pool.open = 1;
+    pool.batch++;
+    pthread_cond_broadcast(&pool.wake);
+    pthread_mutex_unlock(&pool.lock);
+    pool_take();
+    pthread_mutex_lock(&pool.lock);
+    pool.open = 0; /* (every job is taken by now: none is left to join for) */
+    while (pool.working != 0) {
+        pthread_cond_wait(&pool.left, &pool.lock);
+    }
+    pthread_mutex_unlock(&pool.lock);
+}
+
+/* KF4_MOVIE_TIMES=1: where a picture's time goes, a line every 30 pictures: the decoder (and how much of that was
+   spent fetching the stream), the conversion to RGB, and the time outside sceMpegGetPicture (the game's: its queue of
+   pictures, the uploads, the wait for a vblank). */
+static struct {
+    int on; /* -1: not asked yet */
+    uint64_t decode, stream, convert, outside, left_at;
+    uint64_t qwords, no_data;
+    int pictures;
+} movie_times = {-1, 0, 0, 0, 0, 0, 0, 0, 0};
+
+static int movie_timed(void) {
+    if (movie_times.on < 0) {
+        const char *v = getenv("KF4_MOVIE_TIMES");
+
+        movie_times.on = v != NULL && atoi(v) != 0;
+    }
+    return movie_times.on;
+}
+
 /* The decoder's stream: DMA channel 4, and the "no data" callback until it sends something. */
 static void read_qword(void *ctx, uint8_t qword[16]) {
+    uint64_t t0 = movie_times.on > 0 ? port_ticks() : 0;
+
     while (!port_ipu_read_qword(qword)) {
+        movie_times.no_data++;
         dispatch_simple(ctx, CB_NODATA);
+    }
+    if (movie_times.on > 0) {
+        movie_times.stream += port_ticks() - t0;
+        movie_times.qwords++;
     }
 }
 
@@ -127,6 +278,9 @@ int sceMpegCreate(sceMpeg *mp, void *work_area, int size) {
     mp->pts = mp->dts = -1;
     mp->pts2nd = mp->dts2nd = -1;
     mpeg2_init(&s->decoder, read_qword, mp);
+    if (pool_threads() > 1) {
+        mpeg2_set_runner(&s->decoder, pool_run, NULL);
+    }
     __atomic_fetch_add(&decoders, 1, __ATOMIC_RELEASE);
     sceMpegReset(mp);
     port_event("movie: decoder created");
@@ -551,22 +705,46 @@ static int pss_append_pcm(PssPcm *pcm, const uint8_t *data, uint32_t bytes, uint
     return 1;
 }
 
+/* The movie's file read for its sound on a thread of its own while the movie plays (port_mpeg_stream_pcm). */
+typedef struct {
+    uint32_t lsn, file_size;
+    PssPcm pcm;
+    uint32_t have;          /* (atomic) the bytes of pcm.data read so far */
+    const uint32_t *played; /* the bytes the sound has taken */
+    int state;              /* (atomic) 0: no sound found yet; 1: pcm.data and pcm.size are set; -1: the file has none */
+    int stop;               /* (atomic) the movie is over */
+    int running;
+    pthread_t thread;
+} PcmStream;
+
+static PcmStream pcm_stream;
+
 /* Read the packetized stream in disc order, retaining only PCM. A complete packet and the next disc
-   read fit in the buffer even when a packet crosses a read boundary. */
-uint8_t *port_mpeg_load_pcm(uint32_t lsn, uint32_t file_size, uint32_t *pcm_size) {
-    enum { READ_BYTES = 64 * 1024, MAX_PACKET_BYTES = 6 + 65535 };
+   read fit in the buffer even when a packet crosses a read boundary. 1 when all of the PCM is read. With `stream`,
+   what is read is told as it goes, and the reading waits while it is PCM_AHEAD in front of the sound. */
+static int pcm_load(uint32_t lsn, uint32_t file_size, PssPcm *pcm, PcmStream *stream) {
+    enum { READ_BYTES = 64 * 1024, MAX_PACKET_BYTES = 6 + 65535, PCM_AHEAD = 10 * 192000 };
     uint8_t *buffer = malloc(READ_BYTES + MAX_PACKET_BYTES);
     uint32_t buffered = 0;
-    PssPcm pcm = {0};
+    int complete = 0;
 
     if (buffer == NULL) {
-        return NULL;
+        return 0;
     }
-    for (uint32_t offset = 0; offset < file_size;) {
+    for (uint32_t offset = 0; offset < file_size && !complete;) {
         uint32_t take = file_size - offset < READ_BYTES ? file_size - offset : READ_BYTES;
         uint32_t sectors = (take + DISC_SECTOR_SIZE - 1) / DISC_SECTOR_SIZE;
         uint32_t pos = 0;
 
+        if (stream != NULL) {
+            while (!__atomic_load_n(&stream->stop, __ATOMIC_ACQUIRE) &&
+                   (int64_t)pcm->used - (int64_t)__atomic_load_n(stream->played, __ATOMIC_RELAXED) > PCM_AHEAD) {
+                port_sleep(0.02);
+            }
+            if (__atomic_load_n(&stream->stop, __ATOMIC_ACQUIRE)) {
+                break;
+            }
+        }
         if (!port_disc_read(lsn + offset / DISC_SECTOR_SIZE, sectors, buffer + buffered)) {
             break;
         }
@@ -595,13 +773,12 @@ uint8_t *port_mpeg_load_pcm(uint32_t lsn, uint32_t file_size, uint32_t *pcm_size
                 uint32_t payload = 9 + p[8];
 
                 if (payload + 4 <= packet_size && pcm_le32(p + payload) == 0x0000a0ff) {
-                    if (!pss_append_pcm(&pcm, p + payload + 4, packet_size - payload - 4, file_size)) {
+                    if (!pss_append_pcm(pcm, p + payload + 4, packet_size - payload - 4, file_size)) {
                         goto done;
                     }
-                    if (pcm.data != NULL && pcm.used == pcm.size) {
-                        *pcm_size = pcm.size;
-                        free(buffer);
-                        return pcm.data;
+                    if (pcm->data != NULL && pcm->used == pcm->size) {
+                        complete = 1;
+                        break;
                     }
                 }
             }
@@ -609,12 +786,88 @@ uint8_t *port_mpeg_load_pcm(uint32_t lsn, uint32_t file_size, uint32_t *pcm_size
         }
         buffered -= pos;
         memmove(buffer, buffer + pos, buffered);
+        if (stream != NULL && pcm->data != NULL) {
+            __atomic_store_n(&stream->have, pcm->used, __ATOMIC_RELEASE);
+            __atomic_store_n(&stream->state, 1, __ATOMIC_RELEASE);
+        }
     }
 
 done:
     free(buffer);
+    return complete;
+}
+
+uint8_t *port_mpeg_load_pcm(uint32_t lsn, uint32_t file_size, uint32_t *pcm_size) {
+    PssPcm pcm = {0};
+
+    if (pcm_load(lsn, file_size, &pcm, NULL)) {
+        *pcm_size = pcm.size;
+        return pcm.data;
+    }
     free(pcm.data);
     return NULL;
+}
+
+static void *pcm_stream_thread(void *arg) {
+    PcmStream *stream = arg;
+
+    port_name_thread("movie sound reader");
+    if (!pcm_load(stream->lsn, stream->file_size, &stream->pcm, stream) && stream->pcm.data != NULL) {
+        /* (the movie ended before its file was read, or the file's end is damaged) silence for the rest */
+        memset(stream->pcm.data + stream->pcm.used, 0, stream->pcm.size - stream->pcm.used);
+    }
+    if (stream->pcm.data != NULL) {
+        __atomic_store_n(&stream->have, stream->pcm.size, __ATOMIC_RELEASE);
+        __atomic_store_n(&stream->state, 1, __ATOMIC_RELEASE);
+    } else {
+        __atomic_store_n(&stream->state, -1, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+
+uint8_t *port_mpeg_stream_pcm(uint32_t lsn, uint32_t file_size, uint32_t *pcm_size, const uint32_t **have,
+                              const uint32_t *played) {
+    enum { FIRST = 192000 }; /* a second of it before the movie starts */
+    PcmStream *stream = &pcm_stream;
+
+    port_mpeg_stream_pcm_end();
+    memset(stream, 0, sizeof(*stream));
+    stream->lsn = lsn;
+    stream->file_size = file_size;
+    stream->played = played;
+    if (pthread_create(&stream->thread, NULL, pcm_stream_thread, stream) != 0) {
+        return NULL;
+    }
+    stream->running = 1;
+    for (;;) {
+        int state = __atomic_load_n(&stream->state, __ATOMIC_ACQUIRE);
+
+        if (state < 0) {
+            port_mpeg_stream_pcm_end();
+            return NULL;
+        }
+        if (state > 0) {
+            uint32_t read = __atomic_load_n(&stream->have, __ATOMIC_ACQUIRE);
+
+            if (read >= FIRST || read >= stream->pcm.size) {
+                break;
+            }
+        }
+        port_sleep(0.002);
+    }
+    *pcm_size = stream->pcm.size;
+    *have = &stream->have;
+    return stream->pcm.data;
+}
+
+void port_mpeg_stream_pcm_end(void) {
+    PcmStream *stream = &pcm_stream;
+
+    if (stream->running) {
+        __atomic_store_n(&stream->stop, 1, __ATOMIC_RELEASE);
+        pthread_join(stream->thread, NULL);
+        stream->running = 0;
+    }
 }
 
 /* ---- Pictures ----------------------------------------------------------------------------------- */
@@ -624,8 +877,8 @@ static uint8_t clamp_color(int value) {
 
 /* The IPU's CSC: ITU-R BT.601 with its 8-bit coefficients (in 128ths: 1.164 0x95, 1.596 0xCC,
    0.813 0x68, 0.391 0x32, 2.016 0x102), alpha 0x80. Two adjacent pixels share chroma. */
-static void convert_line(uint8_t *restrict out, const uint8_t *luma, const uint8_t *cb, const uint8_t *cr,
-                         int width) {
+static void convert_line_c(uint8_t *restrict out, const uint8_t *luma, const uint8_t *cb, const uint8_t *cr,
+                           int width) {
     for (int x = 0; x < width; x += 2) {
         int blue = cb[x / 2] - 128;
         int red = cr[x / 2] - 128;
@@ -646,18 +899,79 @@ static void convert_line(uint8_t *restrict out, const uint8_t *luma, const uint8
     }
 }
 
+#ifdef MOVIE_NEON
+/* One colour of 16 pixels: the luma's part plus the chroma's (each of its 8 for two pixels), a 128th of the
+   sum held to a byte, as convert_line_c's. */
+static inline uint8x16_t convert_color(uint16x8_t lum_low, uint16x8_t lum_high, int32x4_t chroma_low,
+                                       int32x4_t chroma_high) {
+    int32x4x2_t low = vzipq_s32(chroma_low, chroma_low);     /* pixels 0..7's */
+    int32x4x2_t high = vzipq_s32(chroma_high, chroma_high);  /* pixels 8..15's */
+    uint16x4_t p0 = vqshrun_n_s32(vaddq_s32(vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(lum_low))), low.val[0]), 7);
+    uint16x4_t p1 = vqshrun_n_s32(vaddq_s32(vreinterpretq_s32_u32(vmovl_u16(vget_high_u16(lum_low))), low.val[1]), 7);
+    uint16x4_t p2 = vqshrun_n_s32(vaddq_s32(vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(lum_high))), high.val[0]), 7);
+    uint16x4_t p3 = vqshrun_n_s32(vaddq_s32(vreinterpretq_s32_u32(vmovl_u16(vget_high_u16(lum_high))), high.val[1]), 7);
+
+    return vcombine_u8(vqmovn_u16(vcombine_u16(p0, p1)), vqmovn_u16(vcombine_u16(p2, p3)));
+}
+
+static void convert_line(uint8_t *restrict out, const uint8_t *luma, const uint8_t *cb, const uint8_t *cr, int width) {
+    int x = 0;
+
+    for (; x + 16 <= width; x += 16, out += 64) {
+        uint8x16_t y = vqsubq_u8(vld1q_u8(luma + x), vdupq_n_u8(16));
+        uint16x8_t lum_low = vmull_u8(vget_low_u8(y), vdup_n_u8(0x95));
+        uint16x8_t lum_high = vmull_u8(vget_high_u8(y), vdup_n_u8(0x95));
+        int16x8_t blue = vreinterpretq_s16_u16(vsubl_u8(vld1_u8(cb + x / 2), vdup_n_u8(128)));
+        int16x8_t red = vreinterpretq_s16_u16(vsubl_u8(vld1_u8(cr + x / 2), vdup_n_u8(128)));
+        int16x4_t blue_low = vget_low_s16(blue), blue_high = vget_high_s16(blue);
+        int16x4_t red_low = vget_low_s16(red), red_high = vget_high_s16(red);
+        int32x4_t half = vdupq_n_s32(64);
+        uint8x16x4_t pixels;
+
+        pixels.val[0] = convert_color(lum_low, lum_high, vmlal_n_s16(half, red_low, 0xCC), vmlal_n_s16(half, red_high, 0xCC));
+        pixels.val[1] = convert_color(lum_low, lum_high,
+                                      vmlsl_n_s16(vmlsl_n_s16(half, red_low, 0x68), blue_low, 0x32),
+                                      vmlsl_n_s16(vmlsl_n_s16(half, red_high, 0x68), blue_high, 0x32));
+        pixels.val[2] = convert_color(lum_low, lum_high, vmlal_n_s16(half, blue_low, 0x102),
+                                      vmlal_n_s16(half, blue_high, 0x102));
+        pixels.val[3] = vdupq_n_u8(0x80);
+        vst4q_u8(out, pixels);
+    }
+    if (x < width) {
+        convert_line_c(out, luma + x, cb + x / 2, cr + x / 2, width - x);
+    }
+}
+#else
+#define convert_line convert_line_c
+#endif
+
+/* (a job of the threads') one row of macroblocks of a picture converted in rows */
+typedef struct {
+    const Mpeg2Frame *frame;
+    uint8_t *rgb32;
+    int width;
+} ConvertRows;
+
+static void convert_rows(void *arg, int index) {
+    const ConvertRows *c = arg;
+
+    for (int y = index * 16; y < index * 16 + 16; y++) {
+        size_t chroma = (size_t)(y / 2) * (c->width / 2);
+        size_t luma = (size_t)y * c->width;
+
+        convert_line(c->rgb32 + luma * 4, c->frame->y + luma, c->frame->cb + chroma, c->frame->cr + chroma, c->width);
+    }
+}
+
 static void convert_picture(MpegState *s, const Mpeg2Frame *frame, uint8_t *rgb32, int mb_limit) {
     const Mpeg2Decoder *d = &s->decoder;
     int width = d->mb_width * 16;
     int n = 0;
 
     if (s->linear_output && mb_limit >= d->mb_width * d->mb_height) {
-        for (int y = 0; y < d->mb_height * 16; y++) {
-            size_t chroma = (size_t)(y / 2) * (width / 2);
-            size_t luma = (size_t)y * width;
+        ConvertRows rows = {frame, rgb32, width};
 
-            convert_line(rgb32 + luma * 4, frame->y + luma, frame->cb + chroma, frame->cr + chroma, width);
-        }
+        pool_run(NULL, convert_rows, &rows, d->mb_height);
         return;
     }
 
@@ -690,13 +1004,45 @@ static void output_picture(sceMpeg *mp, int index, void *rgb32, int mb_limit) {
     mp->dts = s->dts[index];
     s->pictures++;
     dispatch_simple(mp, CB_BACKGROUND);
-    convert_picture(s, s->decoder.frames[index], rgb32, mb_limit);
+    {
+        /* (a Vita's known uploads take a picture sent from the same place a moment ago for the same one, looked at
+           in a few places only, unless told its memory was written: port/gs/shared/known_uploads.cpp) */
+        int mbs = s->decoder.mb_width * s->decoder.mb_height;
+        size_t bytes = (size_t)(mb_limit < mbs ? mb_limit : mbs) * 0x400;
+
+        uint64_t t0 = movie_timed() ? port_ticks() : 0;
+
+        port_disc_note_write(rgb32, bytes);
+        convert_picture(s, s->decoder.frames[index], rgb32, mb_limit);
+        port_disc_note_write(rgb32, bytes);
+        movie_times.convert += movie_timed() ? port_ticks() - t0 : 0;
+    }
+}
+
+static void movie_times_out(void) {
+    if (movie_timed()) {
+        movie_times.left_at = port_ticks();
+        if (++movie_times.pictures % 30 == 0) {
+            double ms = 1e3 / port_ticks_per_second() / 30.0;
+
+            fprintf(stderr, "[movie] picture %d: of a picture, %.1f ms decoding (%.1f of them fetching the stream, %llu "
+                            "qwords and %llu waits for more), %.1f ms to RGB, %.1f ms outside the decoder\n",
+                    movie_times.pictures, (double)movie_times.decode * ms, (double)movie_times.stream * ms,
+                    (unsigned long long)movie_times.qwords / 30, (unsigned long long)movie_times.no_data / 30,
+                    (double)movie_times.convert * ms, (double)movie_times.outside * ms);
+            movie_times.decode = movie_times.stream = movie_times.convert = movie_times.outside = 0;
+            movie_times.qwords = movie_times.no_data = 0;
+        }
+    }
 }
 
 int sceMpegGetPicture(sceMpeg *mp, void *rgb32, int mbcount) {
     MpegState *s = state_of(mp);
     Mpeg2Decoder *d = &s->decoder;
 
+    if (movie_timed() && movie_times.left_at != 0) {
+        movie_times.outside += port_ticks() - movie_times.left_at;
+    }
     s->is_end = 0;
     for (;;) {
         int type = mpeg2_next_picture(d);
@@ -722,7 +1068,12 @@ int sceMpegGetPicture(sceMpeg *mp, void *rgb32, int mbcount) {
             stamp.pts = stamp.dts = -1;
             port_ipu_set_bp(mpeg2_unused_bits(d));
             dispatch(mp, &stamp);
-            mpeg2_decode_picture(d);
+            {
+                uint64_t t0 = movie_timed() ? port_ticks() : 0;
+
+                mpeg2_decode_picture(d);
+                movie_times.decode += movie_timed() ? port_ticks() - t0 : 0;
+            }
             s->pts[d->current] = stamp.pts;
             s->dts[d->current] = stamp.dts;
         }
@@ -734,6 +1085,7 @@ int sceMpegGetPicture(sceMpeg *mp, void *rgb32, int mbcount) {
         s->ref_count++;
         if (shown >= 0) {
             output_picture(mp, shown, rgb32, mbcount);
+            movie_times_out();
             return 1;
         }
     }

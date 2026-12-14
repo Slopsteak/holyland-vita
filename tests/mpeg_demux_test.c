@@ -25,6 +25,27 @@ int port_disc_read(uint32_t lsn, uint32_t sectors, void *buffer) {
     return 0;
 }
 
+void port_disc_note_write(const void *start, size_t bytes) {
+    (void)start;
+    (void)bytes;
+}
+
+uint64_t port_ticks(void) {
+    return 0;
+}
+
+double port_ticks_per_second(void) {
+    return 1.0;
+}
+
+void port_sleep(double seconds) {
+    (void)seconds;
+}
+
+void port_name_thread(const char *name) {
+    (void)name;
+}
+
 void port_event(const char *fmt, ...) {
     va_list args;
 

@@ -726,6 +726,7 @@ struct Bound {
     float w = 1.0f, h = 1.0f;   // the kept texture's size
     float ux = 1.0f, uy = 1.0f; // (a texel of the GS's to the kept texture's coordinates)
     float ox = 0.0f, oy = 0.0f; // where the GS's texel 0, 0 is in them (a buffer the game drew into: Screen)
+    bool nearest = false;       // (a buffer the game drew into, read with no filter: add_primitive's `tex`)
 };
 
 // The last finds in one of the unordered_maps below, by a few of the key's bits. A find there divides by the count
@@ -3287,6 +3288,7 @@ private:
         b.sy = float(th) * b.uy;
         b.w = float(sc.stride);
         b.h = float(sc.h);
+        b.nearest = !mag && !min;
         b.ok = true;
         return &b;
     }
@@ -3552,6 +3554,7 @@ private:
     void begin_scene(int slot) {
         if (slot < SCREENS) {
             show_swapped(slot);
+            frame_slot_ = slot;
         }
         Stage stage(ST_SCENE);
         Screen &sc = screens_[slot];
@@ -3585,6 +3588,7 @@ private:
             // cleared)
             sceGxmDepthStencilSurfaceSetForceLoadMode(sc.depth, sc.depth_kept ? SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED
                                                                               : SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
+            reopened_ = sc.depth_kept;
             sc.depth_kept = true;
         }
         vis_begin(slot);
@@ -4082,7 +4086,9 @@ private:
         stream(v - 12 * PRIM_VERTEX);
         checked(draw_call(prim_indices_, count),
                 "sceGxmDraw (the bars)");
-        edges();
+        if (!reopened_) { // (a scene taken up again has its own there)
+            edges();
+        }
     }
 
     // The frame's first row and first column. The GS takes a pixel's colour at its whole coordinates, so the game's
@@ -5432,7 +5438,10 @@ private:
             // drawn when the frame's scene begins.
             prim_held_ = false;
             if (open_ != s.screen) {
-                if (small_target(s.screen) ? open_ >= 0 && !small_target(open_) : open_ < 0) {
+                // (but not for the frame being drawn, whose scene was ended for a copy of it: under water the grid,
+                // the tint and the HUD that follow are the frame's own. Kept, they were drawn when the next frame
+                // was, which began before this one was shown, over the one that still was.)
+                if (small_target(s.screen) ? open_ >= 0 && !small_target(open_) : open_ < 0 && s.screen != frame_slot_) {
                     prim_held_ = hold_.base != nullptr;
                 }
                 if (prim_held_) {
@@ -5469,8 +5478,20 @@ private:
         bool smooth = bits(prim, 3, 1) != 0 && p.shape == PrimitiveShape::triangle;
         const GifVertex &last = p.vertices[p.vertex_count - 1];
         static const bool z32_steps = !getenv("KF4_VITA_GS_Z32") || atoi(getenv("KF4_VITA_GS_Z32")) != 0; // (0: as it was)
+        // The frame's first row and column (edges() has why they are left out): what starts at the frame's own corner,
+        // a screen pass, a fade, the under-water picture's grid, is drawn from half a pixel of the GS's before it,
+        // which covers them. A picture of the frame read by it is read from as much before.
+        const bool surface = textured && s.texture && (s.variant & F_SURF);
         auto put = [&](const GifVertex &g, float xg, float yg, float tu, float tv) {
             float f[7];
+            if (s.screen < SCREENS && xg == s.ofx) {
+                xg -= 0.5f;
+                tu -= surface ? 0.5f * s.texture->ux : 0.0f;
+            }
+            if (s.screen < SCREENS && yg == s.ofy) {
+                yg -= 0.5f;
+                tv -= surface ? 0.5f * s.texture->uy : 0.0f;
+            }
             float w = 1.0f;
             if (p.shape == PrimitiveShape::triangle && textured && !fst && g.q > 0.0f && std::isfinite(g.q)) {
                 w = 1.0f / g.q;
@@ -5498,6 +5519,18 @@ private:
             memcpy(v + 28, &rgba, 4);
             v += PRIM_VERTEX;
         };
+        // A frame read with no filter from whole texels (the under-water grid, the menus' backdrop): the GS takes
+        // texel n for pixel n. The corner of pixel n is drawn half a pixel of the GS's on (f[0] below), so the
+        // texel's is too: without it what was read came a Vita's pixel late, and the picture moved down and to the
+        // right by one each time it was read.
+        auto half = [&](float &tu, float &tv) {
+            if (!surface || !s.texture->nearest) {
+                return;
+            }
+            const float u = (tu - s.texture->ox) / s.texture->ux, t = (tv - s.texture->oy) / s.texture->uy;
+            tu += std::fabs(u - std::round(u)) < 0.03f ? 0.5f * s.texture->ux : 0.0f;
+            tv += std::fabs(t - std::round(t)) < 0.03f ? 0.5f * s.texture->uy : 0.0f;
+        };
         auto tex = [&](const GifVertex &g, float &tu, float &tv) {
             tu = tv = 0.0f;
             if (!textured || !s.texture) {
@@ -5511,6 +5544,7 @@ private:
                 tu = g.s / q * s.texture->sx + s.texture->ox;
                 tv = g.t / q * s.texture->sy + s.texture->oy;
             }
+            half(tu, tv);
         };
         if (p.shape == PrimitiveShape::triangle) {
             for (int i = 0; i < 3; i++) {
@@ -5528,6 +5562,7 @@ private:
                 float q = b.q != 0.0f && std::isfinite(b.q) ? b.q : 1.0f;
                 u0 = a.s / q * s.texture->sx + s.texture->ox;
                 v0 = a.t / q * s.texture->sy + s.texture->oy;
+                half(u0, v0);
             }
             put(b, x0, y0, u0, v0);
             put(b, x1, y0, u1, v0);
@@ -7019,6 +7054,8 @@ private:
     uint32_t smode2_seen_ = 0xFFFFFFFFu; // (the display's SMODE2 at the last vblank: vsync)
     const bool steady_fields_ = !(getenv("KF4_VITA_GS_FIELDS") && atoi(getenv("KF4_VITA_GS_FIELDS")) != 0);
     uint64_t pace_vblanks_ = 0, pace_at_ = 0;
+    int frame_slot_ = -1;   // (the screen buffer a scene was last begun in: the frame being drawn)
+    bool reopened_ = false; // (the scene open is one more of its frame's)
     bool tear_on_ = false; // (TearWatch)
     uint64_t tear_flip_sum_ = 0, tear_flips_ = 0; // (how long after the screen's vblank the buffers were queued)
     uint64_t log_scene_ = getenv("KF4_VITA_GS_LOG2") ? strtoull(getenv("KF4_VITA_GS_LOG2"), nullptr, 0) : 0;

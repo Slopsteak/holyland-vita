@@ -1481,7 +1481,7 @@ public:
     DrawList &list_of(const RdHeld &held, bool shadow) {
         uint32_t h = held.count * 0x9E3779B1u + (shadow ? 1 : 0);
         for (uint32_t i = 0; i < held.count; i++) {
-            h = (h ^ uint32_t(uintptr_t(held.meshes[i].get()) >> 3)) * 0x85EBCA6Bu;
+            h = (h ^ uint32_t(uintptr_t(held.meshes[i]) >> 3)) * 0x85EBCA6Bu;
         }
         const uint32_t place = (h ^ (h >> 15)) & (LISTS - 1);
         auto these = [&](const DrawList &l) {
@@ -1489,7 +1489,7 @@ public:
                 return false;
             }
             for (uint32_t i = 0; i < held.count; i++) {
-                if (l.meshes[i].get() != held.meshes[i].get()) {
+                if (l.meshes[i].get() != held.meshes[i]) {
                     return false;
                 }
             }
@@ -1502,11 +1502,19 @@ public:
             return *kept;
         }
         DrawList &l = !a.valid ? a : !b.valid ? b : uint32_t(counts_.scenes) - a.used >= uint32_t(counts_.scenes) - b.used ? a : b;
-        fetched_.assign(held.meshes, held.meshes + held.count);
+        fetch_held(held);
         make_list(l, shadow);
         fetched_.clear();
         counts_.lists_made++;
         return l;
+    }
+
+    // A held draw's meshes, each with a hold of this thread's own (they outlive the slot in a kept list)
+    void fetch_held(const RdHeld &held) {
+        fetched_.clear();
+        for (uint32_t i = 0; i < held.count; i++) {
+            fetched_.push_back(held.meshes[i]->shared_from_this());
+        }
     }
 
     // l from fetched_'s meshes: each one's GpuMesh, and whether they can all be left out as one
@@ -4054,7 +4062,7 @@ private:
         if (keep_ && !slow && (d.program == 0 || d.program == 0x700 || d.program == 0x5A0)) {
             list = &list_of(held, d.program == 0x5A0);
         } else {
-            fetched_.assign(held.meshes, held.meshes + held.count);
+            fetch_held(held);
         }
         PORT_STAGE(ST_FETCH);
         slow_program_ = d.program;

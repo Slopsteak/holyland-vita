@@ -40,7 +40,9 @@ struct RdBatch {
 // (program 0x000: position, normal, ST, colour as 32-bit integers), 16 words a vertex. Program 0x280's
 // (RD_VF_FLOAT_SKIN) take eight qwords, 32 words: the four of VU1 memory (floats), then what the vertex
 // shader needs of the batch around it (rd_vertex_words; render.cpp, take_batch_280).
-struct RdMeshData {
+// (a frame's draws name their meshes by address, without owning them: render.cpp keeps a mesh for as long as a frame
+// that named it can be read, and a reader that keeps one for longer takes its own hold with shared_from_this)
+struct RdMeshData : std::enable_shared_from_this<RdMeshData> {
     RdMesh id;
     uint32_t key, gen;
     std::vector<RdBatch> batches;
@@ -76,7 +78,7 @@ bool rd_fetch(uint64_t value, RdDraw &draw, RdCamera &camera, std::vector<std::s
 struct RdHeld {
     const RdDraw *draw = nullptr;
     const RdCamera *camera = nullptr;
-    const std::shared_ptr<const RdMeshData> *meshes = nullptr;
+    const RdMeshData *const *meshes = nullptr; // (good while the slot is held: shared_from_this to keep one)
     uint32_t count = 0;
     void *slot = nullptr;
 };

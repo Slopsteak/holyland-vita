@@ -598,6 +598,38 @@ Map 110 runs at full speed with a millisecond to spare on this thread. Map 0 is 
 DMA thread waiting for work 2.9 ms of it: there the game's own thread is the limit now (20.0 ms of its code a vblank),
 and nothing done to the renderer's thread will show until that is shorter.
 
+### Where the game's thread's time goes (2026-12-13)
+
+With the DMA thread waiting for work at map 0, the game's thread was profiled there: the profiling build ("The
+profiler", above; `cmake --build out/vita-profile --target kf4.vpk`, the whole build does not link there) for the
+functions, then the stage sampler with stages inside the port's record layer (`port/render/render.cpp`) for its parts.
+The profiling build counts every thread that runs counted code as one, so the sound's thread shows in it (`from
+spu2.c`, 15% of the samples), and its small functions are overcounted: it ranks, it does not measure.
+
+- The profile's first entry is `part_meshes` (16%), which is the port's own: the look-up of a model part's meshes
+  (`rd_meshes_from_blocks`). After it come the game's matrix and collision code (`sceVu0ApplyMatrix` 6%, `ecossin` 4%,
+  `Collision_TransformPoint`, `sceVu0MulMatrix`, `Matrix_Multiply` 3% each) and the native draws' own functions.
+- Of the game thread's 21.9 ms a vblank at map 0, 9.1 were the record layer: 3.9 summing the first 0x80 bytes of every
+  block of every part (7200 blocks a frame; each block's size is in its own header, so each read waits for the one
+  before), 2.3 looking up the blocks whose turn it is (one frame in 8: 6 us a block), 2.0 recording the draws and 0.9
+  beginning a frame.
+
+The last two were one thing: a frame's slot held a `shared_ptr` for every mesh of every draw, copied in by `rd_draw`
+after two look-ups by id and let go when the slot was taken again, each a cache line of another mesh's. A slot now
+names its meshes by address (`Slot::meshes`, `RdHeld::meshes`); a mesh that leaves the cache is kept (`retired`) until
+every frame that could name it has had its slot taken again, as the slots' own holds kept it; a reader that keeps a
+mesh takes its own hold (`shared_from_this`: `rd_fetch`, the Vita renderer's kept lists); and the ids last asked for
+are found in a small table (`mesh_by_id`). This is every host's code. Recording the draws went from 2.0 to 0.8 ms a
+vblank, beginning a frame from 0.9 to 0.04, and map 0 from 20.6 to 18.7 ms a vblank; 40 maps' pictures on the Vita
+and four on the Mac are the same.
+
+What is left at map 0 is both threads at once: the game's thread is at work 18.3 ms a vblank and the DMA thread waits
+for only 1.0. On the game's thread the sum and the look-ups are still 6.2 ms. They can be made cheaper as they are
+(a part's list keeping its blocks' places and cache entries, so that the headers are read side by side and a look-up
+is a hash and a comparison), or done without by having the game's own writers say so (`Model_SetTexture`,
+`Model_SetPrimBits`, `Model_SetAlphaBlend`, `Model_SetVertexColour`, `Model_SetBlockGsWords`, `Model_SetUvsFromScreen`:
+in `patches32/`, which would make a change from a writer not found show up to 8 frames late, as a vertex's does now).
+
 ### Crash dumps
 
 A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,

@@ -629,6 +629,46 @@ void mesh_ended(RdMesh) {}
 #endif
 std::unordered_map<RdMesh, std::shared_ptr<const RdMeshData>> by_id; // (the meshes cache holds)
 RdMesh next_id = 1;
+// The meshes of the last ids asked for, by the id's low bits: rd_draw asks for every mesh of every draw of every
+// frame, and a look-up in by_id is two cache lines a Vita has to fetch. An entry is its mesh's while the mesh is in
+// by_id (mesh_gone clears it).
+constexpr uint32_t RECENT_IDS = 4096;
+struct RecentId {
+    RdMesh id = 0;
+    const RdMeshData *mesh = nullptr;
+};
+std::vector<RecentId> recent_ids(RECENT_IDS);
+inline const RdMeshData *mesh_by_id(RdMesh id) {
+    RecentId &r = recent_ids[id % RECENT_IDS];
+    if (r.id == id && r.mesh) {
+        return r.mesh;
+    }
+    auto it = by_id.find(id);
+    if (it == by_id.end()) {
+        return nullptr;
+    }
+    r.id = id;
+    r.mesh = it->second.get();
+    return r.mesh;
+}
+// A frame's slot names its meshes by address and does not own them (a shared_ptr copied into the slot for every mesh
+// of every draw, and let go when the slot is taken again, was a cache line of another mesh's fetched twice a mesh a
+// frame: 1.5 ms a vblank of the game's thread at a full map on a Vita). So a mesh that leaves by_id is kept here
+// until every frame that could name it has had its slot taken again: SLOTS frames, as the slots' own holds kept it.
+struct Retired {
+    uint32_t frame;
+    std::shared_ptr<const RdMeshData> mesh;
+};
+std::vector<Retired> retired;
+uint32_t frame_count_now();
+void mesh_gone(const std::shared_ptr<const RdMeshData> &mesh) {
+    RecentId &r = recent_ids[mesh->id % RECENT_IDS];
+    if (r.id == mesh->id) {
+        r = RecentId();
+    }
+    retired.push_back({frame_count_now(), mesh});
+    by_id.erase(mesh->id);
+}
 
 // ---- KF4_ND_DUMP=FILE (debug only; NATIVE_DRAW.md's open questions, P0-3) ------------------------
 // A text file of what the core is handed, for tools/nd_measure.py: per frame "F serial parsed reparsed
@@ -709,7 +749,7 @@ struct Slot {
     uint32_t serial = 0;
     std::vector<RdDraw> draws;
     std::vector<uint32_t> first_mesh; // each draw's first in meshes
-    std::vector<std::shared_ptr<const RdMeshData>> meshes;
+    std::vector<const RdMeshData *> meshes; // (not owned: `retired`)
     std::vector<RdCamera> cameras;
     SlotsLock lock;
 };
@@ -717,6 +757,9 @@ SlotsLock slots_lock;
 Slot slots[SLOTS];
 uint32_t serial = 0; // the frame's (24 bits in a handle)
 uint32_t frame_count = 0;
+uint32_t frame_count_now() {
+    return frame_count;
+}
 // the consumer (the PC renderer): the last frame whose RD_ND_FRAME mark it has met (rd_consumer_frame)
 std::atomic<uint32_t> consumer_frame{0};
 std::atomic<bool> consumer{false};
@@ -771,7 +814,7 @@ extern "C" RdMesh rd_mesh_from_block(const void *block, uint32_t qwords, uint32_
     CacheEntry &e = cache[key];
     if (e.mesh) {
         mesh_ended(e.mesh->id);
-        by_id.erase(e.mesh->id);
+        mesh_gone(e.mesh);
     }
     e.gen = want;
     e.touched = 0;
@@ -989,6 +1032,19 @@ extern "C" uint64_t rd_begin_frame(void) {
         s.meshes.clear();
         s.cameras.clear();
     }
+    // (the meshes that left by_id SLOTS frames ago or more: no slot names one now)
+    if (!retired.empty()) {
+        size_t kept = 0;
+        for (size_t i = 0; i < retired.size(); i++) {
+            if (frame_count - retired[i].frame < SLOTS) {
+                if (kept != i) {
+                    retired[kept] = std::move(retired[i]);
+                }
+                kept++;
+            }
+        }
+        retired.resize(kept);
+    }
     // meshes not asked for in a while leave the cache (a slot that still names one keeps it alive)
     if (frame_count % 64 == 0) {
 #ifdef __vita__
@@ -1003,7 +1059,7 @@ extern "C" uint64_t rd_begin_frame(void) {
             if (frame_count - it->second.frame > keep_frames) {
                 if (it->second.mesh) {
                     mesh_ended(it->second.mesh->id);
-                    by_id.erase(it->second.mesh->id);
+                    mesh_gone(it->second.mesh);
                 }
                 it = cache.erase(it);
             } else {
@@ -1045,8 +1101,10 @@ extern "C" uint64_t rd_draw(const RdDraw *d, const RdMesh *meshes, uint32_t coun
     if (d->camera >= s.cameras.size()) {
         return 0;
     }
+    static std::vector<const RdMeshData *> found; // (the game's thread's alone)
+    found.resize(count);
     for (uint32_t i = 0; i < count; i++) {
-        if (by_id.find(meshes[i]) == by_id.end()) {
+        if (!(found[i] = mesh_by_id(meshes[i]))) {
             return 0;
         }
     }
@@ -1055,9 +1113,7 @@ extern "C" uint64_t rd_draw(const RdDraw *d, const RdMesh *meshes, uint32_t coun
     s.draws.push_back(*d);
     s.draws.back().mesh_count = count;
     s.first_mesh.push_back(uint32_t(s.meshes.size()));
-    for (uint32_t i = 0; i < count; i++) {
-        s.meshes.push_back(by_id[meshes[i]]);
-    }
+    s.meshes.insert(s.meshes.end(), found.begin(), found.end());
     rd_stats.draws++;
     if (dump.file()) { // (KF4_ND_DUMP)
         for (uint32_t i = 0; i < count; i++) {
@@ -1148,7 +1204,10 @@ bool rd_fetch(uint64_t value, RdDraw &draw, RdCamera &camera, std::vector<std::s
     }
     draw = s.draws[index];
     camera = s.cameras[draw.camera];
-    meshes.assign(s.meshes.begin() + s.first_mesh[index], s.meshes.begin() + s.first_mesh[index] + draw.mesh_count);
+    meshes.clear();
+    for (uint32_t m = 0; m < draw.mesh_count; m++) {
+        meshes.push_back(s.meshes[s.first_mesh[index] + m]->shared_from_this());
+    }
     return true;
 }
 
@@ -1303,6 +1362,9 @@ void capture_frame(const Slot &s, RdCaptureEmit emit) {
 
 // The replay's side (kf4-gsreplay's thread): the capture's meshes by its ids
 std::unordered_map<uint32_t, std::shared_ptr<const RdMeshData>> replay_meshes;
+// (the slots name a replay's meshes by address too: one that leaves replay_meshes is kept through the replay it was in
+// and the one after)
+std::vector<std::shared_ptr<const RdMeshData>> replay_retired, replay_retired_before;
 
 } // namespace
 
@@ -1343,6 +1405,11 @@ extern "C" void rd_capture_poll(RdCaptureEmit emit) {
 }
 
 extern "C" void rd_replay_reset(void) {
+    replay_retired_before = std::move(replay_retired);
+    replay_retired.clear();
+    for (const auto &m : replay_meshes) {
+        replay_retired.push_back(m.second);
+    }
     replay_meshes.clear();
     memset(&rd_replay_stats, 0, sizeof(rd_replay_stats));
 }
@@ -1372,8 +1439,14 @@ extern "C" int rd_replay_record(uint32_t type, const void *data, size_t size) {
             rd_replay_stats.meshes_refused++;
             fprintf(stderr, "native draw: the capture's block %#x (%u qwords) is refused: %s\n", head.key, head.qwords,
                     !known ? "not a vertex format the parser knows" : why_refused);
-            replay_meshes.erase(head.id);
+            if (auto it = replay_meshes.find(head.id); it != replay_meshes.end()) {
+                replay_retired.push_back(it->second);
+                replay_meshes.erase(it);
+            }
             return 1;
+        }
+        if (auto it = replay_meshes.find(head.id); it != replay_meshes.end()) {
+            replay_retired.push_back(it->second);
         }
         replay_meshes[head.id] = mesh;
         return 1;
@@ -1446,7 +1519,7 @@ extern "C" int rd_replay_record(uint32_t type, const void *data, size_t size) {
             if (it == replay_meshes.end()) {
                 ok = false;
             } else if (ok) {
-                s.meshes.push_back(it->second);
+                s.meshes.push_back(it->second.get());
             }
         }
         if (d.program == 0x280) {

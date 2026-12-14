@@ -896,6 +896,16 @@ frame being drawn over (38 of 3337 before). It is on always now: 0 of 4513, and 
 | shown as they came | 16.88, 16.99 | 22.1, 22.5 |
 | held for their turn | 17.05, 17.06 | 22.5, 22.6 |
 
+A third way to the same stairs was left where the game draws into another buffer in the middle of its frame (fire, water,
+scrolled textures), seen at map 9's big fire in 46 to 49 of 50 of the screen's vblanks, at 30 and at 60. The game says
+which buffer is shown just after a vblank and then draws into the other one. The renderer took that at the next vblank, so
+every frame was begun in the buffer still on the screen. One that is a single scene waited for the chip's sync object and did
+not show; one that is cut in two by the other buffer had its first half drawn over the picture shown. `show_swapped` now
+asks for the registers as they are when a frame is begun (`port_gs_shown_now`), and shows the finished buffer first; with pictures
+between, the frame goes into the spare buffer instead (`KF4_VITA_FLIP_EARLY=0`: neither). At the fire: 0 of 1372 at 30 (135 of
+1352 before) and 0 of 1382 at 60 (147 of 1397). In the walk 0 of 4225 and 0 of 4361. The 40 maps' pictures are the same
+bytes as before, and the walk at 60 takes 17.54 ms a vblank (18.15 before).
+
 What the screen shows was compared with what was drawn: `KF4_VITA_SHOTS=N,N,...` copies 8 buffers in a row off the
 screen with the DMA controller while the game runs at full speed. 71 of them at 9 places of the walk, beside the frames
 of a run with `--dump-frames`: the same pixels but for up to 1500 in the sky (its clouds; not looked into), and none

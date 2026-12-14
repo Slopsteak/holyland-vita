@@ -521,6 +521,8 @@ void port_gs_set_native_scale(int scale);
    on an integrated GPU, 1 on any other that is not a discrete one (lavapipe) and with no window
    (headless) */
 int port_gs_native_scale(void);
+/* PMODE and DISPFB1 and 2 as the game has them for what is being drawn now (port/platform/gs.c; the renderer's thread) */
+int port_gs_shown_now(uint64_t *pmode, uint64_t dispfb[2]);
 /* The height in pixels the window shows the picture at (port_video_fit), 0 with no window: written
    at each present, read by the GS's thread */
 int port_video_picture_height(void);

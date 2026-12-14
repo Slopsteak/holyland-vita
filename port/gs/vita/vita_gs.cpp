@@ -1407,6 +1407,7 @@ struct Counts {
     uint64_t lines_from_draws = 0;
     uint64_t us_begin_call[2] = {}, us_end_call[2] = {}, between_arena_waits = 0, us_arena_waits = 0;
     uint64_t us_gpu_idle = 0, us_gpu_idle2 = 0, between_behind = 0, between_rested = 0, solid_runs = 0;
+    uint64_t shown_early = 0; // (show_swapped)
     uint64_t us_gpu_frame_left = 0, us_gpu_between = 0, between_spare_busy = 0;
     uint64_t between_widened = 0, between_spares = 0, between_waits = 0, us_between_waits = 0, between_late = 0;
     std::map<uint32_t, uint64_t> programs_left, targets_left;
@@ -3518,7 +3519,42 @@ private:
         return best;
     }
 
+    // The game writes which buffer is shown right after a vblank, then draws into the one that has left the screen. The
+    // vblank's list of the registers (vsync) has that a vblank later, so a frame begun in the buffer on the screen asks
+    // for it as it stands now, and puts the other on the screen first. Without this the draw was a vblank early. For a
+    // frame of one scene the chip's sync object hid it; one of more (the buffers the game draws into in the middle of a
+    // frame: fire, water, scrolled textures) had its first scene drawn over the picture shown.
+    // While pictures between are made the screen's order is theirs (between_vsync) and nothing is shown here: leaving_ says
+    // that the buffer is about to leave the screen, and the frame goes into the spare. (KF4_VITA_FLIP_EARLY=0: without.)
+    void show_swapped(int slot) {
+        static const bool early = !getenv("KF4_VITA_FLIP_EARLY") || atoi(getenv("KF4_VITA_FLIP_EARLY")) != 0;
+        leaving_ = false;
+        if (!early || slot != shown_ || open_ >= 0) {
+            return;
+        }
+        uint64_t pmode = 0, dispfb[2] = {0, 0};
+        if (!port_gs_shown_now(&pmode, dispfb) || !(pmode & 3)) {
+            return;
+        }
+        const int now = screen_of(uint32_t(dispfb[(pmode & 2) ? 1 : 0] & 0x1FF), false);
+        if (now < 0 || now == shown_ || has_held(now)) {
+            return;
+        }
+        if (between_on_ && (tape_live_ || between_active() || between_ready_ >= 0)) {
+            leaving_ = true;
+            return;
+        }
+        hud_frames_ += hud_;
+        show(screens_[now]);
+        shown_ = now;
+        counts_.shown++;
+        counts_.shown_early++;
+    }
+
     void begin_scene(int slot) {
+        if (slot < SCREENS) {
+            show_swapped(slot);
+        }
         Stage stage(ST_SCENE);
         Screen &sc = screens_[slot];
         // (a screen's scene takes the next of the primitives' memories; another buffer's goes on in the one in use,
@@ -3557,7 +3593,7 @@ private:
         // (with pictures between: the comment at on_screen) a frame begun in a buffer that is leaving the screen goes
         // into the spare, which that buffer then is
         bool moved_in = false;
-        if (between_on_ && slot < SCREENS && on_display_phys_ != sc.phys && on_screen[sc.phys].load() > 0 &&
+        if (between_on_ && slot < SCREENS && (on_display_phys_ != sc.phys || leaving_) && on_screen[sc.phys].load() > 0 &&
             on_screen[spare_.phys].load() == 0) {
             std::swap(sc.pixels, spare_.pixels);
             std::swap(sc.surface, spare_.surface);
@@ -6855,6 +6891,7 @@ private:
     int open_ = -1, shown_ = 0;
     const bool solid_ = !getenv("KF4_VITA_SOLID") || atoi(getenv("KF4_VITA_SOLID")) != 0; // (solid_of)
     // (pictures between: the comment at T_VERTEX)
+    bool leaving_ = false; // (show_swapped)
     bool between_on_ = false;
     int prim_arenas_ = 3;
     Screen between_[2], spare_;       // the buffers the pictures between are drawn into, in turn; the game's frames' spare

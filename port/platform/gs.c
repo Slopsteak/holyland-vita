@@ -1144,6 +1144,29 @@ void port_gs_post_vsync(void) {
     port_dmac_post_vsync();
 }
 
+/* (the controller's thread, in the middle of its work) PMODE and DISPFB1 and 2 as the game has them for what is being
+   drawn now: at the next vblank's when that one waits in the queue already, else as they are. The game sets them just
+   after a vblank, so the last vblank's are the frame before's. */
+int port_gs_shown_now(uint64_t *pmode, uint64_t dispfb[2]) {
+    uint64_t tail = __atomic_load_n(&queue_tail, __ATOMIC_RELAXED);
+    const volatile uint64_t *from = (const volatile uint64_t *)ee_hw_ptr(0x12000000);
+    int queued;
+
+    queued = __atomic_load_n(&queue_head, __ATOMIC_ACQUIRE) != tail;
+    for (;;) {
+        if (queued) {
+            from = queue[tail % VSYNC_QUEUE].privileged;
+        }
+        *pmode = from[0];
+        dispfb[0] = from[0x70 / 8];
+        dispfb[1] = from[0x90 / 8];
+        if (queued || __atomic_load_n(&queue_head, __ATOMIC_ACQUIRE) == tail) {
+            return 1;
+        }
+        queued = 1; /* (a vblank came meanwhile: its own) */
+    }
+}
+
 void port_gs_set_native_scale(int scale) {
     port_options.native_scale = scale;
 #ifdef KF4_HAVE_PARALLEL_GS

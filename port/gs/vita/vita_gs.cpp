@@ -20,6 +20,7 @@
 // shows that buffer. All of it runs on the DMA controller's thread.
 #include "vita_gs.h"
 
+#include <arm_neon.h>
 #include <psp2/display.h>
 #include <psp2/gxm.h>
 #include <psp2/io/stat.h>
@@ -191,12 +192,16 @@ bool inverse4(double *inv, const double *m) {
 }
 
 // A vertex matrix (to the screen's space) taken on by a camera's move there: out = move vm
+// (four numbers at once: each is multiplied and added in the order written, move[row] * v[0] + move[4 + row] * v[1] ...)
 inline void moved(const float *move, const float *vm, float *out) {
+    const float32x4_t m0 = vld1q_f32(move), m1 = vld1q_f32(move + 4), m2 = vld1q_f32(move + 8), m3 = vld1q_f32(move + 12);
     for (int col = 0; col < 4; col++) {
-        const float *v = &vm[col * 4];
-        for (int row = 0; row < 4; row++) {
-            out[col * 4 + row] = move[row] * v[0] + move[4 + row] * v[1] + move[8 + row] * v[2] + move[12 + row] * v[3];
-        }
+        const float32x4_t v = vld1q_f32(&vm[col * 4]);
+        float32x4_t sum = vmulq_lane_f32(m0, vget_low_f32(v), 0);
+        sum = vaddq_f32(sum, vmulq_lane_f32(m1, vget_low_f32(v), 1));
+        sum = vaddq_f32(sum, vmulq_lane_f32(m2, vget_high_f32(v), 0));
+        sum = vaddq_f32(sum, vmulq_lane_f32(m3, vget_high_f32(v), 1));
+        vst1q_f32(&out[col * 4], sum);
     }
 }
 
@@ -642,19 +647,63 @@ const SceGxmProgram *compile(const std::string &source, shark_type type) {
     return static_cast<const SceGxmProgram *>(kept);
 }
 
+// A program's uniform: where it is in the memory its uniforms are given in (at, in floats), when writing its floats
+// there as they are is what sceGxmSetUniformDataF does, which is tried once when the program is made; -1: through that
+// call, which took a third of a microsecond each, a dozen for a draw.
+struct Uniform {
+    const SceGxmProgramParameter *p = nullptr;
+    int32_t at = -1;
+    uint32_t size = 0; // in floats
+
+    void find(const SceGxmProgram *gxp, const char *name) {
+        p = sceGxmProgramFindParameterByName(gxp, name);
+        at = -1;
+        if (!p) {
+            return;
+        }
+        size = sceGxmProgramParameterGetArraySize(p) * sceGxmProgramParameterGetComponentCount(p);
+        const uint32_t place = sceGxmProgramParameterGetResourceIndex(p);
+        const uint32_t words = std::max(1u, uint32_t(sceGxmProgramGetDefaultUniformBufferSize(gxp) / 4));
+        if (size == 0 || size % 4 != 0 || place + size > words) {
+            return;
+        }
+        std::vector<float> data(size), by_call(words), by_hand(words);
+        for (uint32_t i = 0; i < size; i++) {
+            data[i] = 1.0f + 0.37f * float(i);
+        }
+        if (sceGxmSetUniformDataF(by_call.data(), p, 0, size, data.data()) < 0) {
+            return;
+        }
+        memcpy(&by_hand[place], data.data(), size_t(size) * 4);
+        if (memcmp(by_call.data(), by_hand.data(), size_t(words) * 4) == 0) {
+            at = int32_t(place);
+        }
+    }
+    void set(void *buffer, uint32_t count, const float *data) const {
+        if (at < 0 || count > size) {
+            sceGxmSetUniformDataF(buffer, p, 0, count, data);
+            return;
+        }
+        float *to = static_cast<float *>(buffer) + at;
+        for (uint32_t i = 0; i < count; i += 4) { // (count: whole rows of four)
+            vst1q_f32(to + i, vld1q_f32(data + i));
+        }
+    }
+    explicit operator bool() const { return p != nullptr; }
+};
+
 struct VertexProgram {
     const SceGxmProgram *gxp = nullptr;
     SceGxmVertexProgram *program = nullptr;
-    const SceGxmProgramParameter *m[4] = {}, *l[3] = {}, *c[3] = {}, *amb = nullptr, *tex = nullptr, *pp = nullptr,
-                                 *pc = nullptr, *wave = nullptr, *col = nullptr, *cut = nullptr;
+    Uniform m[4], l[3], c[3], amb, tex, pp, pc, wave, col, cut;
     // (the skinned models': the two sets' matrix rows and light rows, the tint, the sphere matrices' rows)
-    const SceGxmProgramParameter *sets = nullptr, *set_lights = nullptr, *scale = nullptr, *bias = nullptr, *sphere = nullptr;
+    Uniform sets, set_lights, scale, bias, sphere;
 };
 
 struct FragmentShader {
     SceGxmShaderPatcherId id = nullptr;
     const SceGxmProgram *gxp = nullptr;
-    const SceGxmProgramParameter *fogcol = nullptr, *alpha = nullptr, *fogab = nullptr;
+    Uniform fogcol, alpha, fogab;
     bool uniforms = false, failed = false;
 };
 
@@ -779,12 +828,13 @@ struct Held {
 // frames the buffer the game draws its next frame into is on the screen for most of that frame's drawing. Instead:
 //  - on_screen[buffer] counts the times the buffer is on the screen or queued for it. The display's callback takes
 //    one off for the buffer before, once the one after it is on the screen.
-//  - a game's frame begun in a buffer that is on the screen with a picture between queued after it goes into the
+//  - a game's frame begun in a buffer that is on the screen with another queued after it goes into the
 //    spare instead (begin_scene), and the buffer is the spare from then. What the buffer held is not copied (4 ms of
 //    the chip's time for the screen's 522 thousand pixels): such a frame has the world's camera moving, and the
 //    game draws all of it, as it must with its own two buffers, where what was there is two frames old;
 //  - a scene's end waits a little for its buffer to be off the screen (end_scene), which after that is rare;
-//  - with a game's frame alone queued after it, a buffer is drawn into as without pictures between;
+//    (Both also while no pictures between are made. They were not at first, and with the frames held for their turn,
+//    FlipPace, half of the screen's vblanks then showed a frame being drawn over, the chip's tiles as a flight of stairs.)
 //  - the callback waits for the chip to have drawn the buffer's last scene before it shows it.
 constexpr int PHYS_SPARE = SCREENS, PHYS_BETWEEN = SCREENS + 1, PHYS_COUNT = SCREENS + 3;
 std::atomic<int> on_screen[PHYS_COUNT];
@@ -1086,6 +1136,11 @@ struct Run {
     uint16_t prim = 0;
     bool fogcol = false;
     mutable uint16_t kept = 0;
+    // (a skinned model's shine, drawn over its first pass: that pass's writes and set-up)
+    bool sphere = false;
+    OpSpan ops2;
+    uint32_t ad2_count = 0;
+    mutable uint16_t kept2 = 0;
     uint8_t amin = 255, amax = 0; // the least and the most of its vertices' alphas (a mesh of program 0x000)
     // The box around its vertices in the mesh's own space, one for each matrix set its vertices use (sets' bits; a
     // mesh of program 0x000 has the first alone): least x, y, z then most while it is made, its middle then half
@@ -1127,6 +1182,19 @@ inline void centred(float box[6]) {
         float least = box[i], most = box[i + 3];
         box[i] = (least + most) * 0.5f;
         box[i + 3] = (most - least) * 0.5f;
+    }
+}
+
+// box (middle and half size) made to reach around another too, by no less than either reaches
+inline void around(float box[6], const float other[6]) {
+    for (int i = 0; i < 3; i++) {
+        const float least = std::min(box[i] - box[i + 3], other[i] - other[i + 3]);
+        const float most = std::max(box[i] + box[i + 3], other[i] + other[i + 3]);
+        box[i] = (least + most) * 0.5f;
+        box[i + 3] = (most - least) * 0.5f;
+        while (box[i] - box[i + 3] > least || box[i] + box[i + 3] < most) {
+            box[i + 3] = std::nextafter(box[i + 3], std::numeric_limits<float>::infinity());
+        }
     }
 }
 
@@ -1208,11 +1276,17 @@ struct GpuMesh {
             write(gs_reg::prim, (b.tag[0] >> 47) & 0x7FF);
             add_op(list, gs_reg::prim, run.prim);
             run.ops = pool.keep(list);
+            run.sphere = b.sphere;
             if (b.sphere) {
+                list.clear();
                 for (size_t i = 0; i + 1 < b.ad2.size(); i += 2) {
                     write(b.ad2[i], b.ad2[i + 1]);
+                    add_op(list, b.ad2[i], b.ad2[i + 1]);
                 }
                 write(gs_reg::prim, (b.tag2[0] >> 47) & 0x7FF);
+                add_op(list, gs_reg::prim, (b.tag2[0] >> 47) & 0x7FF);
+                run.ops2 = pool.keep(list);
+                run.ad2_count = uint32_t(b.ad2.size() / 2);
             }
             if (w == 0.0f) {
                 w = run.w;
@@ -1263,8 +1337,36 @@ struct ListMesh {
     OpSpan net;
     uint32_t net_count = 0;
 };
+// Once a list has been drawn a while its meshes are also kept as one (Renderer::merge_list). The game cuts a wall
+// into blocks of about fifteen triangles, what VU1's memory takes, each a mesh here, and nearly all write the same
+// registers as the one before: 85% of the draw calls for map 0's walls had the set-up of the call before. A stretch is
+// blocks one after the other that write the same registers, so that one set-up and one draw are all of theirs; its
+// pieces are what is tested for being out of view, some blocks each.
+struct Piece {
+    float box[6] = {0, 0, 0, 0, 0, 0};
+    uint32_t first_index = 0, index_count = 0;
+};
+struct Stretch {
+    Run run; // (its first block's, with the alphas of all)
+    uint32_t first_piece = 0, pieces = 0, blocks = 0;
+};
+constexpr uint32_t PIECE_INDICES = 128 * 3; // (a piece is closed when it has this many)
+constexpr uint32_t MERGE_AFTER = 20;        // the times a list is drawn before it is merged
+constexpr uint32_t MERGES_A_SCENE = 4;
+// (kept by its meshes' numbers until the chip's memory is let go: a list let go and made again finds its own)
+struct Merged {
+    std::vector<uint64_t> ids;
+    bool ok = false; // false: merging saves no draw
+    const uint8_t *vertices = nullptr; // in the chip's memory
+    const uint16_t *indices = nullptr;
+    std::vector<Stretch> stretches;
+    std::vector<Piece> pieces;
+};
+
 struct DrawList {
     bool valid = false, whole = false, shadow = false;
+    uint32_t drawn = 0;             // the times it was asked for, until it is merged or cannot be
+    const Merged *merged = nullptr; // its meshes as one, or null
     uint32_t used = 0; // the scene it was last asked for in
     std::vector<std::shared_ptr<const RdMeshData>> meshes; // (held: their addresses are theirs while they are)
     std::vector<ListMesh> gpu;
@@ -1295,6 +1397,7 @@ struct Counts {
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
+    uint64_t lists_merged = 0, merged_bytes = 0, merged_runs = 0, merged_blocks = 0;
     uint64_t setups_kept = 0, setups_made = 0, lists_kept = 0, lists_made = 0, lists_culled = 0;
     uint64_t us_native = 0, us_prims = 0, us_scene = 0, us_uploads = 0, us_setup = 0;
     uint64_t between_drawn = 0, between_shown = 0, between_bad = 0, between_cuts = 0, between_words = 0, us_between = 0;
@@ -1549,10 +1652,16 @@ public:
         // (--widescreen, or the settings': the game draws its frame for a 16:9 picture, port/platform/gs.c, and the
         // screen, 960 by 544, is that but for 4 pixels across)
         view_w_ = port_widescreen() ? float(SCREEN_W) : VIEW_W;
-        for (Screen &sc : screens_) {
+        auto view = [this](Screen &sc) {
             sc.vw = view_w_;
             sc.vx = (float(SCREEN_W) - view_w_) / 2.0f;
+        };
+        for (Screen &sc : screens_) {
+            view(sc);
         }
+        view(spare_);
+        view(between_[0]);
+        view(between_[1]);
         fprintf(stderr, "[vita gs] the Vita's renderer is up: %ux%u, the game's frame %.0f pixels across\n", SCREEN_W,
                 SCREEN_H, view_w_);
         return true;
@@ -1757,6 +1866,7 @@ public:
             meshes_.clear();
             meshes_recent_.forget();
             lists_forget();
+            merged_.clear();
             texels_.clear();
             palettes_.clear();
             bound_.clear();
@@ -1884,6 +1994,9 @@ public:
                      "kept, %llu made, %llu out of view whole\n",
                 (unsigned long long)c.setups_kept, (unsigned long long)c.setups_made, (unsigned long long)c.lists_kept,
                 (unsigned long long)c.lists_made, (unsigned long long)c.lists_culled);
+        fprintf(out, "[stats] vita gs lists of meshes merged: %llu (%.1f MB), their %llu blocks drawn in %llu draws\n",
+                (unsigned long long)c.lists_merged, double(c.merged_bytes) / 1048576.0, (unsigned long long)c.merged_blocks,
+                (unsigned long long)c.merged_runs);
         fprintf(out,
                 "[stats] vita gs skinned models: %llu draws, %llu with a colour scale (drawn as 0), %llu shine passes, %llu vertices "
                 "whose Q is not 1 (drawn as 1)\n",
@@ -2007,6 +2120,15 @@ public:
         if (DrawList *kept = these(a) ? &a : these(b) ? &b : nullptr) {
             kept->used = uint32_t(counts_.scenes);
             counts_.lists_kept++;
+            if (kept->drawn < MERGE_AFTER) {
+                kept->drawn++;
+            } else if (kept->drawn == MERGE_AFTER && merge_ && (merges_scene_ != counts_.scenes || merges_ < MERGES_A_SCENE)) {
+                // (a few in a scene, so that a map just entered does not stop for all of its)
+                merges_ = merges_scene_ == counts_.scenes ? merges_ + 1 : 1;
+                merges_scene_ = counts_.scenes;
+                kept->drawn++;
+                merge_list(*kept);
+            }
             return *kept;
         }
         DrawList &l = !a.valid ? a : !b.valid ? b : uint32_t(counts_.scenes) - a.used >= uint32_t(counts_.scenes) - b.used ? a : b;
@@ -2133,6 +2255,106 @@ public:
             }
         }
         l.net = op_pool_.keep(list);
+    }
+
+    // l's meshes as one set of vertices and indices, and its stretches and pieces. Not when that saves no draw.
+    void merge_list(DrawList &l) {
+        uint64_t key = l.gpu.size();
+        std::vector<uint64_t> ids;
+        for (const auto &mesh : l.meshes) {
+            ids.push_back(mesh->id);
+            key = (key ^ mesh->id) * 0x9E3779B97F4A7C15ull;
+            key ^= key >> 29;
+        }
+        auto [found, fresh] = merged_.try_emplace(key);
+        Merged &m = found->second;
+        if (!fresh) {
+            l.merged = m.ok && m.ids == ids ? &m : nullptr;
+            return;
+        }
+        m.ids = std::move(ids);
+        uint32_t vertices = 0, indices = 0, runs = 0;
+        for (size_t i = 0; i < l.gpu.size(); i++) {
+            if (!l.gpu[i].g || !l.gpu[i].ok) {
+                continue;
+            }
+            vertices += uint32_t(l.meshes[i]->vertices.size() / 16);
+            for (const Run &run : l.gpu[i].g->runs) {
+                indices += run.index_count;
+                runs++;
+            }
+        }
+        if (vertices == 0 || vertices > 64000 || indices == 0 || runs < 2) {
+            return;
+        }
+        uint32_t at = 0;
+        bool open = false; // (the last piece takes more)
+        for (const ListMesh &e : l.gpu) {
+            if (!e.g || !e.ok) {
+                continue;
+            }
+            for (const Run &run : e.g->runs) {
+                const Run *last = m.stretches.empty() ? nullptr : &m.stretches.back().run;
+                if (!last || last->ops.at != run.ops.at || last->ops.count != run.ops.count || last->prim != run.prim ||
+                    last->fogcol != run.fogcol || last->cullable != run.cullable || last->w != run.w ||
+                    (last->amin >= 128) != (run.amin >= 128)) {
+                    m.stretches.push_back(Stretch());
+                    m.stretches.back().run = run;
+                    m.stretches.back().first_piece = uint32_t(m.pieces.size());
+                    open = false;
+                }
+                Stretch &stretch = m.stretches.back();
+                stretch.blocks++;
+                stretch.run.amin = std::min(stretch.run.amin, run.amin);
+                stretch.run.amax = std::max(stretch.run.amax, run.amax);
+                if (run.index_count == 0) {
+                    continue;
+                }
+                if (!open) {
+                    m.pieces.push_back(Piece());
+                    memcpy(m.pieces.back().box, run.box[0], sizeof(run.box[0]));
+                    m.pieces.back().first_index = at;
+                    stretch.pieces++;
+                } else {
+                    around(m.pieces.back().box, run.box[0]);
+                }
+                at += run.index_count;
+                m.pieces.back().index_count += run.index_count;
+                open = m.pieces.back().index_count < PIECE_INDICES;
+            }
+        }
+        if (m.stretches.size() == runs) {
+            m.stretches.clear();
+            m.pieces.clear();
+            return;
+        }
+        uint8_t *v = static_cast<uint8_t *>(meshes_arena_.take(vertices * MESH_VERTEX, 16));
+        uint16_t *x = static_cast<uint16_t *>(meshes_arena_.take(indices * 2, 4));
+        if (!v || !x) {
+            reset_wanted_ = true; // (which lets go of merged_ too)
+            return;
+        }
+        m.vertices = v;
+        m.indices = x;
+        uint32_t base = 0;
+        for (size_t i = 0; i < l.gpu.size(); i++) {
+            if (!l.gpu[i].g || !l.gpu[i].ok) {
+                continue;
+            }
+            const GpuMesh &g = *l.gpu[i].g;
+            const uint32_t n = uint32_t(l.meshes[i]->vertices.size() / 16);
+            memcpy(v + size_t(base) * MESH_VERTEX, g.vertices, size_t(n) * MESH_VERTEX);
+            for (const Run &run : g.runs) {
+                for (uint32_t k = 0; k < run.index_count; k++) {
+                    *x++ = uint16_t(base + g.indices[run.first_index + k]);
+                }
+            }
+            base += n;
+        }
+        m.ok = true;
+        l.merged = &m;
+        counts_.lists_merged++;
+        counts_.merged_bytes += vertices * MESH_VERTEX + indices * 2;
     }
 
     // TEX0 written: its load of the CLUT buffer. Each batch of a map writes TEX0, so the load is not made here: it
@@ -2829,24 +3051,24 @@ private:
         static const char *const lights[3] = {"uL0", "uL1", "uL2"};
         static const char *const colours[3] = {"uC0", "uC1", "uC2"};
         for (int i = 0; i < 4; i++) {
-            v.m[i] = sceGxmProgramFindParameterByName(v.gxp, rows[i]);
+            v.m[i].find(v.gxp, rows[i]);
         }
         for (int i = 0; i < 3; i++) {
-            v.l[i] = sceGxmProgramFindParameterByName(v.gxp, lights[i]);
-            v.c[i] = sceGxmProgramFindParameterByName(v.gxp, colours[i]);
+            v.l[i].find(v.gxp, lights[i]);
+            v.c[i].find(v.gxp, colours[i]);
         }
-        v.amb = sceGxmProgramFindParameterByName(v.gxp, "uAmb");
-        v.tex = sceGxmProgramFindParameterByName(v.gxp, "uTex");
-        v.pp = sceGxmProgramFindParameterByName(v.gxp, "uPP");
-        v.pc = sceGxmProgramFindParameterByName(v.gxp, "uPC");
-        v.wave = sceGxmProgramFindParameterByName(v.gxp, "uWave");
-        v.col = sceGxmProgramFindParameterByName(v.gxp, "uCol");
-        v.cut = sceGxmProgramFindParameterByName(v.gxp, "uCut");
-        v.sets = sceGxmProgramFindParameterByName(v.gxp, "uM");
-        v.set_lights = sceGxmProgramFindParameterByName(v.gxp, "uL");
-        v.scale = sceGxmProgramFindParameterByName(v.gxp, "uScale");
-        v.bias = sceGxmProgramFindParameterByName(v.gxp, "uBias");
-        v.sphere = sceGxmProgramFindParameterByName(v.gxp, "uSph");
+        v.amb.find(v.gxp, "uAmb");
+        v.tex.find(v.gxp, "uTex");
+        v.pp.find(v.gxp, "uPP");
+        v.pc.find(v.gxp, "uPC");
+        v.wave.find(v.gxp, "uWave");
+        v.col.find(v.gxp, "uCol");
+        v.cut.find(v.gxp, "uCut");
+        v.sets.find(v.gxp, "uM");
+        v.set_lights.find(v.gxp, "uL");
+        v.scale.find(v.gxp, "uScale");
+        v.bias.find(v.gxp, "uBias");
+        v.sphere.find(v.gxp, "uSph");
         return true;
     }
 
@@ -3231,9 +3453,9 @@ private:
             s.failed = true;
             return nullptr;
         }
-        s.fogcol = sceGxmProgramFindParameterByName(s.gxp, "uFogCol");
-        s.alpha = sceGxmProgramFindParameterByName(s.gxp, "uAlpha");
-        s.fogab = sceGxmProgramFindParameterByName(s.gxp, "uFogAB");
+        s.fogcol.find(s.gxp, "uFogCol");
+        s.alpha.find(s.gxp, "uAlpha");
+        s.fogab.find(s.gxp, "uFogAB");
         s.uniforms = sceGxmProgramGetDefaultUniformBufferSize(s.gxp) > 0;
         return &s;
     }
@@ -3335,7 +3557,7 @@ private:
         // (with pictures between: the comment at on_screen) a frame begun in a buffer that is leaving the screen goes
         // into the spare, which that buffer then is
         bool moved_in = false;
-        if (between_on_ && slot < SCREENS && on_display_phys_ >= PHYS_BETWEEN && on_screen[sc.phys].load() > 0 &&
+        if (between_on_ && slot < SCREENS && on_display_phys_ != sc.phys && on_screen[sc.phys].load() > 0 &&
             on_screen[spare_.phys].load() == 0) {
             std::swap(sc.pixels, spare_.pixels);
             std::swap(sc.surface, spare_.surface);
@@ -3350,7 +3572,7 @@ private:
             static const bool copies = !getenv("KF4_VITA_BETWEEN_COPY") || atoi(getenv("KF4_VITA_BETWEEN_COPY")) != 0;
             moved_in = copies;
             counts_.between_spares++;
-        } else if (between_on_ && slot < SCREENS && on_display_phys_ >= PHYS_BETWEEN && on_screen[sc.phys].load() > 0) {
+        } else if (between_on_ && slot < SCREENS && on_display_phys_ != sc.phys && on_screen[sc.phys].load() > 0) {
             counts_.between_spare_busy++;
         }
         const uint64_t begin_from = now_us();
@@ -3581,9 +3803,9 @@ private:
             // (the comment at on_screen) the chip draws the scene from here on: not into a buffer that is on the screen
             // with another queued after it. One the game draws into while it shows it is drawn into as ever.
             Screen &sc = screens_[open_];
-            if (on_display_phys_ >= PHYS_BETWEEN && on_screen[sc.phys].load() > 0) {
+            if (on_display_phys_ != sc.phys && on_screen[sc.phys].load() > 0) {
                 const uint64_t from = now_us();
-                for (int i = 0; i < 40 && on_screen[sc.phys].load() > 0; i++) { // (4 ms at most: the game is not held up)
+                for (int i = 0; i < 300 && on_screen[sc.phys].load() > 0; i++) { // (30 ms at most: never for good)
                     sceKernelDelayThread(100);
                 }
                 counts_.between_waits++;
@@ -4340,7 +4562,7 @@ private:
     // (Run::kept), and looks by the registers only when that one is no longer it. What is looked at again each
     // time, being cheap or the renderer's own state: the buffer drawn into and its size, that the texture's memory
     // is not a buffer the game drew into, and the texture by what the uploads since have left there (bind).
-    const Setup &setup_of(const Run &run, uint32_t prim, Setup &made) {
+    const Setup &setup_of(uint16_t &place_kept, uint32_t prim, Setup &made) {
         const GsRegisterFile &r = front_.registers();
         const uint32_t c = bits(prim, 9, 1);
         const uint64_t regs[12] = {r.reg[gs_reg::frame_1 + c],    r.reg[gs_reg::zbuf_1 + c],  r.reg[gs_reg::test_1 + c],
@@ -4354,7 +4576,7 @@ private:
                    (!k.indexed || k.clut_id == clut_id_) && ((regs[0] ^ k.regs[0]) & ~uint64_t(0x1FF)) == 0 &&
                    memcmp(regs + 1, k.regs + 1, sizeof(regs) - sizeof(regs[0])) == 0;
         };
-        Kept *k = &kept_[run.kept & (KEPT - 1)];
+        Kept *k = &kept_[place_kept & (KEPT - 1)];
         uint32_t place = 0;
         if (!from_these(*k)) {
             const bool indexed = indexed_psm(bits(regs[7], 20, 6));
@@ -4369,7 +4591,7 @@ private:
             place = (h ^ (h >> 15)) & (KEPT - 1);
             k = from_these(kept_[place]) ? &kept_[place] : from_these(kept_[place ^ 1]) ? &kept_[place ^ 1] : nullptr;
             if (k) {
-                run.kept = uint16_t(k - kept_.data());
+                place_kept = uint16_t(k - kept_.data());
             }
         }
         if (k) {
@@ -4408,7 +4630,7 @@ private:
             Kept &a = kept_[place], &b = kept_[place ^ 1];
             k = !a.valid ? &a : !b.valid ? &b : uint32_t(counts_.scenes) - a.used >= uint32_t(counts_.scenes) - b.used ? &a : &b;
         }
-        run.kept = uint16_t(k - kept_.data());
+        place_kept = uint16_t(k - kept_.data());
         k->valid = true;
         k->used = uint32_t(counts_.scenes);
         k->prim = prim;
@@ -4421,10 +4643,10 @@ private:
         return made;
     }
 
-    void set(void *buffer, const SceGxmProgramParameter *parameter, uint32_t count, const float *data) {
-        if (buffer && parameter) { // (a uniform the compiler found unused has no parameter)
-            sceGxmSetUniformDataF(buffer, parameter, 0, count, data);
-            tape_uniform(parameter, count, data);
+    void set(void *buffer, const Uniform &uniform, uint32_t count, const float *data) {
+        if (buffer && uniform) { // (a uniform the compiler found unused has no parameter)
+            uniform.set(buffer, count, data);
+            tape_uniform(uniform, count, data);
         }
     }
 
@@ -4542,12 +4764,12 @@ private:
             tape_.push_back(uint32_t(uintptr_t(address)));
         }
     }
-    void tape_uniform(const SceGxmProgramParameter *parameter, uint32_t count, const float *data) {
+    void tape_uniform(const Uniform &uniform, uint32_t count, const float *data) {
         if (tape_open_ && !tape_pause_) {
             const size_t at = tape_.size();
             tape_.resize(at + 2 + count);
             tape_[at] = T_UNIFORM | count << 8;
-            tape_[at + 1] = uint32_t(uintptr_t(parameter));
+            tape_[at + 1] = uint32_t(uintptr_t(&uniform));
             memcpy(&tape_[at + 2], data, size_t(count) * 4);
         }
     }
@@ -4731,8 +4953,7 @@ private:
             case T_UNIFORM: {
                 const uint32_t count = *w >> 8;
                 if (buffer) {
-                    sceGxmSetUniformDataF(buffer, reinterpret_cast<const SceGxmProgramParameter *>(uintptr_t(w[1])), 0, count,
-                                          reinterpret_cast<const float *>(w + 2));
+                    reinterpret_cast<const Uniform *>(uintptr_t(w[1]))->set(buffer, count, reinterpret_cast<const float *>(w + 2));
                 }
                 w += 2 + count;
                 break;
@@ -4774,18 +4995,18 @@ private:
                     }
                 }
                 if (buffer && skin) {
-                    sceGxmSetUniformDataF(buffer, program.sets, 0, 32, &rows[0][0]);
+                    program.sets.set(buffer, 32, &rows[0][0]);
                     if ((*w & T_MOVE_CUT) && c.cut && program.cut) {
-                        sceGxmSetUniformDataF(buffer, program.cut, 0, 8, &cut[0][0]);
+                        program.cut.set(buffer, 8, &cut[0][0]);
                     }
                 } else if (buffer) {
                     for (int i = 0; i < 4; i++) {
                         if (program.m[i]) {
-                            sceGxmSetUniformDataF(buffer, program.m[i], 0, 4, rows[i]);
+                            program.m[i].set(buffer, 4, rows[i]);
                         }
                     }
                     if ((*w & T_MOVE_CUT) && c.cut && program.cut) {
-                        sceGxmSetUniformDataF(buffer, program.cut, 0, 4, cut[0]);
+                        program.cut.set(buffer, 4, cut[0]);
                     }
                 }
                 w += 8 + (skin ? 32 : 16);
@@ -5382,6 +5603,12 @@ private:
             memcpy(out + 24, col, 4);
             out += MESH_VERTEX;
         }
+        // Each triangle's corners in one order, by their places. The maps have surfaces of two layers, the second the
+        // same triangles with the corners the other way round; the chip's depth between the corners differs in its last
+        // bits with their order, and the layers showed through each other in dots and stripes, tile by tile, that
+        // moved with the view. (Nothing is culled by which way it faces, and flat shading is drawn smooth.)
+        // (KF4_VITA_CORNERS=0: as the game has them)
+        static const bool in_order = !getenv("KF4_VITA_CORNERS") || atoi(getenv("KF4_VITA_CORNERS")) != 0;
         uint32_t at = 0;
         for (size_t bi = 0; bi < m.batches.size(); bi++) {
             const RdBatch &b = m.batches[bi];
@@ -5402,8 +5629,18 @@ private:
                 run.amin = std::min(run.amin, a);
                 run.amax = std::max(run.amax, a);
             }
-            for (uint8_t t : b.triangles) {
-                index[at++] = uint16_t(b.first + t);
+            for (size_t t = 0; t + 2 < b.triangles.size(); t += 3) {
+                uint16_t *corner = index + at;
+                for (int k = 0; k < 3; k++) {
+                    corner[k] = uint16_t(b.first + b.triangles[t + k]);
+                }
+                if (in_order) {
+                    std::sort(corner, corner + 3, [&m](uint16_t x, uint16_t y) {
+                        const int32_t *p = &m.vertices[size_t(x) * 16], *q = &m.vertices[size_t(y) * 16];
+                        return std::lexicographical_compare(p, p + 3, q, q + 3);
+                    });
+                }
+                at += 3;
             }
             run.index_count = at - run.first_index;
         }
@@ -5457,7 +5694,7 @@ private:
         DrawList *list = nullptr;
         if (keep_ && !slow && (d.program == 0 || d.program == 0x700 || d.program == 0x5A0)) {
             list = &list_of(held, d.program == 0x5A0);
-        } else {
+        } else if (d.program != 0x280 || slow) { // (a skinned model's are read where they are)
             fetch_held(held);
         }
         PORT_STAGE(ST_FETCH);
@@ -5472,7 +5709,7 @@ private:
             }
         }
         if (d.program == 0x280) {
-            draw_skinned(d, cam, at, tc);
+            draw_skinned(held, d, cam, at, tc);
             return;
         }
         if (d.program == RD_PROGRAM_PASS) {
@@ -5511,12 +5748,7 @@ private:
         // in the part's space, the point lights in the part's space
         float vm[16];
         const float *ws = &cam.world_screen[0][0], *model = &d.model[0][0], *dir = &d.light_dir[0][0];
-        for (int col = 0; col < 4; col++) {
-            for (int row = 0; row < 4; row++) {
-                const float *v = &model[col * 4];
-                vm[col * 4 + row] = ws[row] * v[0] + ws[4 + row] * v[1] + ws[8 + row] * v[2] + ws[12 + row] * v[3];
-            }
-        }
+        moved(ws, model, vm);
         int points = effect || shadow ? 0 : std::max(0, std::min(4, int(int16_t(d.point_count))));
         bool wave = d.program == 0 && (d.flags & RD_DRAW_WAVE_UVS) != 0;
         const bool unseen = reflection_unseen();
@@ -5525,12 +5757,7 @@ private:
         // (the lights' part of the set-up, made when the draw's first run in view needs it: most draws have none)
         auto make_lights = [&]() {
             float ld[16];
-            for (int col = 0; col < 4; col++) {
-                for (int row = 0; row < 4; row++) {
-                    const float *v = &model[col * 4];
-                    ld[col * 4 + row] = dir[row] * v[0] + dir[4 + row] * v[1] + dir[8 + row] * v[2] + dir[12 + row] * v[3];
-                }
-            }
+            moved(dir, model, ld);
             memset(&u, 0, sizeof(u));
             for (int i = 0; i < 3 && !shadow; i++) {
                 u.l[i][0] = ld[i];
@@ -5621,6 +5848,140 @@ private:
                 return;
             }
         }
+        // A run's set-up made the chip's: its programs, pixel state, texture and the draw's uniforms. False: not drawn
+        auto set_up = [&](const Run &run, uint32_t prim) {
+            PORT_STAGE(ST_SETUP);
+            const Setup &s0 = keep_ ? setup_of(run.kept, prim, made) : (make_setup(front_.registers(), prim, true, 0, 0, made), made);
+            const Setup &s = solid_ && run.amin >= 128 && !effect && !shadow ? solid_of(s0, run, solid) : s0;
+            if (!effect && !shadow && s0.draw && &s == &s0 && (s0.blend >> 4 & 0xF) != 0) {
+                // (why a blended run of a map's mesh stays blended, for --stats)
+                constexpr uint32_t over = SCE_GXM_BLEND_FUNC_ADD << 4 | SCE_GXM_BLEND_FACTOR_SRC_ALPHA << 8 |
+                                          SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA << 12;
+                const int why = (s0.blend & ~0xFu) != over ? 0 : (s0.variant & F_AFIX) ? 1 :
+                                (s0.variant & F_TME) && (s0.variant & F_TCC) ? 2 : run.amin < 128 ? 3 : 4;
+                counts_.blended_runs[why]++;
+                counts_.blended_tris[why] += run.index_count / 3;
+            }
+            lap(at, 3);
+            PORT_STAGE(ST_APPLY);
+            if (!s.draw || !apply(s, program, 1)) {
+                lap(at, 4);
+                return false;
+            }
+            lap(at, 4);
+            PORT_STAGE(ST_UNIFORMS);
+            float sx = s.texture ? s.texture->sx / 4096.0f : 0.0f, sy = s.texture ? s.texture->sy / 4096.0f : 0.0f;
+            if (!uniforms_set || !vertex_uniforms_ || placed[0] != s.zmax || placed[1] != s.ofx || placed[2] != s.ofy ||
+                tex_scale[0] != sx || tex_scale[1] != sy) {
+                // the vertex matrix on to clip space: X and Y from the GS's pixels (a pixel's middle a half on) to
+                // -1..1 over the frame, Y up; Z from 0..zmax to -1..1 (so the chip cuts at the GS's far and near
+                // planes), or at the far plane (the modern sky); w as it is
+                if (!lights_made) {
+                    make_lights();
+                }
+                const float ax = -(s.ofx - 0.5f) * (2.0f / s.gw) - 1.0f, ay = -(s.ofy - 0.5f) * (2.0f / s.gh) - 1.0f;
+                for (int col = 0; col < 4; col++) {
+                    float x = vm[col * 4], y = vm[col * 4 + 1], z = vm[col * 4 + 2], w = vm[col * 4 + 3];
+                    u.m[0][col] = x * (2.0f / s.gw) + w * ax;
+                    u.m[1][col] = -(y * (2.0f / s.gh) + w * ay);
+                    u.m[2][col] = d.program == 0 && (d.flags & RD_DRAW_FAR_Z) ? -w : z * (2.0f / s.zmax) - w;
+                    u.m[3][col] = w;
+                }
+                u.tex[0] = sx;
+                u.tex[1] = sy;
+                void *buffer = nullptr;
+                checked(sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer), "sceGxmReserveVertexDefaultUniformBuffer");
+                tape_1(T_RESERVE_V);
+                for (int i = 0; i < 4; i++) {
+                    set(buffer, program.m[i], 4, u.m[i]);
+                }
+                for (int i = 0; i < 3; i++) {
+                    set(buffer, program.l[i], 4, u.l[i]);
+                    set(buffer, program.c[i], 4, u.c[i]);
+                }
+                set(buffer, program.amb, 4, u.amb);
+                set(buffer, program.tex, 4, u.tex);
+                set(buffer, program.pp, 16, u.pp);
+                set(buffer, program.pc, 16, u.pc);
+                set(buffer, program.wave, 64, u.wave);
+                set(buffer, program.col, 4, d.colour[0]);
+                set(buffer, program.cut, 4, cut[0]);
+                if (widen) {
+                    tape_move(program, d.camera, s, vm, nullptr, d.program == 0 && (d.flags & RD_DRAW_FAR_Z), mirror);
+                }
+                placed[0] = s.zmax;
+                placed[1] = s.ofx;
+                placed[2] = s.ofy;
+                tex_scale[0] = sx;
+                tex_scale[1] = sy;
+                uniforms_set = vertex_uniforms_ = true;
+                counts_.vertex_uniforms++;
+            }
+            lap(at, 5);
+            return true;
+        };
+        if (list->merged && !effect) {
+            const Merged &merged = *list->merged;
+            for (const Stretch &stretch : merged.stretches) {
+                const Run &run = stretch.run;
+                PORT_STAGE(ST_REGS);
+                bool changed = run.fogcol && front_.put(gs_reg::fogcol, d.fogcol);
+                changed |= put_ops(run.ops);
+                if (changed) {
+                    state_changed();
+                }
+                counts_.ad_writes += run.ad_count;
+                counts_.runs_seen += stretch.blocks;
+                if (unseen && cull_ && run.cullable) {
+                    counts_.reflection_skipped += stretch.blocks;
+                    continue;
+                }
+                const uint32_t prim = front_.prim_in_effect();
+                int ready = -1; // (its set-up: not asked for yet, 0 not drawn, 1 made)
+                uint32_t first = 0, end = 0, skipped = 0;
+                auto draw = [&]() {
+                    if (end == first) {
+                        return;
+                    }
+                    if (ready < 0) {
+                        ready = set_up(run, prim);
+                    }
+                    if (ready) {
+                        PORT_STAGE(ST_DRAW);
+                        stream(merged.vertices);
+                        checked(draw_call(merged.indices + first, end - first), "sceGxmDraw (merged meshes)");
+                        counts_.runs++;
+                        counts_.merged_runs++;
+                        counts_.triangles += (end - first) / 3;
+                        counts_.flat += !bits(prim, 3, 1);
+                    }
+                    first = end = 0;
+                };
+                for (uint32_t k = 0; k < stretch.pieces; k++) {
+                    const Piece &piece = merged.pieces[stretch.first_piece + k];
+                    PORT_STAGE(ST_CULL);
+                    if (cull_ && run.cullable && outside(piece.box, run.w)) {
+                        skipped++;
+                        continue;
+                    }
+                    // (one piece out of view between two in it is drawn with them: the chip leaves it out for less than
+                    // another draw call takes)
+                    if (end != first && skipped > 1) {
+                        draw();
+                        PORT_STAGE(ST_CULL);
+                    }
+                    skipped = 0;
+                    if (end == first) {
+                        first = piece.first_index;
+                    }
+                    end = piece.first_index + piece.index_count;
+                }
+                draw();
+                counts_.merged_blocks += stretch.blocks;
+            }
+            vertex_uniforms_ = false;
+            return;
+        }
         for (size_t at_mesh = 0; at_mesh < list->gpu.size(); at_mesh++) {
             const ListMesh &e = list->gpu[at_mesh];
             if (!e.g) {
@@ -5692,74 +6053,9 @@ private:
                         continue;
                     }
                 }
-                PORT_STAGE(ST_SETUP);
-                const Setup &s0 = keep_ ? setup_of(run, prim, made) : (make_setup(front_.registers(), prim, true, 0, 0, made), made);
-                const Setup &s = solid_ && run.amin >= 128 && !effect && !shadow ? solid_of(s0, run, solid) : s0;
-                if (!effect && !shadow && s0.draw && &s == &s0 && (s0.blend >> 4 & 0xF) != 0) {
-                    // (why a blended run of a map's mesh stays blended, for --stats)
-                    constexpr uint32_t over = SCE_GXM_BLEND_FUNC_ADD << 4 | SCE_GXM_BLEND_FACTOR_SRC_ALPHA << 8 |
-                                              SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA << 12;
-                    const int why = (s0.blend & ~0xFu) != over ? 0 : (s0.variant & F_AFIX) ? 1 :
-                                    (s0.variant & F_TME) && (s0.variant & F_TCC) ? 2 : run.amin < 128 ? 3 : 4;
-                    counts_.blended_runs[why]++;
-                    counts_.blended_tris[why] += run.index_count / 3;
-                }
-                lap(at, 3);
-                PORT_STAGE(ST_APPLY);
-                if (!s.draw || !apply(s, program, 1)) {
-                    lap(at, 4);
+                if (!set_up(run, prim)) {
                     continue;
                 }
-                lap(at, 4);
-                PORT_STAGE(ST_UNIFORMS);
-                float sx = s.texture ? s.texture->sx / 4096.0f : 0.0f, sy = s.texture ? s.texture->sy / 4096.0f : 0.0f;
-                if (!uniforms_set || !vertex_uniforms_ || placed[0] != s.zmax || placed[1] != s.ofx || placed[2] != s.ofy ||
-                    tex_scale[0] != sx || tex_scale[1] != sy) {
-                    // the vertex matrix on to clip space: X and Y from the GS's pixels (a pixel's middle a half on) to
-                    // -1..1 over the frame, Y up; Z from 0..zmax to -1..1 (so the chip cuts at the GS's far and near
-                    // planes), or at the far plane (the modern sky); w as it is
-                    if (!lights_made) {
-                        make_lights();
-                    }
-                    const float ax = -(s.ofx - 0.5f) * (2.0f / s.gw) - 1.0f, ay = -(s.ofy - 0.5f) * (2.0f / s.gh) - 1.0f;
-                    for (int col = 0; col < 4; col++) {
-                        float x = vm[col * 4], y = vm[col * 4 + 1], z = vm[col * 4 + 2], w = vm[col * 4 + 3];
-                        u.m[0][col] = x * (2.0f / s.gw) + w * ax;
-                        u.m[1][col] = -(y * (2.0f / s.gh) + w * ay);
-                        u.m[2][col] = d.program == 0 && (d.flags & RD_DRAW_FAR_Z) ? -w : z * (2.0f / s.zmax) - w;
-                        u.m[3][col] = w;
-                    }
-                    u.tex[0] = sx;
-                    u.tex[1] = sy;
-                    void *buffer = nullptr;
-                    checked(sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer), "sceGxmReserveVertexDefaultUniformBuffer");
-                    tape_1(T_RESERVE_V);
-                    for (int i = 0; i < 4; i++) {
-                        set(buffer, program.m[i], 4, u.m[i]);
-                    }
-                    for (int i = 0; i < 3; i++) {
-                        set(buffer, program.l[i], 4, u.l[i]);
-                        set(buffer, program.c[i], 4, u.c[i]);
-                    }
-                    set(buffer, program.amb, 4, u.amb);
-                    set(buffer, program.tex, 4, u.tex);
-                    set(buffer, program.pp, 16, u.pp);
-                    set(buffer, program.pc, 16, u.pc);
-                    set(buffer, program.wave, 64, u.wave);
-                    set(buffer, program.col, 4, d.colour[0]);
-                    set(buffer, program.cut, 4, cut[0]);
-                    if (widen) {
-                        tape_move(program, d.camera, s, vm, nullptr, d.program == 0 && (d.flags & RD_DRAW_FAR_Z), mirror);
-                    }
-                    placed[0] = s.zmax;
-                    placed[1] = s.ofx;
-                    placed[2] = s.ofy;
-                    tex_scale[0] = sx;
-                    tex_scale[1] = sy;
-                    uniforms_set = vertex_uniforms_ = true;
-                    counts_.vertex_uniforms++;
-                }
-                lap(at, 5);
                 PORT_STAGE(ST_DRAW);
                 stream(g.vertices);
                 checked(draw_call(g.indices + run.first_index, run.index_count),
@@ -6206,25 +6502,14 @@ private:
 
     // VU1's set-up for a model matrix in plain floats. The vertex matrix: world to screen by the model
     static void vertex_matrix(const RdCamera &cam, const float *model, float vm[16]) {
-        const float *ws = &cam.world_screen[0][0];
-        for (int col = 0; col < 4; col++) {
-            for (int row = 0; row < 4; row++) {
-                const float *v = &model[col * 4];
-                vm[col * 4 + row] = ws[row] * v[0] + ws[4 + row] * v[1] + ws[8 + row] * v[2] + ws[12 + row] * v[3];
-            }
-        }
+        moved(&cam.world_screen[0][0], model, vm);
     }
 
     // The light directions' rows in the model's space, the point lights' places in it (falloff in w)
     static void light_maths(const RdDraw &d, const float *model, int points, float lights[3][4], float pp[16]) {
         const float *dir = &d.light_dir[0][0];
         float ld[16];
-        for (int col = 0; col < 4; col++) {
-            for (int row = 0; row < 4; row++) {
-                const float *v = &model[col * 4];
-                ld[col * 4 + row] = dir[row] * v[0] + dir[4 + row] * v[1] + dir[8 + row] * v[2] + dir[12 + row] * v[3];
-            }
-        }
+        moved(dir, model, ld);
         for (int i = 0; i < 3; i++) {
             lights[i][0] = ld[i];
             lights[i][1] = ld[4 + i];
@@ -6342,7 +6627,7 @@ private:
     // A draw of program 0x280: each run's first pass, lit and tinted, then its sphere pass when it has one, each with
     // the registers VU1's run kicks before it (pcr_native.cpp's draw_280). VU1 leaves out the triangles with a corner
     // past its guard band; here the chip cuts them.
-    void draw_skinned(const RdDraw &d, const RdCamera &cam, uint64_t at, const TapeCamera *tc) {
+    void draw_skinned(const RdHeld &held, const RdDraw &d, const RdCamera &cam, uint64_t at, const TapeCamera *tc) {
         Stage stage(ST_SKINNED);
         counts_.draws++;
         counts_.skinned++;
@@ -6401,7 +6686,8 @@ private:
         fog_ab_[0] = d.fog[2] / 255.0f;
         fog_ab_[1] = d.fog[3] / 255.0f;
         lap(at, 8);
-        for (const auto &mesh : fetched_) {
+        for (uint32_t at_mesh = 0; at_mesh < held.count; at_mesh++) {
+            const RdMeshData *mesh = held.meshes[at_mesh];
             if (mesh->format != RD_VF_FLOAT_SKIN) {
                 counts_.meshes_refused++;
                 continue;
@@ -6426,18 +6712,26 @@ private:
                 }
             }
             for (const Run &run : g.runs) {
-                const RdBatch &b = mesh->batches[run.batch];
-                if (b.start != RD_PROGRAM_CONTINUE) {
-                    front_.write(gs_reg::fogcol, d.fogcol);
-                }
-                for (uint32_t pass = 0; pass < 1u + b.sphere; pass++) {
-                    const std::vector<uint64_t> &ad = pass ? b.ad2 : b.ad;
+                for (uint32_t pass = 0; pass < 1u + run.sphere; pass++) {
                     PORT_STAGE(ST_REGS);
-                    for (size_t i = 0; i + 1 < ad.size(); i += 2) {
-                        front_.write(uint32_t(ad[i]), ad[i + 1]);
+                    if (keep_) {
+                        bool changed = !pass && run.fogcol && front_.put(gs_reg::fogcol, d.fogcol);
+                        changed |= put_ops(pass ? run.ops2 : run.ops);
+                        if (changed) {
+                            state_changed();
+                        }
+                    } else {
+                        const RdBatch &b = mesh->batches[run.batch];
+                        if (!pass && run.fogcol) {
+                            front_.write(gs_reg::fogcol, d.fogcol);
+                        }
+                        const std::vector<uint64_t> &ad = pass ? b.ad2 : b.ad;
+                        for (size_t i = 0; i + 1 < ad.size(); i += 2) {
+                            front_.write(uint32_t(ad[i]), ad[i + 1]);
+                        }
+                        front_.write(gs_reg::prim, ((pass ? b.tag2[0] : b.tag[0]) >> 47) & 0x7FF);
                     }
-                    counts_.ad_writes += ad.size() / 2;
-                    front_.write(gs_reg::prim, ((pass ? b.tag2[0] : b.tag[0]) >> 47) & 0x7FF);
+                    counts_.ad_writes += pass ? run.ad2_count : run.ad_count;
                     counts_.runs_seen++;
                     if (run.index_count == 0) {
                         counts_.runs_empty++;
@@ -6455,9 +6749,10 @@ private:
                     }
                     lap(at, 11);
                     const VertexProgram &program = pass ? shine : lit;
-                    Setup s;
+                    Setup made;
                     PORT_STAGE(ST_SETUP);
-                    make_setup(front_.registers(), prim, true, 0, 0, s);
+                    const Setup &s = keep_ ? setup_of(pass ? run.kept2 : run.kept, prim, made)
+                                           : (make_setup(front_.registers(), prim, true, 0, 0, made), made);
                     PORT_STAGE(ST_APPLY);
                     if (!s.draw || !apply(s, program, 1)) {
                         lap(at, 12);
@@ -6621,6 +6916,10 @@ private:
     static constexpr uint64_t FOGCOL_OF_DRAW = ~uint64_t(0);
     std::vector<DrawList> lists_ = std::vector<DrawList>(LISTS);
     DrawList scratch_list_;
+    std::unordered_map<uint64_t, Merged> merged_;
+    const bool merge_ = !(getenv("KF4_VITA_GS_MERGE") && atoi(getenv("KF4_VITA_GS_MERGE")) == 0);
+    uint64_t merges_scene_ = 0;
+    uint32_t merges_ = 0; // (in that scene)
     uint32_t list_sweeps_ = 0;
     GpuMesh no_mesh_; // (what mesh_of gives when there is no memory for a mesh: not ok)
     // (KF4_VITA_GS_KEEP=0: every run's registers written one by one and its set-up made from them each time. Not

@@ -885,6 +885,12 @@ writes, which waits for the chip first.
   are slow. With `--frame-rate 60` frames are held only while no pictures between are made: a held buffer counted as
   the screen being behind, and the pictures were then given up for most of the walk.
 
+With `--frame-rate 60` the first version of that made tearing, seen by the player as a flight of stairs from the top
+left to the bottom right, which is the edge of the chip's tiles drawn so far. A game's frame is kept out of a buffer
+that is on the screen by the renderer there, not by the chip's sync objects, and that guard was only on while pictures
+between were being made. With the frames held for their turn, 1194 of 3358 of the screen's vblanks in the walk showed a
+frame being drawn over (38 of 3337 before). It is on always now: 0 of 4513, and 0 of 4228 at 30.
+
 | the walk from the start to the ruins | ms a vblank, the walk | the ruins |
 | --- | --- | --- |
 | shown as they came | 16.88, 16.99 | 22.1, 22.5 |
@@ -899,6 +905,35 @@ below row 160.
   into, and how many frames stayed for 1, 2, 3 and more vblanks. A thread reads 192 pixels of the screen's buffer again and
   again.
 - The boot notice and the title are drawn by the game into the buffer it shows, so the first of those counts them.
+
+### Dots and stripes in the walls, and pictures between at 16:9 (2026-12-14)
+
+- **Two layers of the same triangles.** Some surfaces of the maps are two layers: the second is the same triangles with
+  their corners in the opposite order. Both depths are the same numbers on a PS2. The chip's depth between the corners
+  differs in its last bits with the order of the corners, so the layers showed through each other in patches of
+  dots and stripes, each a tile of 32 pixels, that changed as the view moved (the rock on the right at the walk's vblank
+  3316). `mesh_of` puts each triangle's corners in one order, by their places (`KF4_VITA_CORNERS=0`: as the game has
+  them). 40 maps' pictures standing still are the same bytes with and without it; in the walk's 225 frames only those
+  of that rock changed.
+- **Squeezed pictures.** With `--frame-rate 60` and a 16:9 picture, the pictures between were drawn at 4:3's
+  width in the middle of the screen, and so lay over the game's frames, one and the other by turns. Only the game's
+  own buffers had been given the wide view. (The checks of the pictures between had all been at 4:3.)
+
+### Fewer draw calls for the walls (2026-12-14)
+
+A map is drawn as lists of small meshes, and at map 0 85% of their draw calls had the set-up of the call before.
+
+- **Merged lists.** A list drawn in 20 scenes has its meshes' vertices and indices copied one after the other in the
+  order they are drawn, at most 4 lists a scene. Stretches with one set-up are then drawn in one call; they are kept in
+  pieces of up to 128 triangles, each with its box, so what is out of view is still left out. `--stats`: "lists of
+  meshes merged". `KF4_VITA_GS_MERGE=0` turns it off; the pictures are the same bytes either way.
+- **Uniforms** are written to their place in the buffer, not through the library's call, after a check of each one when
+  its program is made that both give the same bytes. The matrices' products are done four numbers at a time. Its
+  rounding is always to the nearest, so a few pixels differ by a level or two from before.
+- **Skinned models** keep their registers' lists and set-ups as the maps' meshes do.
+
+In the walk at map 0 a vblank takes 16.8 ms on average at 30 (18.2 to 19.8 in the table above, "Pictures between"), and
+17.2 with `--frame-rate 60`.
 
 ### Crash dumps
 

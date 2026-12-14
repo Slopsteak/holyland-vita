@@ -844,7 +844,24 @@ gives it silence, so a run is paced as a played one and heard by nobody). Two ca
   SPU2's mixing is not cheap there) and sleeps in the output for the rest. The opening after: 2 late buffers, 17 ms,
   before the movie; walking map 0 and 9: one of 2 ms.
 On this computer the sound file of the title and what follows it (66 s) is the same bytes before and after, with the
-reading ahead and without. Nobody has listened on the Vita yet.
+reading ahead and without.
+
+**Still distorted when listened to: the output plays a buffer in place.** `sceAudioOutOutput` is given a pointer, and
+the sound plays from that memory after the call returns. The sound thread had one buffer and mixed the next piece over
+the one playing. None of the checks above could show it: the recording is written before the output, and the runs on the
+output gave it silence. SDL's own Vita output keeps two buffers on 64 bytes and swaps them; here there are four, in turn.
+- *The buffer is 1024 frames now* (21.3 ms, as the other hosts' device). The output has nothing beyond the buffer it
+  plays. Measured by holding buffers back on purpose: at 256 frames a hold of 4 ms lost nothing and 6 ms did, at 512
+  8 ms and 12, at 1024 16 ms and 24.
+- *It is made in quarters, 3 ms apart*, done by the middle of the last one's playing. Made at once, its 5 to 8 ms above the
+  other threads cost walking map 0 about 0.7 ms a vblank; in quarters it costs nothing against the 256 frames.
+- The late count is taken at the output's call now, after a recording's write to the card (which itself loses time:
+  1.5 s over the opening with `--audio-dump`); the thread's total against the clock shows any loss the count misses.
+  Title and
+  walking map 0: no buffer late, and the sound made is the time that passed plus the first buffer; the opening's 106 s:
+  one, 7.9 ms.
+- The opening's sound on the Vita is this computer's sample for sample from its 14th second to the end.
+Not yet confirmed by ear.
 
 ### Crash dumps
 

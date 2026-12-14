@@ -99,7 +99,15 @@ static unsigned stats_drops;
 static uint64_t stats_frames;
 #endif
 #ifdef __vita__
-#define VITA_FRAMES 256 /* what the sound output takes at a time: 5.3 ms */
+/* What the sound output takes at a time: 21.3 ms, as the other hosts' device. The output
+   has nothing but the buffer it plays: measured, a buffer given later than that one's length after it leaves a gap. */
+#define VITA_FRAMES 1024
+/* A buffer is made in quarters, one each 3 ms from when the output took the last one, done by the middle of its playing:
+   made at once, its 5 to 8 ms above the other threads cost walking map 0 0.7 ms a vblank. A quarter that is late
+   waits for nothing. */
+#define VITA_QUARTER (VITA_FRAMES / 4)
+#define VITA_QUARTER_US 3000u
+#define VITA_BUFFERS 4  /* written in turn: the output plays a buffer from where it is, after the call that gives it */
 #define VITA_PIECE 64   /* what is rendered at a time with the lock held: 0.4 ms of the Vita's CPU */
 static uint64_t tick_due_x64;
 static pthread_t vita_thread;
@@ -109,7 +117,7 @@ static int vita_port = -1; /* the sound output's port; -1: no output, the thread
 static int vita_silent;    /* KF4_VITA_AUDIO_SILENT=1: the output is opened and paces the thread, and gets silence */
 static uint64_t vita_sent; /* the frames the thread made, and the time it ran: printed at the end */
 static double vita_seconds;
-/* How late its buffers were: one is due when the one before it has played (its 5.3 ms after the output took it, or
+/* How late its buffers were: one is due when the one before it has played (its length after the output took it, or
    its time by the clock with no output), and what comes after that is a gap in the sound, heard as a crackle. */
 static unsigned vita_late, vita_very_late; /* buffers over 0.5 ms and over a buffer's time late */
 static uint64_t vita_late_us, vita_latest_us;
@@ -223,17 +231,23 @@ static void fall_back_to_game_clock(void) {
    so that the game's calls to the driver wait for one piece at most; a full buffer goes to the sound output, whose
    call returns when the output has room for the next: that is the pace. */
 static void *vita_audio_thread(void *unused) {
-    static int16_t out[VITA_FRAMES * 2];
+    /* The output does not copy what it is given: it plays it in place, so a buffer is left alone until it has played.
+       (There was one, and the next piece was mixed over the one playing: the music came out distorted, with the
+       recording made here, before the output, without a fault.) On 64 bytes, as SDL gives it its two. */
+    static int16_t buffers[VITA_BUFFERS][VITA_FRAMES * 2] __attribute__((aligned(64)));
+    unsigned turn = 0;
     uint64_t start = sceKernelGetProcessTimeWide();
     uint64_t began = start;
     uint64_t sent = 0;
+    uint64_t taken = start; /* when the output took the last buffer */
+    int quarter;
     uint64_t buffer_due = 0; /* when the buffer being made should be at the output */
 
     (void)unused;
-    /* Above the other threads (a smaller number, on a Vita): the output holds one buffer of 5.3 ms, and a thread that
-       waits its turn behind the game's, the DMA controller's and a movie's three is late with the next one: the
-       opening movie had 5.7 s of gaps in its 92. The thread works a quarter of the time and sleeps in the output for
-       the rest, so it takes little from them. (KF4_VITA_AUDIO_PRIORITY=0: left as it starts) */
+    /* Above the other threads (a smaller number, on a Vita): the output holds one buffer, and a thread that waits its
+       turn behind the game's, the DMA controller's and a movie's three is late with the next one: the opening movie had
+       5.7 s of gaps in its 92, with buffers of 5.3 ms. The thread works a quarter of the time and sleeps in the output
+       for the rest, so it takes little from them. (KF4_VITA_AUDIO_PRIORITY=0: left as it starts) */
     if (getenv("KF4_VITA_AUDIO_PRIORITY") == NULL || atoi(getenv("KF4_VITA_AUDIO_PRIORITY")) != 0) {
         int before = sceKernelGetThreadCurrentPriority();
         int wanted = before - 32 < 64 ? 64 : before - 32;
@@ -243,14 +257,23 @@ static void *vita_audio_thread(void *unused) {
                 result < 0 ? ": refused" : "");
     }
     while (!vita_stop) {
+        int16_t *out = buffers[turn++ % VITA_BUFFERS];
         int done = 0;
 
+        quarter = 0;
         while (done < VITA_FRAMES) {
             uint64_t now_x64;
             int count = VITA_FRAMES - done < VITA_PIECE ? VITA_FRAMES - done : VITA_PIECE;
 
             uint64_t t0 = sceKernelGetProcessTimeWide(), t1, t2;
 
+            if (done / VITA_QUARTER > quarter) {
+                quarter = done / VITA_QUARTER;
+                if (t0 < taken + (unsigned)quarter * VITA_QUARTER_US) {
+                    sceKernelDelayThread((SceUInt)(taken + (unsigned)quarter * VITA_QUARTER_US - t0));
+                    t0 = sceKernelGetProcessTimeWide();
+                }
+            }
             port_audio_lock();
             t1 = sceKernelGetProcessTimeWide();
             vita_lock_us += t1 - t0;
@@ -283,6 +306,10 @@ static void *vita_audio_thread(void *unused) {
             done += count;
         }
         sent += VITA_FRAMES;
+        if (wav != NULL) { /* (--audio-dump with KF4_AUDIO_DEVICE_CLOCK: what the output is given, as made) */
+            fwrite(out, 4, VITA_FRAMES, wav);
+            wav_frames += VITA_FRAMES;
+        }
         if (buffer_due != 0) {
             uint64_t now = sceKernelGetProcessTimeWide();
 
@@ -302,18 +329,15 @@ static void *vita_audio_thread(void *unused) {
                 }
             }
         }
-        if (wav != NULL) { /* (--audio-dump with KF4_AUDIO_DEVICE_CLOCK: what the output is given, as made) */
-            fwrite(out, 4, VITA_FRAMES, wav);
-            wav_frames += VITA_FRAMES;
-        }
         if (vita_port >= 0) {
             if (vita_silent) {
-                memset(out, 0, sizeof(out));
+                memset(out, 0, sizeof(buffers[0]));
             } else {
                 apply_volume(out, VITA_FRAMES);
             }
             sceAudioOutOutput(vita_port, out);
-            buffer_due = sceKernelGetProcessTimeWide() + (uint64_t)VITA_FRAMES * 1000000u / SPU2_RATE;
+            taken = sceKernelGetProcessTimeWide();
+            buffer_due = taken + (uint64_t)VITA_FRAMES * 1000000u / SPU2_RATE;
         } else {
             /* no output: by the clock, never more than a buffer ahead of it */
             uint64_t due = start + sent * 1000000u / SPU2_RATE;
@@ -326,6 +350,7 @@ static void *vita_audio_thread(void *unused) {
                 start = now - sent * 1000000u / SPU2_RATE; /* (held up: no catching up) */
                 buffer_due = now + (uint64_t)VITA_FRAMES * 1000000u / SPU2_RATE;
             }
+            taken = sceKernelGetProcessTimeWide();
         }
     }
     vita_sent = sent;
@@ -486,7 +511,7 @@ void port_audio_finish(void) {
         vita_stop = 1;
         pthread_join(vita_thread, NULL);
         vita_thread_started = 0;
-        fprintf(stderr, "[audio] the sound thread made %.1f s of sound in %.1f s\n", (double)vita_sent / SPU2_RATE,
+        fprintf(stderr, "[audio] the sound thread made %.3f s of sound in %.3f s\n", (double)vita_sent / SPU2_RATE,
                 vita_seconds);
         fprintf(stderr, "[audio] of its %llu buffers of %.1f ms, %u came over 0.5 ms late (%u of them over a buffer's "
                         "time), %.1f ms of gaps in all, the longest %.1f ms\n",

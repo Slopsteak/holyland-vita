@@ -33,7 +33,13 @@ def run_here(args, views, last, pad, folder):
            "--saves", "none", "--input", pad, "--quick-load", loads,
            "--dump-frames", ",".join(str(v["picture_at"]) for v in views), "--dump-dir", folder, "--renderer", args.renderer]
     env = dict(os.environ, KF4_DATA_DIR=os.path.join(folder, "data"))
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env)
+    try:
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env,
+                                timeout=900)
+    except subprocess.TimeoutExpired as e:
+        with open(os.path.join(folder, "log.txt"), "w") as f:
+            f.write(e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode(errors="replace"))
+        return -1
     with open(os.path.join(folder, "log.txt"), "w") as f:
         f.write(result.stdout)
     return result.returncode
@@ -82,8 +88,8 @@ def main():
     parser.add_argument("--maps", help="map numbers, e.g. 0,9,14 (default: all)")
     parser.add_argument("--batch", type=int, default=32, help="maps a run (default 32; at most 64)")
     parser.add_argument("--limit", type=int, default=1500, help="seconds a Vita run may take (default 1500)")
-    parser.add_argument("--renderer", default="gs", choices=("gs", "pc", "scene"),
-                        help="this computer's renderer (default gs, the accurate one)")
+    parser.add_argument("--renderer", default="pc", choices=("gs", "pc", "scene"),
+                        help="this computer's renderer (default pc; gs is the accurate one)")
     parser.add_argument("--extra", help="more arguments for each Vita run")
     parser.add_argument("--no-vita", action="store_true", help="only this computer's pictures")
     args = parser.parse_args()
@@ -107,6 +113,10 @@ def main():
     if args.maps:
         wanted = {int(n) for n in args.maps.split(",")}
         numbers = [n for n in numbers if n in wanted]
+    # Map 38 comes last: a quick load asked for there never ends, on any host. Arriving at its start by a made-up save
+    # (or --teleport) sends a texture packet 8 bytes out of step, which the GIF's path 2 reads as a tag of 19589 loops
+    # that never ends, and the next load's sceGsExecStoreImage waits for a FINISH that is taken as its data (2026-12-13).
+    numbers = [n for n in numbers if n != 38] + [n for n in numbers if n == 38]
     names = mt.map_names()
     base_path, _ = mt.make_base(args.exe, args.disc, out, None)
     base = mt.read_base(base_path)

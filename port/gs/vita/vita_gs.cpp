@@ -700,7 +700,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, resets_forced = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, resets_forced = 0, frame_copies_lost = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
@@ -1095,11 +1095,12 @@ public:
         fprintf(out,
                 "[stats] vita gs not drawn: %llu that read a frame as a texture, %llu with no texture to read, %llu that never pass, %llu into other targets, "
                 "%llu native draws lost, %llu points and lines, %llu uploads into a frame that are not its own pictures, %llu with no pixel program; "
-                "%llu alpha tests not made, %llu flat-shaded runs drawn smooth\n",
+                "%llu alpha tests not made, %llu flat-shaded runs drawn smooth, %llu copies of a frame not made\n",
                 (unsigned long long)c.frame_source, (unsigned long long)c.no_texture, (unsigned long long)c.never,
                 (unsigned long long)c.other_target,
                 (unsigned long long)c.lost, (unsigned long long)c.points_lines, (unsigned long long)(c.frame_uploads - c.frame_pictures),
-                (unsigned long long)c.shader_misses, (unsigned long long)c.alpha_tests_other, (unsigned long long)c.flat);
+                (unsigned long long)c.shader_misses, (unsigned long long)c.alpha_tests_other, (unsigned long long)c.flat,
+                (unsigned long long)c.frame_copies_lost);
         fprintf(out, "[stats] vita gs out of view and not drawn: %llu whole meshes; of the others, %llu runs of the maps' "
                      "meshes, %llu of the skinned models'\n",
                 (unsigned long long)c.meshes_culled, (unsigned long long)c.runs_culled, (unsigned long long)c.skinned_culled);
@@ -1294,18 +1295,19 @@ public:
         }
         if (log_targets_) {
             note_once(mix(mix(t.bitbltbuf, t.trxpos), t.trxreg),
-                      "copy: 0x%x (bw %u, psm 0x%x) at %u,%u to 0x%x (bw %u, psm 0x%x) at %u,%u, %ux%u", bits(t.bitbltbuf, 0, 14),
+                      "copy: 0x%x (bw %u, psm 0x%x) at %u,%u to 0x%x (bw %u, psm 0x%x) at %u,%u, %ux%u, TRXPOS %016llx", bits(t.bitbltbuf, 0, 14),
                       bits(t.bitbltbuf, 16, 6), bits(t.bitbltbuf, 24, 6), bits(t.trxpos, 0, 11), bits(t.trxpos, 16, 11),
                       bits(t.bitbltbuf, 32, 14), bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11),
-                      bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12));
+                      bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12), (unsigned long long)t.trxpos);
         }
         {
             // A frame copied whole to somewhere else in the GS's memory (GsDraw_CopyFrame: under water, the MP drain, a
             // map change's fade): the buffer the frame was drawn in copied to one for there, by the chip
             uint32_t sbp = bits(t.bitbltbuf, 0, 14), sbw = bits(t.bitbltbuf, 16, 6), dbp = bits(t.bitbltbuf, 32, 14);
             uint32_t dbw = bits(t.bitbltbuf, 48, 6), down = 0;
-            if (sbw == 10 && dbw == 10 && bits(t.trxreg, 0, 12) == 640 && bits(t.trxreg, 32, 12) >= 224 && t.trxpos == 0 &&
-                dbp % 32 == 0) {
+            // (TRXPOS's places only: its bits 59 and 60 are the order the pixels are copied in, which the game sets)
+            if (sbw == 10 && dbw == 10 && bits(t.trxreg, 0, 12) == 640 && bits(t.trxreg, 32, 12) >= 224 &&
+                (t.trxpos & 0x07FF07FF07FF07FFull) == 0 && dbp % 32 == 0) {
                 int from = source_surface(sbp, sbw, down);
                 if (from >= 0 && down == 0) {
                     state_changed();
@@ -1315,6 +1317,17 @@ public:
                         copy_surface(from, to);
                         feed_parts_[0] += times_every_ ? now_us() - t0 : 0;
                         return;
+                    }
+                    counts_.frame_copies_lost++;
+                    if (log_targets_) {
+                        note_once(mix(t.bitbltbuf, 0x51), "a frame's copy to 0x%x not made: from buffer %d, no buffer for it (%d)", dbp,
+                                  from, to);
+                    }
+                } else {
+                    counts_.frame_copies_lost++;
+                    if (log_targets_) {
+                        note_once(mix(t.bitbltbuf, 0x52), "a frame's copy from 0x%x to 0x%x not made: the frame is not a buffer's "
+                                  "(%d, %u rows down)", sbp, dbp, from, down);
                     }
                 }
             }

@@ -268,6 +268,31 @@ every other game frame.
 - **Saving a frame** (`--dump-frames`) stops the game for about a fifth of a second on a Vita: a run that saves many in
   a row jerks, and its timings mean nothing.
 
+### Every map (2026-12-13)
+
+`tools/vita_tour.py` loads a made-up quick save at each map's start, on the Vita and on this computer, and puts the two
+pictures side by side (`VITA_IP=<address> tools/vita_tour.py --out <folder outside the repository> --disc <image>`; on
+macOS `--exe out/macos-clang/kf4`). All 64 maps load one after another, the heap staying near 63 MB, and 63 of the
+pictures are this computer's: a mean difference of 0.6 to 2.7 of 255 a channel against paraLLEl-GS (the first 22 maps)
+and the PC renderer (the others); map 35's lava floor moves between the two (4.6). What the tour found:
+
+- The heap running out, above.
+- **Map 29, under water, was black.** The game copies its frame to 0x2BC0 and draws it back through a wobbling grid
+  (`GsDraw_CopyFrame`, also the MP drain's tint and a map change's fade). The copy's TRXPOS has bit 60 set, the order
+  the pixels are copied in, and the renderer took only a TRXPOS of 0 for a frame's copy: the grid read memory nothing
+  had been uploaded to. `--stats` counts the copies of a frame it does not make.
+- **Map 38 (The Dark Sanctuary) arrived at by a made-up save or `--teleport` sends a texture packet 8 bytes out of step**,
+  on every host: after an IMAGE of 4096 qwords, 8 bytes of zero and then the next tag. Path 2 reads what follows as a
+  tag of 19589 loops and takes everything after it for its data; the PC renderer shows black there, the Vita's draws
+  the garbage, paraLLEl-GS does not come back from it, and the next quick load never ends (`sceGsExecStoreImage` waits
+  for a FINISH that was taken as data). Not looked into further: where the 8 bytes come from, and whether walking into
+  the map does the same. The tour loads map 38 last.
+- The Mac's scene renderer makes no pipelines in a headless run (`Failed to create graphics pipeline`): the tour's
+  reference is `--renderer pc`, or `gs`.
+
+The time a vblank in the tour's sheets is taken over the 50 vblanks around each picture, with the map's load in some:
+the slowest starts (maps 0, 8, 9, 98, 110: about 30 ms) are worth timing on their own.
+
 ### What the game does to the GS's memory, and what that costs a Vita
 
 - At map 9 the game sends 128 uploads a frame, 10 MB: texture packs of up to 458 KB swapped in and out of the same

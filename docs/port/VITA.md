@@ -945,6 +945,29 @@ A map is drawn as lists of small meshes, and at map 0 85% of their draw calls ha
 In the walk at map 0 a vblank takes 16.8 ms on average at 30 (18.2 to 19.8 in the table above, "Pictures between"), and
 17.2 with `--frame-rate 60`.
 
+### The Extras page of the System menu (2026-12-14)
+
+The game's System menu has a sixth line on a Vita, Extras, which opens a page of three switches in the frame at its
+right (`game/extras.c`, `port/include/port/extras.h`; patches in `ui.patch` and `player.patch`). Up and down choose, Cross
+(or left and right) switches, Circle leaves. They are kept in `settings.json`'s `"extras"` as they are changed.
+
+- **Performance Overlay**: the counts of `KF4_VITA_HUD=1`, now turned on and off while the game runs. Turned off in the
+  menu, a dark copy of them stays in the menu's backdrop until it closes: that is the last frame played, with them in it.
+- **Invincibility**: what hurts still hurts, but 1 HP stays. `Extras_KeepAlive` is where HP is taken and where dying starts,
+  so it holds for hits, poison, deadly ground and scripts. A fall with no ground under it, which the game ends by killing
+  the player, puts him back where he last stood for half a second. (`--invincible`, the tests', loses no HP at all.)
+- **One-Hit Kills**: a hit of the player's weapon (bare hands, arrows and thrown items too) takes all the HP of what it
+  hits; its magic is as it was. People are left out, as the automap tells them, and the last boss, which counts three
+  hits and not HP, takes one.
+
+Checked: the page on the Vita, its switches kept over a restart. In play on the Mac: at map 27's start a new character
+dies within 15 seconds and with Invincibility fights on at 1 HP; with One-Hit Kills six enemies of 1500 to 4000 HP at maps
+21, 25, 26, 28 and 35 fell to bare hands at a blow, and none of the six without it; the fall, with the player put 60000
+units under the world. The last boss was not tried.
+
+`KF4_SYSTEM_EXTRAS=1` gives any host the page (the overlay is then the frame-rate counter), and
+`KF4_EXTRAS=performance,invincibility,one_hit` turns any of them on for a run.
+
 ### Crash dumps
 
 A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,

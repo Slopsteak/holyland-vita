@@ -3,7 +3,8 @@
    The System screen's five lines are five sprites of menu/system_para.dat (handler 1, 192 x 48, 48 to 52 lines apart),
    each a word painted on a blue glow. The sixth is made of Quit's: the two ends of its sprite, where only the glow
    is in any language, and its last clear column drawn out between them, with the word in the menus' font over it. It
-   pulses and fades as they do. The page lies inside the frame the screen has at its right for the player's figures. */
+   pulses and fades as they do. The page lies inside the frame the screen has at its right for the player's figures.
+   In English on every disc, as the hands mod's box is: text_at knows only the menus' plain letters. */
 #include <math.h>
 #include <string.h>
 
@@ -18,7 +19,6 @@
 #include "ui/menu_draw.h"
 #include "ui/menu_point.h"
 #include "port/extras.h"
-#include "port/own_text.h"
 #include "port/platform.h"
 #include "extras.h"
 
@@ -197,7 +197,7 @@ static void draw_line(const SpritePacket *quit, f32 fade, s32 line) {
     /* where each piece is in the sprite, and what of the picture it shows: parts of its width */
     static const f32 places[4] = {0.0f, 0.25f, 0.75f, 1.0f};
     static const f32 pictures[3][2] = {{0.0f, 0.25f}, {0.24f, 0.25f}, {0.75f, 1.0f}};
-    const char *word = port_own_text(OWN_WORD("Extras"));
+    const char *word = "Extras";
     const int letters = (int)strlen(word);
     ColorBytes ink;
     int i;
@@ -235,7 +235,7 @@ static void draw_page(void) {
 
     Menu_SetBlendMode(0);
     bar(PAGE_LEFT, PAGE_TOP, PAGE_RIGHT, PAGE_BOTTOM, color_of(0, 0, 0, most)); /* (over the player's figures) */
-    text_at(TEXT_LEFT, TITLE_TOP, color_of(0x80, 0x80, 0x80, most), port_own_text(OWN_WORD("Extras")));
+    text_at(TEXT_LEFT, TITLE_TOP, color_of(0x80, 0x80, 0x80, most), "Extras");
     bar(TEXT_LEFT, TITLE_TOP + 26, VALUE_RIGHT, TITLE_TOP + 28, color_of(0x50, 0x68, 0x90, most * 0.6f));
     page.pulse += page.pulse_falling ? -16.0f / 60.0f : 16.0f / 60.0f;
     if (page.pulse >= 0x20) {
@@ -247,16 +247,16 @@ static void draw_page(void) {
         color_of(0xFF, 0xFF, 0x78, page.pulse * page.alpha));
     for (i = 0; i < PORT_EXTRA_COUNT; i++) {
         const int on = port_extra(rows[i].which);
-        const char *value = on ? port_own_text(OWN_WORD("On")) : port_own_text(OWN_WORD("Off"));
+        const char *value = on ? "On" : "Off";
         const int top = ROWS_TOP + i * ROW_HEIGHT;
 
-        text_at(TEXT_LEFT, top, color_of(0x80, 0x80, 0x80, most), port_own_text(rows[i].name));
+        text_at(TEXT_LEFT, top, color_of(0x80, 0x80, 0x80, most), rows[i].name);
         text_at(VALUE_RIGHT - 10 * (int)strlen(value), top, on ? color_of(0x80, 0x80, 0x3C, most) : color_of(0x50, 0x50, 0x50, most),
                 value);
     }
     bar(TEXT_LEFT, ABOUT_TOP - 14, VALUE_RIGHT, ABOUT_TOP - 12, color_of(0x50, 0x68, 0x90, most * 0.6f));
     for (i = 0; i < 3; i++) {
-        text_at(TEXT_LEFT, ABOUT_TOP + i * ABOUT_STEP, color_of(0x68, 0x68, 0x68, most), port_own_text(rows[page.cursor].about[i]));
+        text_at(TEXT_LEFT, ABOUT_TOP + i * ABOUT_STEP, color_of(0x68, 0x68, 0x68, most), rows[page.cursor].about[i]);
     }
     if (page.open) {
         MenuPad_PointCursor(page.cursor, MENU_AXIS_VERTICAL);
@@ -305,7 +305,7 @@ void Extras_KeepAlive(void) {
 int Extras_CatchFall(void) {
     static Vector4 firm, newer;     /* where he stood: newer is firm's next, half a second later */
     static int stood, have_firm;    /* frames on the ground since newer was taken; firm holds a place */
-    const int on_ground = (int)(player_state.status_bits >> 33) & 1;
+    const int on_ground = !((int)(player_state.status_bits >> 34) & 1); /* (set: in the air) */
     float dx, dz;
 
     if (!port_extra(PORT_EXTRA_INVINCIBILITY)) {

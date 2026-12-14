@@ -142,7 +142,9 @@ int sceRead(int fd, void *buffer, int size) {
         if (!port_disc_read(f->lsn + f->position / DISC_SECTOR_SIZE, 1, sector)) {
             break;
         }
+        port_disc_note_write(out + done, chunk);
         memcpy(out + done, sector + offset, chunk);
+        port_disc_note_write(out + done, chunk);
         done += (int)chunk;
         f->position += chunk;
     }

@@ -104,7 +104,9 @@ int port_cd_read_bytes(unsigned int lsn, unsigned int sectors, void *buf, int si
     if ((whole != 0 && !port_disc_read(lsn, whole, buf)) || !port_disc_read(lsn + whole, 1, tail)) {
         PORT_FATAL("sceCdRead: sectors %u..%u are not on the disc", lsn, lsn + sectors - 1);
     }
+    port_disc_note_write((unsigned char *)buf + (size_t)whole * 0x800, (size_t)size % 0x800);
     memcpy((unsigned char *)buf + (size_t)whole * 0x800, tail, (size_t)size % 0x800);
+    port_disc_note_write((unsigned char *)buf + (size_t)whole * 0x800, (size_t)size % 0x800);
     return 1;
 }
 

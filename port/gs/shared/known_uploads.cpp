@@ -1,8 +1,14 @@
 // Texture uploads known by where they come from (known_uploads.h).
 #include "known_uploads.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+
+#ifdef __vita__
+// (port/include/port/platform.h's, a C header: where the disc's reads were written)
+extern "C" int port_disc_wrote_over(uint32_t since, const void *start, size_t bytes, uint32_t *now);
+#endif
 
 namespace pcr {
 
@@ -117,12 +123,44 @@ bool KnownUploads::same_bytes(Block &b, std::span<const uint8_t> data) {
     return std::memcmp(b.bytes->data(), data.data(), data.size()) == 0;
 }
 
-uint32_t KnownUploads::name(uint64_t key, std::span<const uint8_t> data) {
+#ifdef __vita__
+// Whether the data is the block's kept copy, for a block of name_data's that is in a steady run (sent a moment ago,
+// no read of the disc written over it since): 16 bytes at each of 64 places spread over it, and 4 KB of it whole,
+// the next 4 KB each time. What could still be another picture is one the game's own code wrote there between two
+// sends, alike at every place looked at: seen as the whole parts come round.
+static bool steady_bytes(const std::vector<uint8_t> &kept, std::span<const uint8_t> data, size_t &next_part) {
+    constexpr size_t places = 64, part = 4096;
+    if (data.size() != kept.size() || data.size() < 2 * part) {
+        return data.size() == kept.size() && std::memcmp(kept.data(), data.data(), data.size()) == 0;
+    }
+    const size_t step = (data.size() - 16) / (places - 1);
+    for (size_t i = 0; i < places; i++) {
+        if (std::memcmp(kept.data() + i * step, data.data() + i * step, 16) != 0) {
+            return false;
+        }
+    }
+    if (next_part + part > data.size()) {
+        next_part = 0;
+    }
+    const bool same = std::memcmp(kept.data() + next_part, data.data() + next_part, part) == 0;
+    next_part += part;
+    return same;
+}
+#endif
+
+uint32_t KnownUploads::name(uint64_t key, std::span<const uint8_t> data, bool steady) {
     serial_++;
     auto found = by_place_.find(key);
     if (found != by_place_.end()) {
         Block &b = found->second;
+#ifdef __vita__
+        if (steady ? steady_bytes(*b.bytes, data, b.next_part)
+                   : key >> 31 & 1 ? b.bytes->size() == data.size() && std::memcmp(b.bytes->data(), data.data(), data.size()) == 0
+                                   : same_bytes(b, data)) {
+#else
+        (void)steady;
         if (same_bytes(b, data)) {
+#endif
             b.last_named = serial_;
             return b.id;
         }
@@ -132,6 +170,10 @@ uint32_t KnownUploads::name(uint64_t key, std::span<const uint8_t> data) {
         counts_.kept_bytes -= b.bytes->size();
         by_place_.erase(found);
     }
+    return add(key, data);
+}
+
+uint32_t KnownUploads::add(uint64_t key, std::span<const uint8_t> data) {
     Block b;
     b.id = next_id_++;
     b.bytes = std::make_shared<const std::vector<uint8_t>>(data.begin(), data.end());
@@ -161,6 +203,42 @@ void KnownUploads::let_go_past_cap(uint64_t keep_key) {
         by_place_.erase(oldest);
     }
 }
+
+#ifdef __vita__
+// A picture sent with the SDK's sceGsExecLoadImage: the title screen sends its pictures so every vblank, 2 MB of
+// them from the files it read once, and the renderer named each by a hash of its bytes, 17 ms a vblank of the
+// 16.7 there are. Here it is a block as rewrite()'s are (the key's bit 31 keeps the two kinds apart), compared
+// whole when first met, when it was last sent more than half a second ago (a picture sent once is not the one a
+// file read later to the same place holds), and when the disc wrote over it since (port_disc_wrote_over); in a
+// steady run, at steady_bytes' places only.
+std::span<const uint64_t> KnownUploads::name_data(std::span<const uint8_t> data, uint32_t ee_address) {
+    const uint64_t key = uint64_t(ee_address) << 32 | uint64_t(1) << 31 | uint64_t(data.size() / 16);
+    const uint64_t now_us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                                         std::chrono::steady_clock::now().time_since_epoch()).count());
+    bool steady = false;
+    uint32_t writes = 0;
+    auto found = by_place_.find(key);
+    if (found != by_place_.end()) {
+        const Block &b = found->second;
+        steady = !port_disc_wrote_over(b.writes_seen, data.data(), data.size(), &writes) && now_us - b.named_us < 500000;
+    } else {
+        port_disc_wrote_over(0, data.data(), 0, &writes);
+    }
+    const uint32_t id = name(key, data, steady);
+    Block &b = by_place_.find(key)->second;
+    b.writes_seen = writes;
+    b.named_us = now_us;
+    counts_.named++;
+    counts_.named_bytes += data.size();
+    values_.clear();
+    values_.push_back(id);
+    for (uint32_t forgotten : forgets_) {
+        values_.push_back(uint64_t(forgotten) | PCR_KNOWN_UPLOAD_FORGET);
+    }
+    forgets_.clear();
+    return values_;
+}
+#endif
 
 } // namespace pcr
 
@@ -196,6 +274,15 @@ extern "C" const void *pcr_known_uploads_rewrite_from(const void *feed, const vo
     *out_bytes = out.size();
     return out.data();
 }
+
+#ifdef __vita__
+extern "C" const uint64_t *pcr_known_uploads_name_data(const void *data, size_t bytes, uint32_t ee_address, size_t *count) {
+    const std::span<const uint64_t> values =
+        process_known_uploads().name_data(std::span<const uint8_t>(static_cast<const uint8_t *>(data), bytes), ee_address);
+    *count = values.size();
+    return values.data();
+}
+#endif
 
 extern "C" uint32_t pcr_known_uploads_min_qwords(void) {
     return process_known_uploads().min_qwords();

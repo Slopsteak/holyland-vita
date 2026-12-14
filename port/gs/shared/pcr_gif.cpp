@@ -140,6 +140,20 @@ void GifFrontEnd::feed_registers(int path, const uint64_t *packet, size_t count)
     feeding_ = false;
 }
 
+void GifFrontEnd::feed_image_known(int path, std::span<const uint64_t> values, uint32_t qwords) {
+    if (path < 0 || path >= path_count) {
+        return;
+    }
+    PathTag &tag = paths_[size_t(path)];
+    if (tag.mode != TagMode::image || tag.qwords_left < qwords) {
+        return; // (the caller's count of the path is not this one's: nothing to stand for)
+    }
+    for (uint64_t value : values) {
+        known_upload(value);
+    }
+    tag.qwords_left -= qwords;
+}
+
 void GifFrontEnd::read_tag(PathTag &tag, uint64_t low, uint64_t high) {
     const uint32_t nloop = uint32_t(bits(low, 0, 15));
     const uint32_t flg = uint32_t(bits(low, 58, 2));

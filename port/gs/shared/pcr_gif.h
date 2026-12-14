@@ -181,6 +181,9 @@ public:
     // or a material's few registers). The caller has looked at the tag: FLG 0, NLOOP 1, NREG count, every descriptor
     // 0xE, no PRE.
     void feed_registers(int path, const uint64_t *packet, size_t count);
+    // All the data left of the IMAGE tag the path is in the middle of, `qwords` of it, as the values of the port's
+    // register 0x7A that stand for it (known_uploads.h's pcr_known_uploads_name_data): a block named, blocks forgotten
+    void feed_image_known(int path, std::span<const uint64_t> values, uint32_t qwords);
 
     const GsRegisterFile &registers() const { return file_; }
 

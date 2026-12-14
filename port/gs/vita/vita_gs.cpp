@@ -1125,6 +1125,8 @@ struct Counts {
     uint64_t between_drawn = 0, between_shown = 0, between_bad = 0, between_cuts = 0, between_words = 0, us_between = 0;
     uint64_t between_slow = 0, between_slow_windows = 0, between_rests = 0;
     uint64_t blended_runs[5] = {}, blended_tris[5] = {};
+    uint64_t us_hashed = 0, bytes_hashed = 0, uploads_hashed = 0, us_copied = 0, bytes_copied = 0;
+    uint64_t lines_from_draws = 0;
     uint64_t us_begin_call[2] = {}, us_end_call[2] = {}, between_arena_waits = 0, us_arena_waits = 0;
     uint64_t us_gpu_idle = 0, us_gpu_idle2 = 0, between_behind = 0, between_rested = 0, solid_runs = 0;
     uint64_t us_gpu_frame_left = 0, us_gpu_between = 0, between_spare_busy = 0;
@@ -1405,6 +1407,13 @@ public:
         }
     }
 
+    // All the data left of the path's IMAGE tag, as a known block's name (vita_gs_gif_image_known)
+    void image_known(int path, const uint64_t *values, size_t count, uint32_t qwords) {
+        Stage stage(ST_READER);
+        memset(feed_parts_, 0, sizeof(feed_parts_));
+        front_.feed_image_known(path, std::span<const uint64_t>(values, count), qwords);
+    }
+
     // A register packet whole (vita_gs_registers)
     void registers(const uint64_t *packet, size_t count) {
         if (times_every_) { // (the packets' times and the longest of them: feed's)
@@ -1455,8 +1464,13 @@ public:
             return; // (neither circuit on: the screen stays as it is)
         }
         uint32_t fbp = uint32_t(((pmode & 2) ? privileged[0x90 / 8] : privileged[0x70 / 8]) & 0x1FF);
-        // (interlaced with every line read each field, as the menus are: the frame is 224 lines, each shown as two)
-        lines_ = (privileged[0x20 / 8] & 3) == 3 ? GS_H / 2.0f : GS_H;
+        // (interlaced with every line read each field, as the menus are: the frame is 224 lines, each shown as two.
+        // Taken when it changes: the draws say it sooner, frame_lines_of)
+        const uint32_t smode2 = uint32_t(privileged[0x20 / 8] & 3);
+        if (smode2 != smode2_seen_) {
+            smode2_seen_ = smode2;
+            lines_ = smode2 == 3 ? GS_H / 2.0f : GS_H;
+        }
         // (KF4_VITA_GS_PACE=N: the time a vblank takes, every N vblanks)
         static const uint64_t pace = getenv("KF4_VITA_GS_PACE") ? strtoull(getenv("KF4_VITA_GS_PACE"), nullptr, 0) : 0;
         if (pace && ++pace_vblanks_ % pace == 0) {
@@ -1622,6 +1636,11 @@ public:
                 (unsigned long long)c.prim_batches);
         fprintf(out, "[stats] vita gs: %llu runs of the maps' meshes drawn with no blend, their alpha being 1 all over\n",
                 (unsigned long long)c.solid_runs);
+        fprintf(out, "[stats] vita gs, uploads of 16 KB and over named by their bytes: %llu, %.1f MB hashed in %.0f ms (%.0f MB a "
+                     "second); %.1f MB of them copied to keep in %.0f ms\n",
+                (unsigned long long)c.uploads_hashed, double(c.bytes_hashed) / 1048576.0, double(c.us_hashed) / 1000.0,
+                c.us_hashed ? double(c.bytes_hashed) / 1048576.0 / (double(c.us_hashed) / 1e6) : 0.0,
+                double(c.bytes_copied) / 1048576.0, double(c.us_copied) / 1000.0);
         fprintf(out, "[stats] vita gs, the maps' meshes' runs left blended (runs, triangles): another blend than source over %llu %llu, "
                      "a fixed alpha %llu %llu, the texture's alpha %llu %llu, a vertex's alpha under 0x80 %llu %llu, the alpha test "
                      "%llu %llu\n",
@@ -1673,9 +1692,10 @@ public:
                 (unsigned long long)c.reflection_skipped, (unsigned long long)c.mirror_cuts, (unsigned long long)c.vis_passed,
                 (unsigned long long)c.vis_hidden, (unsigned long long)c.vis_out, (unsigned long long)c.vis_none);
         fprintf(out, "[stats] vita gs buffers read as textures: %llu draws read one, %llu copies of a frame, %llu of them for "
-                     "draws that read the frame they are drawn into; %llu batches kept for a scene not open\n",
+                     "draws that read the frame they are drawn into; %llu batches kept for a scene not open; the frame's "
+                     "lines taken from a draw %llu times\n",
                 (unsigned long long)c.surface_reads, (unsigned long long)c.surface_copies, (unsigned long long)c.snapshots,
-                (unsigned long long)c.held);
+                (unsigned long long)c.held, (unsigned long long)c.lines_from_draws);
         for (int i = 0; i < SURFACES; i++) {
             const Screen &sc = screens_[i];
             if (sc.pixels && sc.scenes) {
@@ -2480,7 +2500,14 @@ private:
         }
         uint64_t h = block;
         if (block == 0xFFFFFFFFu) {
+            const bool large = bytes.size() >= 16384; // (timed whatever the run: two clock reads for 16 KB and over)
+            const uint64_t from = large ? now_us() : 0;
             h = hash_upload(bytes.data(), bytes.size()) | uint64_t(1) << 63;
+            if (large) {
+                counts_.us_hashed += now_us() - from;
+                counts_.bytes_hashed += bytes.size();
+                counts_.uploads_hashed++;
+            }
         }
         const uint64_t bytes_name = h;
         h = mix(mix(mix(h, t.bitbltbuf >> 32), t.trxpos >> 32), t.trxreg);
@@ -2517,8 +2544,11 @@ private:
                 sent.bytes = kept->second;
                 counts_.uploads_kept++;
             } else {
+                const uint64_t from = large ? now_us() : 0;
                 sent.bytes = std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end());
                 if (large) {
+                    counts_.us_copied += now_us() - from;
+                    counts_.bytes_copied += bytes.size();
                     if (recent_bytes_ + bytes.size() > RECENT_BYTES) {
                         recent_.clear();
                         recent_bytes_ = 0;
@@ -2704,8 +2734,14 @@ private:
 
     int other_surface(uint32_t fbp, uint32_t fbw, uint32_t bytes, uint32_t gw, uint32_t gh) {
         int free_slot = -1;
+        // The blocks of the GS's memory the game draws there: the scissor's rows, not the buffer's own (a screen's
+        // size for any wider than 256). The menus grab the frame into 224 rows at block 0x3240 and keep their
+        // textures from 0x3B40 on, where a frame of 448 rows would be: each upload of one took the grab for written
+        // over, and the menus' backdrop was read from the uploads' memory, black.
+        const uint32_t blocks = std::min((fbw * 64 * std::min(gh, 448u) * bytes + 255) / 256, 0x4000u - std::min(fbp * 32, 0x4000u));
         for (int i = SCREENS; i < SNAPSHOT; i++) {
             if (screens_[i].pixels && screens_[i].fbp == fbp && screens_[i].fbw == fbw) {
+                screens_[i].blocks = std::max(screens_[i].blocks, blocks);
                 return i;
             }
             if (!screens_[i].pixels && free_slot < 0) {
@@ -2766,9 +2802,9 @@ private:
         }
         s.fbp = fbp;
         s.fbw = fbw;
-        s.blocks = fbw * 64 * uint32_t(s.gh) * bytes / 256;
-        fprintf(stderr, "[vita gs] a buffer the game draws into: FBP %u (blocks 0x%x), %u wide, %.0fx%.0f, %u bytes a pixel\n", fbp,
-                fbp * 32, fbw * 64, s.gw, s.gh, bytes);
+        s.blocks = blocks;
+        fprintf(stderr, "[vita gs] a buffer the game draws into: FBP %u (blocks 0x%x to 0x%x), %u wide, %.0fx%.0f, %u bytes a pixel\n",
+                fbp, fbp * 32, fbp * 32 + blocks, fbw * 64, s.gw, s.gh, bytes);
         return free_slot;
     }
 
@@ -3565,6 +3601,71 @@ private:
         stream(v - 12 * PRIM_VERTEX);
         checked(draw_call(prim_indices_, count),
                 "sceGxmDraw (the bars)");
+        edges();
+    }
+
+    // The frame's first row and first column. The GS takes a pixel's colour at its whole coordinates, so the game's
+    // draws begin at 0, which is half a pixel of the GS's into the frame here; a Vita's pixel is smaller than the GS's
+    // (726 across for 640, 544 down for 448 or 224), so the first one's middle is before that and nothing the game
+    // draws covers it: it held whatever was last in the buffer's memory, a line of other frames' colours along the
+    // top and the left of the picture. They are given the second row and the second column of the frame on the
+    // screen (the frame before this one: a buffer cannot be read by its own scene), and black when there is none.
+    // Not black always: a screen pass that reads the frame takes a little of the line into the pixels beside it.
+    // (KF4_VITA_GS_EDGES=0: left as they are.)
+    void edges() {
+        static const bool on = !getenv("KF4_VITA_GS_EDGES") || atoi(getenv("KF4_VITA_GS_EDGES")) != 0;
+        uint8_t *v = on && open_ >= 0 && open_ < SCREENS ? static_cast<uint8_t *>(prims_[prim_arena_].take(12 * PRIM_VERTEX, 16)) : nullptr;
+        if (!v) {
+            return;
+        }
+        const Screen &to = screens_[open_];
+        const Screen *from = shown_ >= 0 && shown_ < SCREENS && shown_ != open_ && screens_[shown_].pixels &&
+                             screens_[shown_].w == to.w && screens_[shown_].h == to.h ? &screens_[shown_] : nullptr;
+        // (in the view's clip space, as the bars: a pixel is 2 / view_w_ across and 2 / SCREEN_H down)
+        const float px = 2.0f / view_w_, py = 2.0f / float(SCREEN_H);
+        const float left = (float(SCREEN_W) - view_w_) / 2.0f; // the view's first column, in the buffer's pixels
+        const float box[2][4] = {{-1.0f, 1.0f - py, 1.0f, 1.0f}, {-1.0f, -1.0f, -1.0f + px, 1.0f}}; // x0 y0 x1 y1
+        const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+        uint8_t *at = v;
+        for (int side = 0; side < 2; side++) {
+            for (int i = 0; i < 6; i++) {
+                // (the row: the other frame's row 1, each column its own; the column: its column 1, each row its own)
+                float u = side ? left + 1.5f : left + (corner[i][0] ? view_w_ : 0.0f);
+                float t = side ? (corner[i][1] ? 0.0f : float(SCREEN_H)) : 1.5f;
+                float f[7] = {box[side][corner[i][0] * 2], box[side][corner[i][1] * 2 + 1], 0.0f, 1.0f,
+                              from ? u / float(from->stride) : 0.0f, from ? t / float(from->h) : 0.0f, 1.0f};
+                memcpy(at, f, sizeof(f));
+                if (from) {
+                    memset(at + 28, 0x80, 4);
+                } else {
+                    const uint8_t black[4] = {0, 0, 0, 255};
+                    memcpy(at + 28, black, 4);
+                }
+                at += PRIM_VERTEX;
+            }
+        }
+        Setup s;
+        s.draw = true;
+        s.screen = open_;
+        s.blend = SCE_GXM_COLOR_MASK_ALL;
+        Bound b;
+        if (from) {
+            s.variant = F_TME | 1 * F_TFX | F_TCC | F_SURF;
+            s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
+            b.texture = from->texture;
+            sceGxmTextureSetMagFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_POINT);
+            sceGxmTextureSetMinFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_POINT);
+            sceGxmTextureSetUAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+            sceGxmTextureSetVAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+            s.texture = &b;
+        }
+        if (apply(s, prim_program_, 0)) {
+            stream(v);
+            checked(draw_call(prim_indices_, 12), "sceGxmDraw (the frame's first row and column)");
+        }
+        if (from) {
+            texture_set_ = false; // (b is gone)
+        }
     }
 
     // The stencil to 0 over the whole frame, in the scene that is open: a rectangle that writes nothing else
@@ -3780,6 +3881,41 @@ private:
         return &b;
     }
 
+    // The lines of the game's frame, from a draw into a screen. The game says how its frame is to be read (448 lines,
+    // or the menus' fields of 224) with the display's registers, which it writes when it shows a frame: after drawing
+    // it. So the first frames of a menu were drawn as the top half of a frame of 448 lines, and the game's frame put
+    // back when the menu closes as a frame of 224, its top half over the whole screen, for a vblank or two each. The
+    // draws say it first: one into the game's second buffer (FBP 140) or cut to more rows than a field has is a
+    // frame's; one into the fields' second buffer (FBP 70) is a field's, and so is the first thing a menu draws
+    // into a screen: the frame it grabbed (a buffer of its own, as wide as a frame), cut to a field's rows.
+    void frame_lines_of(const GsRegisterFile &r, uint32_t c, uint32_t prim) {
+        static const bool on = !getenv("KF4_VITA_GS_LINES") || atoi(getenv("KF4_VITA_GS_LINES")) != 0; // (0: the display's only)
+        if (!on) {
+            return;
+        }
+        const uint64_t frame = r.reg[gs_reg::frame_1 + c], sc = r.reg[gs_reg::scissor_1 + c];
+        const uint32_t fbp = bits(frame, 0, 9), bottom = bits(sc, 48, 11);
+        float lines = lines_;
+        if (lines_ < GS_H) {
+            if (fbp == 140 || bottom >= 256) {
+                lines = GS_H;
+            }
+        } else if (fbp == 70) {
+            lines = GS_H / 2.0f;
+        } else if (bottom <= 224 && bits(prim, 4, 1)) {
+            const uint64_t tex0 = r.reg[gs_reg::tex0_1 + c];
+            uint32_t down = 0;
+            const int from = source_surface(bits(tex0, 0, 14), bits(tex0, 14, 6), down);
+            if (from >= SCREENS && from < SNAPSHOT && !small_target(from) && screens_[from].fbw == 10) {
+                lines = GS_H / 2.0f;
+            }
+        }
+        if (lines != lines_) {
+            lines_ = lines;
+            counts_.lines_from_draws++;
+        }
+    }
+
     // A draw's state from the registers and the PRIM in effect. fog_w: the fog made from w (the native draws')
     void make_setup(const GsRegisterFile &r, uint32_t prim, bool fog_w, uint32_t cols, uint32_t rows, Setup &s) {
         uint32_t c = bits(prim, 9, 1);
@@ -3789,6 +3925,9 @@ private:
         {
             Stage stage(ST_SURFACE);
             s.screen = surface_of(r, c);
+        }
+        if (s.screen >= 0 && s.screen < SCREENS) {
+            frame_lines_of(r, c, prim);
         }
         if (s.screen >= 0) {
             s.gw = screens_[s.screen].gw;
@@ -3896,6 +4035,17 @@ private:
             // a frame. One read by a draw into itself: a copy of it, made when the first such draw of a row is met)
             uint32_t down = 0;
             int from = source_surface(bits(tex0, 0, 14), bits(tex0, 14, 6), down);
+            if (from >= 0 && from != s.screen && open_ != from && !small_target(from) && has_held(from)) {
+                // (what is kept for the source is part of it. The menus grab the frame into a buffer of their own
+                // as the first thing they draw, while no scene is open, and draw it as their backdrop next: the
+                // grab was kept for a scene that never began, and the backdrop was black. A small buffer's stay
+                // kept: the frame's draws read what it held a frame before.)
+                if (open_ >= 0) {
+                    end_scene();
+                }
+                begin_scene(from);
+                end_scene();
+            }
             if (from >= 0 && from == s.screen) {
                 if (!(snapshot_valid_ && snapshot_of_ == from)) {
                     if (!screens_[SNAPSHOT].pixels && (surfaces_failed_ || !make_screen_pixels(screens_[SNAPSHOT]))) {
@@ -4838,6 +4988,7 @@ private:
         }
         bool smooth = bits(prim, 3, 1) != 0 && p.shape == PrimitiveShape::triangle;
         const GifVertex &last = p.vertices[p.vertex_count - 1];
+        static const bool z32_steps = !getenv("KF4_VITA_GS_Z32") || atoi(getenv("KF4_VITA_GS_Z32")) != 0; // (0: as it was)
         auto put = [&](const GifVertex &g, float xg, float yg, float tu, float tv) {
             float f[7];
             float w = 1.0f;
@@ -4848,6 +4999,16 @@ private:
             f[0] = ((xg - s.ofx + 0.5f) * (2.0f / s.gw) - 1.0f) * w;
             f[1] = (1.0f - (yg - s.ofy + 0.5f) * (2.0f / s.gh)) * w;
             f[2] = (z / s.zmax * 2.0f - 1.0f) * w;
+            if (z32_steps && s.zmax > 16777215.0f) {
+                // A depth of 32 bits (the title's and the menus' screens; the game's own is of 16). The chip's depth
+                // has 2^24 steps here, so a Z under 256 was the same step as 0: the menus draw their backdrop at Z 1
+                // and its shade at Z 2 with a test of "greater than", over a depth cleared to 0, and neither passed.
+                // So the steps are not spread evenly: a Z under 4096 has a step of its own, the others share what
+                // is left, still in their order.
+                const uint32_t zi = p.shape == PrimitiveShape::sprite ? last.z : g.z;
+                const double step = zi < 4096u ? double(zi) : 4096.0 + double(zi - 4096u) * (16773119.0 / 4294963199.0);
+                f[2] = (float(std::floor(step)) * (1.0f / 8388608.0f) - 1.0f) * w;
+            }
             f[3] = w;
             f[4] = tu;
             f[5] = tv;
@@ -6291,6 +6452,7 @@ private:
     const SceGxmVertexProgram *last_vertex_ = nullptr;
     const SceGxmFragmentProgram *last_fragment_ = nullptr;
     float lines_ = GS_H; // the lines of the game's frame
+    uint32_t smode2_seen_ = 0xFFFFFFFFu; // (the display's SMODE2 at the last vblank: vsync)
     const bool steady_fields_ = !(getenv("KF4_VITA_GS_FIELDS") && atoi(getenv("KF4_VITA_GS_FIELDS")) != 0);
     uint64_t pace_vblanks_ = 0, pace_at_ = 0;
     uint64_t log_scene_ = getenv("KF4_VITA_GS_LOG2") ? strtoull(getenv("KF4_VITA_GS_LOG2"), nullptr, 0) : 0;
@@ -6352,6 +6514,10 @@ extern "C" void vita_gs_close(void) {
 
 extern "C" void vita_gs_gif(int path, const void *data, size_t bytes) {
     renderer->feed(path, data, bytes);
+}
+
+extern "C" void vita_gs_gif_image_known(int path, const uint64_t *values, size_t count, uint32_t qwords) {
+    renderer->image_known(path, values, count, qwords);
 }
 
 extern "C" void vita_gs_registers(const uint64_t *packet, size_t count) {

@@ -777,6 +777,12 @@ int port_disc_find(const char *path, uint32_t *lsn, uint32_t *size);
 int port_disc_find_member(const char *name, uint32_t *lsn, uint32_t *size);
 /* Reads sectors into buffer; 0 when they are past the end of the disc. */
 int port_disc_read(uint32_t lsn, uint32_t sectors, void *buffer);
+/* Where the disc's last reads were written (disc.c, "Where the reads went"). port_disc_read notes its own buffer;
+   port_disc_note_write is for a reader that copies a read's bytes on from a buffer of its own. port_disc_wrote_over:
+   1 when a write noted after the first `since` went over the bytes, or the notes no longer go back that far; *now is
+   the count of notes, the `since` for the next look. */
+void port_disc_note_write(const void *start, size_t bytes);
+int port_disc_wrote_over(uint32_t since, const void *start, size_t bytes, uint32_t *now);
 /* The name of the file a sector belongs to, for the log (NULL: none). */
 const char *port_disc_name_at(uint32_t lsn, uint32_t *first_lsn);
 /* Replaces a member of KF4.DAT ("font.txc", "param/item_nam.prm") with new contents, kept in memory and read

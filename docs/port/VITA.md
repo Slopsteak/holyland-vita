@@ -727,6 +727,73 @@ cameras and the pace), `KF4_VITA_BETWEEN_PROFILE=N` and `KF4_VITA_GPU_TIME=1` (t
 `KF4_VITA_BETWEEN_PIECES=1` (the one-frame pieces kept), `KF4_VITA_BETWEEN_EMPTY=1` (a picture of no draws),
 `KF4_VITA_SCENES=N` (the chip's scenes a frame: 8 with the option, 2 without).
 
+### The disc's reads (2026-12-14)
+
+A read is done on the thread that asks, from `kf4.iso` on the memory card (`sceIoPread`), with no cache of the port's
+own and nothing read ahead. `KF4_HITCH_MS=N` prints each vblank of over N ms with the time and the bytes read in it.
+From the start to standing in map 0 or 110 by a quick load, 20 s in all: 17 MB read in 1.4 to 1.6 s (11 to 12 MB a
+second), of which the map's own 11 MB took 0.7 to 0.9 s in one vblank. The other 18 s are the CPU's. No read in the
+1000 vblanks of walking after it. Not measured: a walk from one map into the next.
+
+### The frame's first row and column, the title's pictures, the menus' backdrop, the movies (2026-12-14)
+
+Four things reported from play.
+
+**A line of changing colours along the top and the left of the picture.** The GS takes a pixel's colour at its whole
+coordinates, so a draw begins half a GS pixel into the frame here; a Vita's pixel is smaller than the GS's (726 across
+for 640, 544 down for 448 or 224), so the middle of the first row and of the first column is before that and nothing
+the game draws covers them: they held whatever the buffer's memory had last. `edges()`, with the bars, fills them from
+the second row and column of the frame on the screen (the frame before: a scene cannot read its own buffer), black
+when there is none. Black always was tried first and showed in the screen passes that read the frame: a little of the
+line went into the pixels beside it. `KF4_VITA_GS_EDGES=0` leaves them. 40 maps' pictures against those from before:
+none differs past the second row and column, one in the second (a screen pass's read of the first).
+
+**The title screen at four fifths of its speed, its music broken up.** The title sends its pictures with the SDK's
+`sceGsExecLoadImage` every vblank, 2 MB of them from files it read once: the tag in one packet, the pixels in the next
+from where the game keeps them. Only uploads whose tag and data are in one feed were known by their place
+(`known_uploads.h`); these the renderer named by a hash of their bytes, at 106 MB a second: 17.4 ms of the DMA thread
+in every vblank of 16.7, and the game's thread waits for the DMA thread at each send. The sound thread keeps the
+clock's time whatever the game does, so the music's stream ran dry. Now `pcr_known_uploads_name_data` names such a
+feed as a block too (`vita_gs_gif_image_known` hands the renderer the name in place of the data). It is compared whole
+when first met, when last sent more than half a second ago, and when a read of the disc was written over it since
+(`port_disc_wrote_over`: the disc's last 64 writes into memory, noted by `port_disc_read` and by the readers that copy
+on from a buffer of their own; a save state loaded counts as one over all of memory); in a steady run only at 64
+places and 4 KB of it in turn. Not exact, as the other known uploads on a Vita are not: a picture the game's own code
+rewrote between two sends 1/60 s apart, alike at every place looked at, shows a few frames late. Title screen after:
+16.69 ms a vblank (19 to 31 before), 0.55 ms naming and 0.80 ms in uploads. `KF4_KNOWN_UPLOADS=0` turns all of it off.
+Nobody has listened to it yet.
+
+**The menus over black, not over the game's picture; wrong pictures for a few vblanks as a menu opens and closes.**
+Four causes:
+- The menus grab the frame into a buffer of their own (FBP 402, 224 rows) as the first thing they draw, while no
+  scene is open. A batch for a buffer whose scene is not open is kept for that scene, and no scene of that buffer's
+  ever began: now a draw that reads a buffer with kept batches has them drawn first (not a small buffer's: those stay
+  a frame behind on purpose).
+- The buffer was taken to hold a whole frame's 448 rows of the GS's memory, which reach the menus' textures at
+  0x3B40: each upload of one marked the grab as written over. A buffer now holds the rows of its draws' scissors.
+- The menus' and the title's depth is of 32 bits, and the menus draw their backdrop at Z 1 and its shade at Z 2 with
+  a test of "greater than" over a depth cleared to 0. The chip's depth has 2^24 steps as it is used here, so a Z under
+  256 was 0's step and neither passed. For a depth of 32 bits a primitive's Z under 4096 now has a step of its own
+  and the others share the rest in their order (`KF4_VITA_GS_Z32=0`: as before). The game's own depth is of 16 bits
+  and is not touched; the title's pictures are the same with and without.
+- The game says how a frame is read (448 lines, or the menus' fields of 224) in the display's registers, written when
+  a frame is shown: after it is drawn. So a menu's first two frames were drawn into the top half of a frame of 448
+  lines, and the game's frame put back as a menu closes was drawn as a field, its top half over the whole screen.
+  `frame_lines_of` takes the lines from the draws first: into FBP 140 or with a scissor of over 256 rows, a frame;
+  into FBP 70, or the grabbed frame drawn with a scissor of a field's rows, a field. The display's registers are
+  taken when they change (`KF4_VITA_GS_LINES=0`: the display's only).
+Checked against this computer's pictures of the same vblanks (opening, the menu, closing, pause and back): the same
+but for the Vita's sharper scale, and this computer's one black frame as the menu opens, which the Vita does not have.
+
+**The movies, far too slow.** Measured, not yet mended. The opening (`KF4OP.PSS`, 86 MB) first stops the game for
+7.5 s: the player reads the whole file once for its sound before the first picture (`port_mpeg_load_pcm`), 7 s of it
+the card's at 12 MB a second. Then a picture takes 200 to 250 ms where 33 are there: `port/sdk/mpeg2.c` is a plain,
+exact decoder (a bit reader a byte at a time, an inverse DCT of 1024 multiplies a block, a prediction that asks its
+four cases at every pixel), and the picture's 1.1 MB then goes to the renderer as an upload named by its bytes. What
+it needs: the decoder's inner loops rewritten for this CPU (and its rows shared among the cores: a row of an MPEG-2
+picture is a slice of its own), the colours converted by NEON or by the chip, the picture given to the renderer
+without a hash, and the sound read as the movie goes.
+
 ### Crash dumps
 
 A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,

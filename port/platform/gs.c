@@ -795,10 +795,19 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
     uint64_t start = port_options.stats ? port_ticks() : 0;
     uint32_t ee_address = 0;
     const void *original = data; /* (as it is in EE RAM: the widescreen's copy may be without its IMAGE data) */
+#ifdef KF4_HAVE_VITA_GS
+    int data_named;
+#endif
     PORT_STAGE_IN(ST_GIF);
 
     image_run_count = 0;
     noting_image_runs = (have_pc || have_vita) && known_uploads_wanted() && ee_ram_address_of(data, bytes, &ee_address);
+#ifdef KF4_HAVE_VITA_GS
+    /* (a Vita's: all the data left of an IMAGE tag met in an earlier feed, 4 KB or more of it, where the game keeps it:
+       a picture sent with sceGsExecLoadImage, which the renderer is to have as a known block's name) */
+    data_named = have_vita && noting_image_runs && !port_gs_capture_recording && gif_paths[path].flg == 2 &&
+                 gif_paths[path].left == bytes / 16 && bytes >= 4096;
+#endif
     if (port_widescreen() && gif_paths[path].flg >= 2 && gif_paths[path].left >= bytes / 16) {
         /* all of it the data of an IMAGE tag met in an earlier feed (a picture sent in pieces: the title's are 1.5 MB
            a vblank): nothing in it to squeeze, so it is read where it is */
@@ -858,7 +867,20 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
     }
 #endif
 #ifdef KF4_HAVE_VITA_GS
-    if (have_vita && image_run_count != 0) {
+    if (have_vita && data_named) {
+        size_t count = 0;
+        uint64_t t0 = port_options.stats ? port_ticks() : 0;
+        const uint64_t *values;
+
+        PORT_STAGE(ST_NAMING);
+        values = pcr_known_uploads_name_data(original, bytes, ee_address, &count);
+        PORT_STAGE(ST_GIF);
+        vita_naming_ticks += port_options.stats ? port_ticks() - t0 : 0;
+        t0 = port_options.stats ? port_ticks() : 0;
+        vita_gs_gif_image_known(path, values, count, (uint32_t)(bytes / 16));
+        vita_feed_ticks += port_options.stats ? port_ticks() - t0 : 0;
+        vita_gif_calls[path & 3]++;
+    } else if (have_vita && image_run_count != 0) {
         size_t named_bytes = 0;
         uint64_t t0 = port_options.stats ? port_ticks() : 0;
         const void *named;

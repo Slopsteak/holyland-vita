@@ -505,6 +505,42 @@ static void log_unread(uint32_t lsn, uint32_t sectors, DiscRead result) {
             logged == LOGGED_MOST ? "; no more of these logged" : "");
 }
 
+/* ---- Where the reads went ---------------------------------------------------------------------------
+   The places in memory of the last reads, for a Vita's known uploads (port/gs/shared/known_uploads.cpp): a picture the
+   game uploads from a file it read holds the same bytes while no read has gone over them. A read is noted before
+   its bytes are written and again after, so that a look taken while it is being written sees it the next time too. */
+#define NOTED_WRITES 64
+static struct {
+    uintptr_t start, end;
+} noted_writes[NOTED_WRITES];
+static uint32_t noted_write_count; /* the notes so far: the i-th is noted_writes[i % NOTED_WRITES] */
+static char noted_writes_lock;     /* (held for a few instructions: any thread reads the disc, the DMA thread looks) */
+
+void port_disc_note_write(const void *start, size_t bytes) {
+    while (__atomic_test_and_set(&noted_writes_lock, __ATOMIC_ACQUIRE)) {
+    }
+    noted_writes[noted_write_count % NOTED_WRITES].start = (uintptr_t)start;
+    noted_writes[noted_write_count % NOTED_WRITES].end = (uintptr_t)start + bytes;
+    noted_write_count++;
+    __atomic_clear(&noted_writes_lock, __ATOMIC_RELEASE);
+}
+
+int port_disc_wrote_over(uint32_t since, const void *start, size_t bytes, uint32_t *now) {
+    uintptr_t from = (uintptr_t)start, to = from + bytes;
+    uint32_t i;
+    int over;
+
+    while (__atomic_test_and_set(&noted_writes_lock, __ATOMIC_ACQUIRE)) {
+    }
+    *now = noted_write_count;
+    over = noted_write_count - since > NOTED_WRITES; /* (the notes no longer go back that far) */
+    for (i = since; !over && i != noted_write_count; i++) {
+        over = noted_writes[i % NOTED_WRITES].start < to && from < noted_writes[i % NOTED_WRITES].end;
+    }
+    __atomic_clear(&noted_writes_lock, __ATOMIC_RELEASE);
+    return over;
+}
+
 int port_disc_read(uint32_t lsn, uint32_t sectors, void *buffer) {
     DiscRead result;
     double t0 = port_wall_seconds();
@@ -515,10 +551,12 @@ int port_disc_read(uint32_t lsn, uint32_t sectors, void *buffer) {
         zone = port_zone_id("disc read", ZONE_WAIT); /* (any thread: the same id each time, a race to name it harmless) */
     }
     zoned = port_zone_begin(zone);
+    port_disc_note_write(buffer, (size_t)sectors * DISC_SECTOR_SIZE);
     READ_LOCK();
     result = disc_read(lsn, sectors, buffer);
     log_unread(lsn, sectors, result);
     READ_UNLOCK();
+    port_disc_note_write(buffer, (size_t)sectors * DISC_SECTOR_SIZE);
     if (zoned) {
         port_zone_end(zone);
     }

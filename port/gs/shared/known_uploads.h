@@ -57,6 +57,11 @@ const void *pcr_known_uploads_rewrite(const void *feed, size_t bytes, uint32_t e
 const void *pcr_known_uploads_rewrite_from(const void *feed, const void *image, size_t bytes, uint32_t ee_address,
                                            const PcrImageRun *runs, size_t run_count, size_t *out_bytes);
 uint32_t pcr_known_uploads_min_qwords(void);
+/* (kf4-dma, a Vita's) A feed that is all the data left of an IMAGE tag met in an earlier feed, read from EE RAM at
+   ee_address (the SDK's sceGsExecLoadImage sends a picture so: the tag in one packet, then the pixels from where the
+   game keeps them): the values of PCR_KNOWN_UPLOAD_REG the renderer is to have in its place (vita_gs_gif_image_known),
+   the block's name and then the blocks to forget, *count of them. Valid until the next call. */
+const uint64_t *pcr_known_uploads_name_data(const void *data, size_t bytes, uint32_t ee_address, size_t *count);
 /* The counts (KnownUploads::counts) as a line, for --stats */
 void pcr_known_uploads_print(FILE *out);
 
@@ -116,6 +121,10 @@ public:
     std::span<const uint8_t> rewrite(std::span<const uint8_t> feed, uint32_t ee_address,
                                      std::span<const PcrImageRun> runs, std::span<const uint8_t> image = {});
     uint32_t min_qwords() const { return min_qwords_; }
+#ifdef __vita__
+    // pcr_known_uploads_name_data's
+    std::span<const uint64_t> name_data(std::span<const uint8_t> data, uint32_t ee_address);
+#endif
 
     const KnownUploadsCounts &counts() const { return counts_; }
 
@@ -126,10 +135,16 @@ private:
         uint64_t last_named = 0;
         uint32_t named_times = 0; // (a Vita's: same_bytes)
         uint64_t last_checked = 0;
+        // (name_data's: the count of the disc's writes when it was last named, when that was, and the part of it
+        // compared whole next)
+        uint32_t writes_seen = 0;
+        uint64_t named_us = 0;
+        size_t next_part = 0;
     };
     bool same_bytes(Block &b, std::span<const uint8_t> data);
     // The block for data at address: found again, or added (the old one at address let go)
-    uint32_t name(uint64_t key, std::span<const uint8_t> data);
+    uint32_t name(uint64_t key, std::span<const uint8_t> data, bool steady = false);
+    uint32_t add(uint64_t key, std::span<const uint8_t> data);
     void let_go_past_cap(uint64_t keep_key);
 
     KnownBlocks &blocks_;
@@ -138,6 +153,7 @@ private:
     std::unordered_map<uint64_t, Block> by_place_; // (key: the EE address << 32 | the qwords)
     std::vector<uint32_t> forgets_;                // (let go, not yet written into the feed)
     std::vector<uint8_t> out_;
+    std::vector<uint64_t> values_; // (name_data's)
     uint32_t next_id_ = 1;
     uint64_t serial_ = 0;
     KnownUploadsCounts counts_;

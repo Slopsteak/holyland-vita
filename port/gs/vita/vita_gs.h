@@ -21,6 +21,10 @@ void vita_gs_timed(int timed);
 void vita_gs_close(void);
 /* A GIF transfer, as port_gs_gif has it (with the known uploads named: port/gs/shared/known_uploads.h) */
 void vita_gs_gif(int path, const void *data, size_t bytes);
+/* All the data left of the IMAGE tag the path is in the middle of, `qwords` of it, as the values of the port's register
+   0x7A that stand for it (port/gs/shared/known_uploads.h's pcr_known_uploads_name_data), in place of vita_gs_gif with
+   that data */
+void vita_gs_gif_image_known(int path, const uint64_t *values, size_t count, uint32_t qwords);
 /* The game's read of the GS's FIFO after a local to host transfer */
 /* PATH1's packet when it is one PACKED tag of `count` A+D registers with EOP and no PRE, whole: the tag's qword and
    the registers' (vita_gs_gif(1, ...) for it, without the walk) */

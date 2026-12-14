@@ -90,6 +90,7 @@ int port_memory_fixed(void) {
 
 void port_memory_state(PortStateIo *io) {
     port_state_bytes(io, ee_ram, EE_RAM_SIZE);
+    port_disc_note_write(ee_ram, EE_RAM_SIZE); /* (a state loaded: every file the game read may be another now) */
     PORT_STATE(io, ee_scratchpad);
     PORT_STATE(io, ee_vu0);
     PORT_STATE(io, ee_io);

@@ -13,9 +13,8 @@
 //
 // The effects (program 0x700) and the creatures' shadows (0x5A0) are draws of program 0x000's shader (draw_native).
 //
-// Nothing here is exact to the GS: no game logic reads what is drawn. Not drawn yet (counted, --stats): the weapon's
-// trail, the reflection and its water, the screen passes,
-// draws into anything but the two frames shown, uploads into a frame, points and lines, mipmaps.
+// Nothing here is exact to the GS: no game logic reads what is drawn. Not drawn yet (counted, --stats): points and
+// lines, mipmaps.
 //
 // One GXM scene is one of the game's frames: opened at the first draw into a frame's buffer, ended when a vblank
 // shows that buffer. All of it runs on the DMA controller's thread.
@@ -72,7 +71,7 @@ constexpr int SCREENS = 3;
 constexpr int SURFACES = SCREENS + 9, SNAPSHOT = SURFACES - 1;
 constexpr uint32_t GS_BLOCKS = 16384; // the GS's memory, in 256-byte blocks
 constexpr uint32_t FRAME_BLOCKS = 640 * 448 * 4 / 256; // a frame's 256-byte blocks of the GS's memory
-constexpr uint32_t MESH_BYTES = 24u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES = 1u << 20;
+constexpr uint32_t MESH_BYTES = 24u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES = 1u << 20, PICTURE_BYTES = 4u << 20;
 constexpr int PRIM_ARENAS = 3;
 constexpr uint32_t MESH_VERTEX = 28, PRIM_VERTEX = 32, SKIN_VERTEX = 64;
 
@@ -696,7 +695,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, resets_forced = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
@@ -833,6 +832,10 @@ public:
         if (!meshes_arena_.base || !textures_arena_.base) {
             return false;
         }
+        // (the pictures uploaded into a frame, frame_upload: without it they go the textures' way)
+        pictures_.base = static_cast<uint8_t *>(
+            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, PICTURE_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
+        pictures_.size = pictures_.base ? PICTURE_BYTES : 0;
         hold_.base = static_cast<uint8_t *>(malloc(PRIM_BYTES));
         hold_.size = hold_.base ? PRIM_BYTES : 0;
         notify_ = sceGxmGetNotificationRegion();
@@ -869,8 +872,15 @@ public:
         DisplayData shown = {screens_[0].pixels};
         display_callback(&shown);
         shown_ = 0;
+        // (--widescreen, or the settings': the game draws its frame for a 16:9 picture, port/platform/gs.c, and the
+        // screen, 960 by 544, is that but for 4 pixels across)
+        view_w_ = port_widescreen() ? float(SCREEN_W) : VIEW_W;
+        for (Screen &sc : screens_) {
+            sc.vw = view_w_;
+            sc.vx = (float(SCREEN_W) - view_w_) / 2.0f;
+        }
         fprintf(stderr, "[vita gs] the Vita's renderer is up: %ux%u, the game's frame %.0f pixels across\n", SCREEN_W,
-                SCREEN_H, VIEW_W);
+                SCREEN_H, view_w_);
         return true;
     }
 
@@ -985,7 +995,21 @@ public:
             bound_.clear();
             by_content_.clear();
         }
+        // (the menus draw a field while the other is shown, so a scene is open at every vblank: after three the
+        // scene is ended for it, and what is kept for the others drawn)
+        if (reset_wanted_ && ++reset_waits_ > 3) {
+            flush_prims();
+            if (open_ >= 0) {
+                end_scene();
+            }
+            for (int tries = 0; !held_.empty() && tries < SURFACES; tries++) {
+                begin_scene(held_.front().slot);
+                end_scene();
+            }
+            counts_.resets_forced++;
+        }
         if (reset_wanted_ && open_ < 0 && held_.empty()) {
+            reset_waits_ = 0;
             // (the meshes' or textures' memory is full: all let go between two scenes, each kept again as it is next
             // drawn; no draw's state is held here)
             sceGxmFinish(context_);
@@ -1043,17 +1067,17 @@ public:
                 (unsigned long long)c.prim_batches);
         fprintf(out,
                 "[stats] vita gs kept: %llu meshes (%.1f MB, %llu refused), %llu textures (%.1f MB), %llu palettes, "
-                "%llu times all let go; %u pixel programs\n",
+                "%llu times all let go (%llu of them with the open scene ended for it); %u pixel programs\n",
                 (unsigned long long)c.meshes, double(c.mesh_bytes) / 1048576.0, (unsigned long long)c.meshes_refused,
                 (unsigned long long)c.textures, double(c.texture_bytes) / 1048576.0, (unsigned long long)c.palettes,
-                (unsigned long long)c.resets, unsigned(fragment_programs_.size()));
+                (unsigned long long)c.resets, (unsigned long long)c.resets_forced, unsigned(fragment_programs_.size()));
         fprintf(out,
                 "[stats] vita gs not drawn: %llu that read a frame as a texture, %llu with no texture to read, %llu that never pass, %llu into other targets, "
-                "%llu native draws lost, %llu points and lines, %llu uploads into a frame, %llu with no pixel program; "
+                "%llu native draws lost, %llu points and lines, %llu uploads into a frame that are not its own pictures, %llu with no pixel program; "
                 "%llu alpha tests not made, %llu flat-shaded runs drawn smooth\n",
                 (unsigned long long)c.frame_source, (unsigned long long)c.no_texture, (unsigned long long)c.never,
                 (unsigned long long)c.other_target,
-                (unsigned long long)c.lost, (unsigned long long)c.points_lines, (unsigned long long)c.frame_uploads,
+                (unsigned long long)c.lost, (unsigned long long)c.points_lines, (unsigned long long)(c.frame_uploads - c.frame_pictures),
                 (unsigned long long)c.shader_misses, (unsigned long long)c.alpha_tests_other, (unsigned long long)c.flat);
         fprintf(out, "[stats] vita gs out of view and not drawn: %llu whole meshes; of the others, %llu runs of the maps' "
                      "meshes, %llu of the skinned models'\n",
@@ -1605,12 +1629,37 @@ private:
                     bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12),
                     unsigned(bytes.size()), int(block), unsigned(blocks.at.size()));
         }
-        if (screen_of(dbp / 32, false) >= 0 && dbp % 32 == 0) {
+        // (a whole picture as wide as a frame, at a page's start: a frame's, though none was drawn or shown there yet.
+        // The fade from the title to the first loading screen's picture reads it before it is shown.)
+        const bool picture = bits(t.bitbltbuf, 56, 6) == 0 && bits(t.bitbltbuf, 48, 6) == 10 && bits(t.trxpos, 32, 11) == 0 &&
+                             bits(t.trxpos, 48, 11) == 0 && bits(t.trxreg, 0, 12) == 640 && bits(t.trxreg, 32, 12) >= 224 &&
+                             bits(t.trxreg, 32, 12) <= 512;
+        if (picture && dbp % 32 == 0 && screen_of(dbp / 32, false) < 0) {
+            flush_prims();
+            int slot = screen_of(dbp / 32, true);
+            screens_[slot].live = false;
+            screens_[slot].gh = float(bits(t.trxreg, 32, 12));
+        }
+        const int frame = dbp % 32 == 0 ? screen_of(dbp / 32, false) : -1;
+        const bool frame_live = frame >= 0 && screens_[frame].live;
+        if (frame >= 0) {
             counts_.frame_uploads++;
         }
         if (!blocks.at.empty()) {
             auto ends = std::minmax_element(blocks.at.begin(), blocks.at.end());
             written_over(*ends.first, *ends.second);
+        }
+        if (frame >= 0 && bits(t.bitbltbuf, 56, 6) == 0 && bits(t.bitbltbuf, 48, 6) == screens_[frame].fbw && !blocks.at.empty()) {
+            screens_[frame].live = frame_live; // (as it was: frame_upload asks)
+            if (frame_upload(frame, bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12),
+                             bytes)) {
+                // (the blocks are no upload's any more: a texture there is the buffer, or the store's old pixels)
+                take_blocks(blocks, 0, 0);
+                epoch_++;
+                counts_.us_uploads += now_us() - t0;
+                return;
+            }
+            screens_[frame].live = false;
         }
         if (log_targets_ && (bits(t.bitbltbuf, 48, 6) >= 8 || dbp >= 0x2BC0)) {
             note_once(mix(mix(t.bitbltbuf >> 32, t.trxpos >> 32), t.trxreg),
@@ -1991,6 +2040,90 @@ private:
         return &b;
     }
 
+    // An upload into a frame's memory, PSMCT32 and as wide as the frame: a picture shown as it is (a loading
+    // screen's), or read back as a texture (the fade from the title to it reads it at 1024 by 1024, which as a
+    // texture kept was 4 MB a frame). Its pixels are drawn over the frame's buffer, which stays what the GS's memory
+    // holds there, so both are the buffer's own. The pixels wait in a memory of their own for the scene to be drawn;
+    // when that is full, the scenes that read it are waited for.
+    bool frame_upload(int slot, uint32_t x, uint32_t y, uint32_t w, uint32_t h, std::span<const uint8_t> bytes) {
+        Screen &sc = screens_[slot];
+        const uint32_t stride = (w + 7u) & ~7u, size = stride * h * 4;
+        const bool whole = x == 0 && y == 0 && float(w) >= sc.gw;
+        if (!pictures_.base || size > pictures_.size || bytes.size() < size_t(w) * h * 4 || w == 0 || h == 0 ||
+            (!whole && (!sc.live || float(y + h) > sc.gh))) {
+            if (log_targets_) {
+                note_once(mix(0xF4A3E, uint64_t(slot) << 32 | size), "a picture into a frame not taken: %ux%u at %u,%u, %u bytes given, "
+                          "the frame %.0fx%.0f%s, the pictures' memory %u bytes", w, h, x, y, unsigned(bytes.size()), sc.gw, sc.gh,
+                          sc.live ? "" : " (not what the GS's memory holds)", pictures_.size);
+            }
+            return false;
+        }
+        flush_prims();
+        uint8_t *data = static_cast<uint8_t *>(pictures_.take(size, 16));
+        if (!data) {
+            if (open_ >= 0) {
+                end_scene();
+            }
+            sceGxmFinish(context_);
+            pictures_.used = 0;
+            data = static_cast<uint8_t *>(pictures_.take(size, 16));
+        }
+        for (uint32_t row = 0; row < h; row++) {
+            memcpy(data + size_t(row) * stride * 4, bytes.data() + size_t(row) * w * 4, size_t(w) * 4);
+        }
+        Bound b;
+        if (sceGxmTextureInitLinear(&b.texture, data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, stride, h, 1) < 0) {
+            return false;
+        }
+        sceGxmTextureSetMagFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMinFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        if (open_ != slot) {
+            if (open_ >= 0) {
+                end_scene();
+            }
+            begin_scene(slot);
+        }
+        if (whole && float(h) > sc.gh) { // (a whole picture taller than the fields drawn there till now)
+            sc.gh = float(h);
+            sc.blocks = h * 640 * 4 / 256;
+        }
+        sc.live = true;
+        sc.used = ++clock_;
+        Setup s;
+        s.draw = true;
+        s.screen = slot;
+        s.variant = F_TME | 1 * F_TFX | F_TCC;
+        s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
+        s.texture = &b;
+        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        bool drawn = false;
+        if (v && apply(s, prim_program_, 0)) {
+            const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+            const float x0 = float(x) / sc.gw * 2.0f - 1.0f, x1 = float(x + w) / sc.gw * 2.0f - 1.0f;
+            const float y0 = 1.0f - float(y) / sc.gh * 2.0f, y1 = 1.0f - float(y + h) / sc.gh * 2.0f;
+            for (int i = 0; i < 6; i++) {
+                float q[7] = {corner[i][0] ? x1 : x0, corner[i][1] ? y1 : y0, 0.0f, 1.0f,
+                              corner[i][0] ? float(w) / float(stride) : 0.0f, corner[i][1] ? 1.0f : 0.0f, 1.0f};
+                memcpy(v + i * PRIM_VERTEX, q, sizeof(q));
+                memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
+            }
+            stream(v);
+            checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
+                    "sceGxmDraw (a picture into a frame)");
+            drawn = true;
+        }
+        texture_set_ = false; // (b is gone)
+        last_fragment_ = nullptr;
+        fragment_uniforms_ = false;
+        counts_.frame_pictures += drawn;
+        if (!drawn && log_targets_) {
+            note_once(0xF4A3F, "a picture into a frame not drawn: %s", v ? "its draw's state not applied" : "no memory for its vertices");
+        }
+        return drawn;
+    }
+
     // One buffer's pixels drawn over the whole of another of the same size (a frame's copy: GsDraw_CopyFrame's,
     // and the one a draw reads when its texture is the frame it is drawn into). Ends the scene.
     void copy_surface(int from, int to) {
@@ -2345,17 +2478,29 @@ private:
     }
 
     // Black over what a draw left beside the game's frame (the chip clips whole tiles, not the view's edge)
+    // (a picture as wide as the screen has none: they are drawn over all of it writing nothing, for the count, and
+    // 10 pixels wide over the picture's edges while they say how a quick save went)
     void bars() {
-        float edge = VIEW_W / SCREEN_W;
+        // (in the view's clip space, where the frame's edges are at 1: the screen's, and the bars' inner edges)
+        const float out = SCREEN_W / view_w_;
+        float in = 1.0f;
         Setup s;
         s.draw = true;
         s.screen = open_;
         s.blend = SCE_GXM_COLOR_MASK_ALL;
+        if (view_w_ >= float(SCREEN_W)) {
+            if (notice_left_ > 0) {
+                in = 1.0f - 20.0f / SCREEN_W;
+            } else {
+                in = 0.0f;
+                s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_NONE);
+            }
+        }
         uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(12 * PRIM_VERTEX, 16));
         if (!v) {
             return;
         }
-        const float x[4] = {-1.0f / edge, -1.0f, 1.0f, 1.0f / edge};
+        const float x[4] = {-out, -in, in, out};
         const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
         for (int side = 0; side < 2; side++) {
             for (int i = 0; i < 6; i++) {
@@ -2496,6 +2641,9 @@ private:
         TextureRegs regs = {tex0, tex1 & ~uint64_t(7 << 2) /* (no mipmaps yet) */, 0, 0, clamp};
         TextureAnswer a = store_.resolve(regs, cols, rows);
         if (a.source != TextureSource::FromUploads || !a.texture) {
+            if (log_scene_ && counts_.scenes >= log_scene_ && log_lines_ < 400) {
+                fprintf(stderr, "[vita gs] (not from the uploads: source %d, %s)\n", int(a.source), a.texture ? "a texture" : "no texture");
+            }
             if (content) {
                 by_content_[content] = b;
             }
@@ -2510,6 +2658,11 @@ private:
             uint32_t w = t.level_width(0), h = t.level_height(0), stride = (w + 7u) & ~7u;
             uint32_t unit = indexed ? 1 : 4;
             uint8_t *data = static_cast<uint8_t *>(textures_arena_.take(stride * h * unit, 16));
+            if (log_targets_ && stride * h * unit >= 262144) {
+                fprintf(stderr, "[vita gs] vblank %llu: a texture of %u KB: TBP 0x%x TBW %u PSM 0x%x %ux%u, read %ux%u, CLAMP 0x%llx; "
+                        "%.1f MB kept\n", (unsigned long long)vblanks_, stride * h * unit / 1024, bits(tex0, 0, 14), bits(tex0, 14, 6),
+                        psm, tw, th, cols, rows, (unsigned long long)clamp, double(textures_arena_.used) / 1048576.0);
+            }
             if (!data) {
                 reset_wanted_ = true;
                 b.epoch = 0;
@@ -4077,6 +4230,7 @@ private:
     std::unordered_map<uint64_t, std::array<float, 6>> ripple_boxes_; // the water's blocks' boxes (draw_ripple)
     std::vector<RipplePlace> ripple_places_;
     uint64_t slow_program_ = 0, slow_mesh_ = 0, slow_meshes_ = 0, slow_batches_ = 0, slow_ad_ = 0;
+    float view_w_ = VIEW_W; // the game's frame across the screen
     static constexpr int NOTICE_VBLANKS = 40;
     unsigned int outcomes_ = 0;
     int notice_kind_ = 0, notice_left_ = 0;
@@ -4096,7 +4250,8 @@ private:
     uint64_t arena_serial_ = 0;
     int open_ = -1, shown_ = 0;
     uint64_t clock_ = 0, scene_serial_ = 0;
-    Arena meshes_arena_, textures_arena_, prims_[PRIM_ARENAS];
+    Arena meshes_arena_, textures_arena_, pictures_, prims_[PRIM_ARENAS];
+    uint32_t reset_waits_ = 0;
     int prim_arena_ = 0;
     volatile unsigned int *notify_ = nullptr;
     uint32_t notify_want_[PRIM_ARENAS] = {};

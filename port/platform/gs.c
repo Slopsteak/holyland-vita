@@ -356,6 +356,7 @@ typedef struct {
     uint32_t dwords; /* REGLIST: the register writes still to come */
     int squeezing;   /* the current tag is read register by register, to be squeezed */
     int widescreen;  /* PORT_WIDESCREEN_: what the path's drawing is, as the game last said */
+    int data_named;  /* the current IMAGE tag's data gets a name: not copied (lazy_source) */
 } GifPath;
 
 static GifPath gif_paths[4];
@@ -634,6 +635,11 @@ static void squeeze_register(int path, uint32_t reg, uint8_t *data) {
 static PcrImageRun image_runs[IMAGE_RUNS_MAX];
 static size_t image_run_count;
 static int noting_image_runs; /* (read_gif notes them: the feed is from EE RAM, for the renderer) */
+/* The Vita's widescreen: the squeezed copy of a feed is made as read_gif goes, from here, without the data of the IMAGE
+   runs that get a name (a full map's textures are 10 MB a frame, sent again each frame, and a Vita copies 250 MB a
+   second: half as long again a frame). NULL: the copy was made whole. */
+static const uint64_t *lazy_source;
+static uint32_t lazy_min_qwords;
 
 static int known_uploads_wanted(void) {
     static int wanted = -1;
@@ -663,10 +669,15 @@ static void read_gif(int path, uint64_t *qwords, size_t count, int squeeze) {
     size_t i = 0;
 
     while (i < count) {
+        if (lazy_source != NULL && (p->left == 0 || p->ad || (p->squeezing && squeeze && p->flg <= 1))) {
+            memcpy(&qwords[i * 2], &lazy_source[i * 2], 16); /* (a tag, or a qword of registers) */
+        }
         if (p->left == 0) {
             uint64_t tag = qwords[i * 2];
             uint32_t nloop = (uint32_t)(tag & 0x7FFF);
             uint32_t n;
+
+            p->data_named = 0;
 
             p->eop = (int)((tag >> 15) & 1);
             p->flg = (uint32_t)((tag >> 58) & 3);
@@ -698,6 +709,7 @@ static void read_gif(int path, uint64_t *qwords, size_t count, int squeeze) {
                     image_runs[image_run_count].qwords = nloop;
                     image_runs[image_run_count].eop = p->eop;
                     image_run_count++;
+                    p->data_named = lazy_source != NULL && nloop >= lazy_min_qwords;
                 }
             }
             p->in_packet = !(p->eop && p->left == 0);
@@ -750,6 +762,9 @@ static void read_gif(int path, uint64_t *qwords, size_t count, int squeeze) {
         } else {
             size_t n = count - i < p->left ? count - i : p->left;
 
+            if (lazy_source != NULL && !p->data_named) {
+                memcpy(&qwords[i * 2], &lazy_source[i * 2], n * 16);
+            }
             if (p->flg >= 2) {
                 image_data(n);
             }
@@ -769,6 +784,7 @@ int port_gs_path_idle(int path) {
 void port_gs_gif(int path, const void *data, size_t bytes) {
     uint64_t start = port_options.stats ? port_ticks() : 0;
     uint32_t ee_address = 0;
+    const void *original = data; /* (as it is in EE RAM: the widescreen's copy may be without its IMAGE data) */
 
     image_run_count = 0;
     noting_image_runs = (have_pc || have_vita) && known_uploads_wanted() && ee_ram_address_of(data, bytes, &ee_address);
@@ -785,12 +801,22 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
                 PORT_FATAL("out of memory");
             }
         }
-        memcpy(copy, data, bytes);
+#ifdef KF4_HAVE_VITA_GS
+        /* (nothing else reads the copy there: no capture, no pictures between, no other renderer) */
+        if (have_vita && noting_image_runs && !port_gs_capture_recording) {
+            lazy_source = data;
+            lazy_min_qwords = pcr_known_uploads_min_qwords();
+        }
+#endif
+        if (lazy_source == NULL) {
+            memcpy(copy, data, bytes);
+        }
         data = copy;
         squeeze_shape = port_picture_shape();
         squeeze_hud_area = port_options.widescreen_hud;
         squeeze_hud_inset = (int)(0x1400 * (1.0 - port_shape_hud_fraction(squeeze_shape, squeeze_hud_area)) + 0.5);
         read_gif(path, copy, bytes / 16, 1);
+        lazy_source = NULL;
     } else {
         read_gif(path, (uint64_t *)data, bytes / 16, 0);
     }
@@ -820,7 +846,8 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
     if (have_vita && image_run_count != 0) {
         size_t named_bytes = 0;
         uint64_t t0 = port_options.stats ? port_ticks() : 0;
-        const void *named = pcr_known_uploads_rewrite(data, bytes, ee_address, image_runs, image_run_count, &named_bytes);
+        const void *named = pcr_known_uploads_rewrite_from(data, original, bytes, ee_address, image_runs, image_run_count,
+                                                           &named_bytes);
 
         vita_naming_ticks += port_options.stats ? port_ticks() - t0 : 0;
         t0 = port_options.stats ? port_ticks() : 0;

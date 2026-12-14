@@ -53,7 +53,7 @@ KnownUploads::KnownUploads(KnownBlocks &blocks, size_t kept_bytes_cap, uint32_t 
     : blocks_(blocks), cap_(kept_bytes_cap), min_qwords_(min_qwords) {}
 
 std::span<const uint8_t> KnownUploads::rewrite(std::span<const uint8_t> feed, uint32_t ee_address,
-                                               std::span<const PcrImageRun> runs) {
+                                               std::span<const PcrImageRun> runs, std::span<const uint8_t> image) {
     const size_t qwords = feed.size() / 16;
     size_t copied_to = 0; // (the feed's qwords already in out_)
     bool named_any = false;
@@ -66,7 +66,7 @@ std::span<const uint8_t> KnownUploads::rewrite(std::span<const uint8_t> feed, ui
             out_.clear();
             named_any = true;
         }
-        const std::span<const uint8_t> data = feed.subspan(data_at * 16, size_t(run.qwords) * 16);
+        const std::span<const uint8_t> data = (image.empty() ? feed : image).subspan(data_at * 16, size_t(run.qwords) * 16);
         const uint64_t key = uint64_t(ee_address + uint32_t(data_at * 16)) << 32 | run.qwords;
         const uint32_t id = name(key, data);
         out_.insert(out_.end(), feed.begin() + std::ptrdiff_t(copied_to * 16),
@@ -185,6 +185,19 @@ extern "C" const void *pcr_known_uploads_rewrite(const void *feed, size_t bytes,
         std::span<const PcrImageRun>(runs, run_count));
     *out_bytes = out.size();
     return out.data();
+}
+
+extern "C" const void *pcr_known_uploads_rewrite_from(const void *feed, const void *image, size_t bytes, uint32_t ee_address,
+                                                      const PcrImageRun *runs, size_t run_count, size_t *out_bytes) {
+    const std::span<const uint8_t> out = process_known_uploads().rewrite(
+        std::span<const uint8_t>(static_cast<const uint8_t *>(feed), bytes), ee_address,
+        std::span<const PcrImageRun>(runs, run_count), std::span<const uint8_t>(static_cast<const uint8_t *>(image), bytes));
+    *out_bytes = out.size();
+    return out.data();
+}
+
+extern "C" uint32_t pcr_known_uploads_min_qwords(void) {
+    return process_known_uploads().min_qwords();
 }
 
 extern "C" void pcr_known_uploads_print(FILE *out) {

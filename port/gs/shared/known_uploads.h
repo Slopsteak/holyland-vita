@@ -51,6 +51,12 @@ extern "C" {
    the next call. */
 const void *pcr_known_uploads_rewrite(const void *feed, size_t bytes, uint32_t ee_address, const PcrImageRun *runs,
                                       size_t run_count, size_t *out_bytes);
+/* The same, with the IMAGE data of the runs that get a name read from `image` (the feed as it is in EE RAM, of the
+   same size) and never from `feed`: a copy of the feed need not hold it. pcr_known_uploads_min_qwords(): the fewest
+   qwords of data a run has to have to get a name. (The Vita's widescreen: port/platform/gs.c.) */
+const void *pcr_known_uploads_rewrite_from(const void *feed, const void *image, size_t bytes, uint32_t ee_address,
+                                           const PcrImageRun *runs, size_t run_count, size_t *out_bytes);
+uint32_t pcr_known_uploads_min_qwords(void);
 /* The counts (KnownUploads::counts) as a line, for --stats */
 void pcr_known_uploads_print(FILE *out);
 
@@ -106,8 +112,10 @@ public:
 
     // feed: whole qwords; runs: its IMAGE tags whose data is whole in it, in order. The feed itself when no run was
     // named, else the rewritten feed (held until the next call)
+    // image: where a named run's data is read, at the feed's offsets, when not from the feed (a copy without it)
     std::span<const uint8_t> rewrite(std::span<const uint8_t> feed, uint32_t ee_address,
-                                     std::span<const PcrImageRun> runs);
+                                     std::span<const PcrImageRun> runs, std::span<const uint8_t> image = {});
+    uint32_t min_qwords() const { return min_qwords_; }
 
     const KnownUploadsCounts &counts() const { return counts_; }
 

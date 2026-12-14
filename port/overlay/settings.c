@@ -33,7 +33,8 @@
                     "attack_tracking": 0, "sidestep_room": 100, "hud_fade": "off"},
        "game":     {"language": "fr"},
        "overlay":  {"pause_when_open": false, "show_fps": false, "scale": 1.0, "save_slot": 0, "quick_slot": 0,
-                    "cheats_shown": false, "setup_version": 1}
+                    "cheats_shown": false, "setup_version": 1},
+       "extras":   {"performance_overlay": false, "invincibility": false, "one_hit_kills": false}   (a PS Vita's)
      }
 
    The defaults are the original game's: every addition (the mods, the controls' and the picture's) off until the
@@ -76,6 +77,7 @@
 #include "port/audio.h"
 #include "port/automap.h"
 #include "port/file_replace.h"
+#include "port/extras.h"
 #include "port/hands.h"
 #include "port/hud_fade.h"
 #include "port/controls.h"
@@ -160,6 +162,9 @@ PortSettings port_settings = {
 #endif
     .reflection_clip = 1,
 };
+
+/* the System menu's Extras page, by PortExtra (port/include/port/extras.h) */
+static const char *const extra_names[PORT_EXTRA_COUNT] = {"performance_overlay", "invincibility", "one_hit_kills"};
 
 /* (the doors' animation: src/game/map_object/door.c, via port/host.h) */
 int port_door_speed(void) {
@@ -672,6 +677,15 @@ void port_settings_load(void) {
     s->quick_slot = (int)read_number(overlay, "quick_slot", s->quick_slot, 0, 9);
     s->cheats_shown = read_bool(overlay, "cheats_shown", s->cheats_shown);
     s->setup_version = (int)read_number(overlay, "setup_version", s->setup_version, 0, 1000000);
+    if (port_extras_shown()) {
+        const cJSON *extras = cJSON_GetObjectItemCaseSensitive(document, "extras");
+        int i;
+
+        for (i = 0; i < PORT_EXTRA_COUNT; i++) {
+            s->extras[i] = read_bool(extras, extra_names[i], s->extras[i]);
+            port_extra_set((PortExtra)i, s->extras[i]);
+        }
+    }
 
     /* the command line wins for this run: a switch it turned off stays off */
     if (port_options.deinterlace) {
@@ -1007,6 +1021,14 @@ void port_settings_save(void) {
     put(overlay, "quick_slot", cJSON_CreateNumber(s->quick_slot));
     put(overlay, "cheats_shown", cJSON_CreateBool(s->cheats_shown));
     put(overlay, "setup_version", cJSON_CreateNumber(s->setup_version));
+    if (port_extras_shown()) { /* (a PC's file has no such section) */
+        cJSON *extras = section("extras");
+        int i;
+
+        for (i = 0; i < PORT_EXTRA_COUNT; i++) {
+            put(extras, extra_names[i], cJSON_CreateBool(s->extras[i]));
+        }
+    }
 
     text = cJSON_Print(document);
     if (text == NULL) {

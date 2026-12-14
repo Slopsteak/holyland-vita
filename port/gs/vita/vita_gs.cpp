@@ -59,6 +59,7 @@
 #include "../shared/pcr_textures.h"
 
 extern "C" {
+#include "port/extras.h"
 #include "port/host.h"
 #include "port/interp_camera.h"
 #include "port/platform.h"
@@ -1611,13 +1612,7 @@ public:
         for (uint32_t i = 0; i < 32768; i++) {
             prim_indices_[i] = uint16_t(i);
         }
-        hud_ = getenv("KF4_VITA_HUD") && atoi(getenv("KF4_VITA_HUD")) != 0;
-        for (uint32_t i = 0; hud_ && i < HUD_BUFFERS; i++) {
-            hud_vertices_[i] = static_cast<uint8_t *>(
-                gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, HUD_VERTICES * PRIM_VERTEX, SCE_GXM_MEMORY_ATTRIB_READ));
-            hud_ = hud_vertices_[i] != nullptr;
-        }
-        port_hud = hud_;
+        hud_switch(port_extra(PORT_EXTRA_PERFORMANCE) != 0);
         if (!make_vertex_programs()) {
             return false;
         }
@@ -1731,6 +1726,9 @@ public:
         Stage stage(ST_VSYNC);
         uint64_t pmode = privileged[0];
         vblanks_++;
+        if ((port_extra(PORT_EXTRA_PERFORMANCE) != 0) != hud_) {
+            hud_switch(!hud_); // (the System menu's Extras page: port/include/port/extras.h)
+        }
         shots_vblank.store(vblanks_, std::memory_order_relaxed);
         if (log_targets_) {
             uint64_t d1 = privileged[0x70 / 8], d2 = privileged[0x90 / 8];
@@ -3964,6 +3962,24 @@ private:
     }
 
     // A vblank: once a second, the lines made again from what the second held
+    // The counts shown or not from here on. Their memory is taken the first time they are.
+    void hud_switch(bool on) {
+        for (uint32_t i = 0; on && i < HUD_BUFFERS; i++) {
+            if (!hud_vertices_[i]) {
+                hud_vertices_[i] = static_cast<uint8_t *>(gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                                                                    HUD_VERTICES * PRIM_VERTEX, SCE_GXM_MEMORY_ATTRIB_READ));
+            }
+            if (!hud_vertices_[i]) {
+                on = false;
+                port_extra_set(PORT_EXTRA_PERFORMANCE, 0); // (no memory for it: not asked for again)
+            }
+        }
+        hud_ = on;
+        hud_started_ = false;
+        hud_count_ = 0;
+        port_hud = on;
+    }
+
     void hud_sample() {
         HudAt now;
         now.us = port_hud_us();

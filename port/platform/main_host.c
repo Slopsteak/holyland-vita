@@ -254,6 +254,7 @@
 #include "port/mod_api.h"
 #include "port/frame_profiler.h"
 #include "port/profile_run.h"
+#include "port/extras.h"
 #include "port/settings.h"
 #include "port/savestate.h"
 #include "port/scene_depth.h"
@@ -1282,6 +1283,7 @@ int main(int argc, char **argv) {
     }
     port_mods_scan(port_options.mods); /* the mods' mod.json: their keys named before the bindings are read */
     port_settings_load(); /* settings.json, where the command line left an option alone */
+    port_extras_start();
     if (import_card != NULL) {
         open_save_folder();
         exit(port_saves_import_card(import_card) > 0 ? 0 : 1);

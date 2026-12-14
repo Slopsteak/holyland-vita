@@ -125,6 +125,7 @@ typedef struct {
                               English; port_options.language, port/include/port/disc_release.h) */
     int setup_version;     /* the first-start setup's version the player last went through (port/ui/setup_model.hpp's
                               SETUP_VERSION); below it, the setup shows at the next start. 0 (absent): never seen */
+    int extras[3];         /* the System menu's Extras page (PortExtra, port/include/port/extras.h; all off by default) */
 } PortSettings;
 extern PortSettings port_settings;
 

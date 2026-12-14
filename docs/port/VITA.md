@@ -861,7 +861,7 @@ output gave it silence. SDL's own Vita output keeps two buffers on 64 bytes and 
   walking map 0: no buffer late, and the sound made is the time that passed plus the first buffer; the opening's 106 s:
   one, 7.9 ms.
 - The opening's sound on the Vita is this computer's sample for sample from its 14th second to the end.
-Not yet confirmed by ear.
+Listened to on the Vita on 2026-12-14 (title and opening): clean.
 
 ### Crash dumps
 

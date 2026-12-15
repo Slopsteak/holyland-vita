@@ -1225,6 +1225,31 @@ in a few thousand pixels each, none by more than 16 of 255, the rounding of 16-b
 32 differed more, caught in its fade-in; drawn again alone, map 35 differs from this computer's by 10.6 with half
 precision and with floats alike. `KF4_VITA_HALF=0` (a test): the floats.
 
+### The menus at 60 (2026-12-15)
+
+The game's menus run a step a vblank (`Menu_Run`, `Menu_EndFrame`: 60 a second, each a field of 224 lines, drawn into
+FBP 0 and 70 in turn), where play runs a frame every two. On the Vita the System menu over play stepped at 30 (33.37 ms
+a vblank, `KF4_VITA_GS_PACE`), and at 40 with `--frame-rate 60` (25.02): the game's thread waited for the DMA thread
+71% of the time, and that one for the chip's memories of primitives (22 s of a 1300-vblank run).
+
+The cause was the last draw of each field, the brightness (`Menu_DrawBrightness`): a sprite of the field drawn over
+itself, texel for pixel, times the brightness's grey, with no blend. A draw that reads the frame it is drawn into
+meant a copy of the frame (a scene of its own) and the frame's scene begun again after it, so each field was three
+scenes, and with two buffers that take turns at every vblank the chip was a vblank behind. It is now the frame times
+the colour as the in-game brightness pass already was (`frame_times_colour`, add_primitive: blended `2 Cs Cd`, the
+colour's channels only), and nothing at all at 128.
+
+| ms a vblank in the System menu over map 9 | before | after |
+| --- | --- | --- |
+| at 30 | 33.37 | 16.68 |
+| `--frame-rate 60` | 25.02 | 16.68 |
+| waiting for the chip's memories of primitives, the whole run | 22017 ms | 52 ms |
+
+The title's menus were at 16.68 before and after. Checked: the menu's picture against the old way differs only in the
+lower half's rows, which the copy (the field read back through the frame's 544 rows) had moved a row; the new one is
+the frame's own pixels times the colour. `KF4_VITA_SELF_PRODUCT=0` (a test): the copy, as before. `--stats` counts them
+("frames times a colour read from themselves").
+
 ### Crash dumps
 
 A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,

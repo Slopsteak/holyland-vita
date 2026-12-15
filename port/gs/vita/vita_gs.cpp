@@ -1508,6 +1508,7 @@ struct Counts {
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
     uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
+    uint64_t self_products = 0, self_products_none = 0; // (add_primitive: the menus' brightness)
     uint64_t us_scene_gpu = 0, scene_gpu_n = 0; // (KF4_VITA_SCENE_TIME: the chip's time for the screens' scenes)
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
@@ -2197,6 +2198,8 @@ public:
                 (unsigned long long)c.passes, (unsigned long long)c.ripples, (unsigned long long)c.gs_strips,
                 (unsigned long long)c.reflection_skipped, (unsigned long long)c.mirror_cuts, (unsigned long long)c.vis_passed,
                 (unsigned long long)c.vis_hidden, (unsigned long long)c.vis_out, (unsigned long long)c.vis_none);
+        fprintf(out, "[stats] vita gs: %llu frames times a colour read from themselves drawn as a product, %llu left out (the colour 128)\n",
+                (unsigned long long)c.self_products, (unsigned long long)c.self_products_none);
         fprintf(out, "[stats] vita gs buffers read as textures: %llu draws read one, %llu copies of a frame, %llu of them for "
                      "draws that read the frame they are drawn into; %llu batches kept for a scene not open; the frame's "
                      "lines taken from a draw %llu times\n",
@@ -5893,6 +5896,31 @@ private:
     }
 
     // ---- The GIF's primitives -------------------------------------------------------------------------
+    // A sprite that reads the frame it is drawn into, texel for pixel (within a pixel at both corners), with the
+    // texture's colour times the vertex's (TFX 0) and an alpha of 128: the frame times a colour (add_primitive)
+    bool frame_times_colour(const GsRegisterFile &r, const GifPrimitive &p) const {
+        if (p.vertex_count != 2) {
+            return false;
+        }
+        const uint32_t c = bits(p.prim, 9, 1);
+        const uint64_t tex0 = r.reg[gs_reg::tex0_1 + c], frame = r.reg[gs_reg::frame_1 + c], off = r.reg[gs_reg::xyoffset_1 + c];
+        if (bits(tex0, 0, 14) != bits(frame, 0, 9) * 32 || bits(tex0, 14, 6) != bits(frame, 16, 6) ||
+            bits(tex0, 20, 6) != bits(frame, 24, 6) || bits(tex0, 35, 2) != 0 || (p.vertices[1].rgba >> 24) != 0x80) {
+            return false;
+        }
+        const bool fst = bits(p.prim, 8, 1) != 0;
+        const float tw = float(1u << bits(tex0, 26, 4)), th = float(1u << bits(tex0, 30, 4));
+        for (uint32_t i = 0; i < 2; i++) {
+            const GifVertex &v = p.vertices[i];
+            const float px = (float(v.x) - float(bits(off, 0, 16))) / 16.0f, py = (float(v.y) - float(bits(off, 32, 16))) / 16.0f;
+            const float tx = fst ? float(v.u) / 16.0f : v.s / v.q * tw, ty = fst ? float(v.v) / 16.0f : v.t / v.q * th;
+            if (!(fabsf(tx - px) <= 1.0f && fabsf(ty - py) <= 1.0f)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     void add_primitive(const GifPrimitive &p) {
         Stage stage(ST_PRIMS);
         if (p.shape != PrimitiveShape::triangle && p.shape != PrimitiveShape::sprite) {
@@ -5903,8 +5931,26 @@ private:
             return;
         }
         const GsRegisterFile &r = front_.registers();
+        // (the menus' brightness, Menu_DrawBrightness at the end of each field: a sprite of the frame drawn over itself
+        // texel for pixel times a grey, with no blend. The frame read meant a copy of it and its scene begun again,
+        // every field; it is the product below, and nothing at 128. KF4_VITA_SELF_PRODUCT=0, a test: as before)
+        static const bool self_on = !getenv("KF4_VITA_SELF_PRODUCT") || atoi(getenv("KF4_VITA_SELF_PRODUCT")) != 0;
+        const bool self = self_on && !pass_ && p.shape == PrimitiveShape::sprite && (p.prim & 0x50) == 0x10 &&
+                          frame_times_colour(r, p);
+        if (self || self_last_) {
+            state_changed(); // (its set-up is its own, and the next draw's is not)
+        }
+        self_last_ = self;
+        if (self) {
+            const uint32_t rgba = p.vertices[p.vertex_count - 1].rgba;
+            if ((rgba & 0xFFFFFF) == 0x808080) {
+                counts_.self_products_none++;
+                return;
+            }
+            counts_.self_products++;
+        }
         // (the brightness and the tint, draw_pass: the frame times the sprite's colour over 128, with no texture read)
-        const bool product = pass_ == RD_PASS_SCALE;
+        const bool product = pass_ == RD_PASS_SCALE || self;
         const uint32_t prim = product ? p.prim & ~0x10u : p.prim;
         uint32_t c = bits(prim, 9, 1);
         uint32_t cols = 0, rows = 0;
@@ -7627,6 +7673,7 @@ private:
     PassStream pass_stream_;
     uint32_t pass_ = 0;      // the screen pass whose packets are being read (draw_pass), 0 none
     bool pass_skip_ = false; // ... and its sprites change nothing
+    bool self_last_ = false; // (add_primitive: the last primitive was a frame times a colour)
     bool fragment_uniforms_ = false, vertex_uniforms_ = false;
     float last_alpha_[4] = {}, last_fogcol_[4] = {}, fog_ab_[4] = {}, last_fog_ab_[4] = {};
     Counts counts_;

@@ -45,6 +45,7 @@ typedef struct {
 #define HUD_QUADWORDS_FIXED 12      /* Begin and End */
 #define HUD_QUADWORDS_RECT 4
 #define HUD_QUADWORDS_FRAME (4 * HUD_QUADWORDS_RECT)
+#define HUD_QUADWORDS_TRIANGLE 5
 #define HUD_QUADWORDS_TEXELS 6
 #define HUD_QUADWORDS_USE 4         /* HudPacket_UseGage, _UseFont, _UseTexture */
 #define HUD_QUADWORDS_GAGE_EDGE (8 * HUD_QUADWORDS_TEXELS)
@@ -67,6 +68,8 @@ void HudPacket_Register(HudPacket *p, int reg, u64 value);
 
 /* an untextured box */
 void HudPacket_Rect(HudPacket *p, HudBox box, u64 colour);
+/* an untextured triangle, its corners in the drawing's own units */
+void HudPacket_Triangle(HudPacket *p, float x0, float y0, float x1, float y1, float x2, float y2, u64 colour);
 /* a frame one HUD pixel wide inside the box */
 void HudPacket_Frame(HudPacket *p, HudBox box, u64 colour);
 /* texels u0, v0 to u1, v1 of the texture in use drawn over the box; u0 > u1 or v0 > v1 draws them mirrored */

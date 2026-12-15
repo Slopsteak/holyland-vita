@@ -173,10 +173,14 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
 - **Shortcuts** (`game/shortcuts_hud.c`, the hands mod's hotkeys, `port/include/port/hands.h`): five, kept with each
   save as the hands mod keeps its hotkeys (on by itself on a console, its weapon and spell hands unused). On the
   equipment screen Cross on a Shortcut row's item opens the "Put in" box, its lines named by their buttons; Shortcut
-  5 is the game's own shortcut. In play four see-through boxes round a d-pad at the bottom left (each arm half in its
-  box) and a box with the Select button's pill at the bottom right show each one's picture (the menus' models, as the
-  hands mod's cards) and an item's count, dimmed when none are left; a box glows when used. They grow with the HUD
-  size (1x, 1.2x at 1.5x, 1.4x at 2x). L and R are shown with the game's own L1 and R1 glyphs; Select has none.
+  5 is the game's own shortcut. In play a see-through d-pad at the bottom left, each of its four arms a box (pointed
+  to the pad's middle, a small gap between them), holds Shortcuts 1 to 4: the picture (the menus' models, as the hands
+  mod's cards) in the arm's outer part, an item's count in the narrowing inner part; a box at the bottom right with
+  "SELECT" over it (the game's brown) holds Shortcut 5. A picture is dimmed when none are left; a box glows when used.
+  A shortcut put on another button in Key Config shows that button's glyph (the menus' sheet of buttons, block 12 of
+  `menu/menu.tmx`, read from the disc; Select, which has none, as its word) at its arm's end or over its box; with the
+  buttons as they come there are none. They grow with the HUD size (1x, 1.2x at 1.5x, 1.4x at 2x). Key Config shows
+  L and R with the game's own L1 and R1 glyphs.
 - **Loading screen** (`port_loading_begin`/`_end` in `port/platform/console.c`, `loading_vblank` in `vita_gs.cpp`):
   while the game loads with nothing on the screen (the start, a save loaded or a new game begun, the way back to the
   title) the Idol of Sorrow (its menu model's picture, the statue's middle half) stands at the bottom right of the

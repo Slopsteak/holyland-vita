@@ -30,6 +30,7 @@ sptr Message_GetFontTexture(sptr font_base); /* ui/message.c: font.tmr, the game
 #define GS_TRXREG 0x52
 #define GS_TRXDIR 0x53
 
+#define PRIM_TRIANGLE 3
 #define PRIM_SPRITE 6
 #define PRIM_TME 0x10
 #define PRIM_ABE 0x40
@@ -108,6 +109,14 @@ void HudPacket_Rect(HudPacket *p, HudBox box, u64 colour) {
     HudPacket_Register(p, GS_RGBAQ, colour);
     HudPacket_Register(p, GS_XYZ2, xyz(p, box.x0, box.y0));
     HudPacket_Register(p, GS_XYZ2, xyz(p, box.x1, box.y1));
+}
+
+void HudPacket_Triangle(HudPacket *p, float x0, float y0, float x1, float y1, float x2, float y2, u64 colour) {
+    HudPacket_Register(p, GS_PRIM, PRIM_TRIANGLE | PRIM_ABE);
+    HudPacket_Register(p, GS_RGBAQ, colour);
+    HudPacket_Register(p, GS_XYZ2, xyz(p, x0, y0));
+    HudPacket_Register(p, GS_XYZ2, xyz(p, x1, y1));
+    HudPacket_Register(p, GS_XYZ2, xyz(p, x2, y2));
 }
 
 void HudPacket_Frame(HudPacket *p, HudBox b, u64 colour) {

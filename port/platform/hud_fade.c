@@ -20,12 +20,20 @@ const char *const port_hud_fade_names[PORT_HUD_FADE_COUNT] = {
 };
 
 static _Atomic int fade_setting = PORT_HUD_FADE_OFF;
+static _Atomic int fade_for_run = -1; /* port_hud_fade_for_run's (-1: none): never written to the settings */
 static _Atomic unsigned long long woken_vblank;  /* the last wake (0: none yet) */
 static _Atomic unsigned long long rising_vblank; /* the wake that started the climb back from a fade */
 static _Atomic float rising_from;                /* the alpha it climbed from */
 
 PortHudFade port_hud_fade(void) {
-    return (PortHudFade)atomic_load(&fade_setting);
+    int run = atomic_load(&fade_for_run);
+    return (PortHudFade)(run >= 0 ? run : atomic_load(&fade_setting));
+}
+
+void port_hud_fade_for_run(PortHudFade fade) {
+    if (fade >= 0 && fade < PORT_HUD_FADE_COUNT) {
+        atomic_store(&fade_for_run, fade);
+    }
 }
 
 static float low_alpha(PortHudFade fade) {
@@ -76,6 +84,7 @@ void port_hud_fade_set(PortHudFade fade) {
         return;
     }
     atomic_store(&fade_setting, fade);
+    atomic_store(&fade_for_run, -1);
     port_hud_fade_wake(); /* shown for a while, so the change is seen */
     port_settings_changed();
 }
@@ -94,7 +103,7 @@ void port_hud_fade_settings_read(const void *mods_json) {
 
 void port_hud_fade_settings_write(void *mods_json) {
     cJSON *mods = mods_json;
-    cJSON *value = cJSON_CreateString(port_hud_fade_names[port_hud_fade()]);
+    cJSON *value = cJSON_CreateString(port_hud_fade_names[atomic_load(&fade_setting)]);
 
     if (value == NULL) {
         return;

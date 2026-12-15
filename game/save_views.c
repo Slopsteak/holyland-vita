@@ -275,7 +275,7 @@ void SaveViews_Update(void) {
             snprintf(path, sizeof(path), "%s/save_views", port_data_dir());
             sceIoMkdir(path, 0777);
 #endif
-            port_hud_fade_set(PORT_HUD_FADE_HIDE);
+            port_hud_fade_for_run(PORT_HUD_FADE_HIDE); /* (not the player's setting: it stayed on after the pictures) */
             port_extra_set(PORT_EXTRA_PERFORMANCE, 0); /* (the counts: for this run only) */
             go_to(0);
         }

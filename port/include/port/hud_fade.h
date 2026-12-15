@@ -26,6 +26,7 @@ extern const char *const port_hud_fade_names[PORT_HUD_FADE_COUNT];
 
 PortHudFade port_hud_fade(void);
 void port_hud_fade_set(PortHudFade fade);  /* the player menu's Interface tab; the HUD shows again for a while */
+void port_hud_fade_for_run(PortHudFade fade); /* a test's: this run only, the player's setting kept */
 void port_hud_fade_settings_read(const void *mods); /* settings.json's "mods" (a cJSON *) */
 void port_hud_fade_settings_write(void *mods);
 

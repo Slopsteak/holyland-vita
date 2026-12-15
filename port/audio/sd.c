@@ -9,6 +9,9 @@
    transfer callback runs, as libsd's interrupt handler does. Both rings hold 0x200 bytes of left
    samples then 0x200 of right ones, in turn. */
 #include "sd.h"
+#ifdef __vita__
+#include "vita_ngs.h"
+#endif
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -156,6 +159,12 @@ uint16_t sd_get_core_attr(uint16_t entry) {
 
 int sd_set_effect_attr(int core, const spu2_sd_effect_attr *attr) {
     int result = spu2_sd_set_effect_attr(core, attr);
+
+#ifdef __vita__
+    if (result == 0) {
+        port_vita_ngs_reverb_mode(core, attr->mode & 0xFF); /* (vita_ngs.c: NGS's reverb in its place) */
+    }
+#endif
 
     TRACE(result, "sceSdSetEffectAttr", (unsigned)core, (unsigned)attr->mode, (unsigned)(uint16_t)attr->depth_L,
           (unsigned)(uint16_t)attr->depth_R, (unsigned)attr->delay, (unsigned)attr->feedback);

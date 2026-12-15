@@ -10,6 +10,7 @@
 #include "vita_ngs.h"
 
 #include <malloc.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,8 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/sysmodule.h>
+
+#include "spu2.h"
 
 /* ---- NGS, as much of it as is used --------------------------------------------------------------------------- */
 typedef uint32_t NgsHandle; /* a system, rack, voice or patch */
@@ -104,6 +107,10 @@ int sceNgsModuleGetPreset(NgsHandle system, uint32_t module, uint32_t index, Ngs
 const void *sceNgsVoiceDefGetSimpleVoice(void);
 const void *sceNgsVoiceDefGetReverbBuss(void);
 const void *sceNgsVoiceDefGetMasterBuss(void);
+
+static int reverb_open(int frames, int lag);
+static void run_job(void);
+#define MODE_PASS 10
 
 /* ---- The test ---------------------------------------------------------------------------------------------------
    (where it is, for the watchdog: a hang inside NGS is reported with the call it is in) */
@@ -334,6 +341,337 @@ static void render(NgsHandle system, NgsHandle player, NgsHandle reverb, NgsHand
     free(out);
 }
 
+/* ---- In the game: the SPU2's reverbs made by NGS --------------------------------------------------------------------
+   Each SPU2 core whose reverb mode NGS can match gives its reverb's input to a tap (cmake/ico_audio_edits.cmake), not to
+   its own reverb. A buffer's input is played by a voice of NGS's through a reverb buss while the next buffer is made,
+   on a thread here; what comes out is added to that next buffer. So the reverb is a buffer late, and each setting's
+   first echo is a buffer sooner than the PS2 mode's. The voices play a ring of four granules, each written just before
+   NGS's update plays it. */
+#define RING 4
+
+typedef struct {
+    float decay, hf_ratio, first; /* ring time (s), its high pitches' share, first echo (s): the PS2's, measured */
+    float level;                  /* the PS2's level against NGS's, on the game's music (KF4_VITA_NGS_COMPARE=1) */
+} Mode;
+
+/* by libsd's mode: 0 off, room, studio A, B, C, hall, space, echo, delay, pipe; a decay of 0: not NGS's (studio A's
+   first echo, 6 ms, is sooner than a buffer). Space rings longer than the PS2's 3.9 s, so that its highs, which NGS
+   keeps no longer than the middle, last as long (heard: the shorter one sounded shorter and duller). Measured
+   2026-12-14 at maps 26, 107, 33, 9 and 37. */
+static const Mode modes[10] = {
+    {0}, {0.80f, 0.86f, 0.035f, 1.05f}, {0}, {0.95f, 0.88f, 0.035f, 1.39f}, {2.25f, 0.85f, 0.037f, 1.98f},
+    {2.05f, 1.00f, 0.039f, 2.15f}, {4.50f, 1.00f, 0.047f, 2.67f}, {0}, {0}, {0},
+};
+/* (MODE_PASS, 10: the test's, the input as it is, no reverb) */
+
+static struct {
+    int on, frames, lag; /* lag: the frames by which the output is late (0 in the test, a buffer in the game) */
+    NgsHandle system, player[2], reverb[2], master, out_patch[2];
+    int16_t ring[2][RING][GRANULE * 2] __attribute__((aligned(16)));
+    int16_t *in[2], *out;
+    int mode[2], set[2]; /* asked for, and what the reverb voice has */
+    float gain[2][2];
+    uint32_t updates;
+    SceUID go, done;
+    int job; /* a job given and not waited for */
+} R;
+
+static void set_mode(int core, int mode) {
+    NgsBuffer params;
+    NgsReverbParams *p;
+    const Mode *m = &modes[mode < MODE_PASS ? mode : 0];
+
+    if (sceNgsVoiceLockParams(R.reverb[core], NGS_REVERB_BUSS_REVERB, NGS_REVERB_PARAMS, &params) < 0) {
+        return;
+    }
+    p = params.data;
+    memset(p, 0, sizeof(*p));
+    p->header.id = NGS_REVERB_PARAMS;
+    p->header.size = sizeof(*p);
+    p->room = mode == MODE_PASS ? -10000.0f : 0.0f;
+    p->decay_time = m->decay > 0 ? m->decay : 1.0f;
+    p->decay_hf_ratio = m->decay > 0 ? m->hf_ratio : 1.0f;
+    p->reflections = -1000.0f;
+    p->reflections_delay = m->first - (float)R.lag / RATE;
+    if (p->reflections_delay < 0) {
+        p->reflections_delay = 0;
+    }
+    p->reverb_delay = 0.004f;
+    p->diffusion = p->density = 100.0f;
+    p->hf_reference = 5000.0f;
+    p->early_pattern[1] = 1;
+    p->early_scalar = 100.0f;
+    p->lf_reference = 80.0f;
+    p->dry_mb = mode == MODE_PASS ? 0.0f : -10000.0f;
+    sceNgsVoiceUnlockParams(R.reverb[core], NGS_REVERB_BUSS_REVERB);
+    R.set[core] = mode;
+}
+
+/* one buffer: R.in's two cores through their reverbs into R.out */
+static void run_job(void) {
+    int at, core;
+
+    for (core = 0; core < 2; core++) {
+        if (R.mode[core] != R.set[core] && R.mode[core] != 0) {
+            set_mode(core, R.mode[core]);
+        }
+    }
+    for (at = 0; at < R.frames; at += GRANULE) {
+        for (core = 0; core < 2; core++) {
+            NgsVolumes v = {{{R.gain[core][0], 0}, {0, R.gain[core][1]}}};
+
+            memcpy(R.ring[core][R.updates % RING], R.in[core] + at * 2, GRANULE * 4);
+            sceNgsVoicePatchSetVolumesMatrix(R.out_patch[core], &v);
+        }
+        sceNgsSystemUpdate(R.system);
+        sceNgsVoiceGetStateData(R.master, NGS_MASTER_BUSS_OUTPUT, R.out + at * 2, GRANULE * 4);
+        R.updates++;
+    }
+}
+
+static int reverb_thread(SceSize args, void *argp) {
+    (void)args, (void)argp;
+    for (;;) {
+        if (sceKernelWaitSema(R.go, 1, NULL) < 0) {
+            return 0;
+        }
+        run_job();
+        sceKernelSignalSema(R.done, 1);
+    }
+}
+
+static int reverb_open(int frames, int lag) {
+    NgsSystemParams sp = {4, 8, GRANULE, RATE, 14};
+    uint32_t size = 0;
+    void *memory;
+    NgsHandle masters, reverbs, players;
+    int r, core, i;
+
+    if (frames % GRANULE != 0) {
+        return -1;
+    }
+    memset(&R, 0, sizeof(R));
+    R.frames = frames;
+    R.lag = lag;
+    if ((r = sceSysmoduleLoadModule(SCE_SYSMODULE_NGS)) < 0 || (r = sceNgsSystemGetRequiredMemorySize(&sp, &size)) < 0 ||
+        (memory = memalign(256, size)) == NULL || (r = sceNgsSystemInit(memory, size, &sp, &R.system)) < 0) {
+        fprintf(stderr, "[ngs] NGS did not start (%08x): the SPU2's own reverb\n", (unsigned)r);
+        return -1;
+    }
+    {
+        NgsRack master_rack = {sceNgsVoiceDefGetMasterBuss(), 1, 2, 2, 0, NULL};
+        NgsRack reverb_rack = {sceNgsVoiceDefGetReverbBuss(), 2, 2, 1, 1, NULL};
+        NgsRack player_rack = {sceNgsVoiceDefGetSimpleVoice(), 2, 2, 0, 1, NULL};
+
+        if (!alloc_rack(R.system, &master_rack, &masters) || !alloc_rack(R.system, &reverb_rack, &reverbs) ||
+            !alloc_rack(R.system, &player_rack, &players)) {
+            return -1;
+        }
+    }
+    sceNgsRackGetVoiceHandle(masters, 0, &R.master);
+    sceNgsVoicePlay(R.master);
+    for (core = 0; core < 2; core++) {
+        NgsBuffer params;
+        NgsPatchSetup setup;
+
+        sceNgsRackGetVoiceHandle(reverbs, (uint32_t)core, &R.reverb[core]);
+        sceNgsRackGetVoiceHandle(players, (uint32_t)core, &R.player[core]);
+        patch(R.player[core], R.reverb[core], 1.0f);
+        setup = (NgsPatchSetup){R.reverb[core], 0, -1, R.master, 0};
+        if ((r = sceNgsPatchCreateRouting(&setup, &R.out_patch[core])) < 0) {
+            fprintf(stderr, "[ngs] the reverb's way out: %08x\n", (unsigned)r);
+            return -1;
+        }
+        set_mode(core, 5);
+        sceNgsVoicePlay(R.reverb[core]);
+        if (sceNgsVoiceLockParams(R.player[core], NGS_SIMPLE_VOICE_PLAYER, NGS_PLAYER_PARAMS, &params) < 0) {
+            return -1;
+        }
+        {
+            NgsPlayerParams *p = params.data;
+
+            memset(p, 0, sizeof(*p));
+            p->header.id = NGS_PLAYER_PARAMS;
+            p->header.size = sizeof(*p);
+            for (i = 0; i < RING; i++) {
+                p->buffers[i].buffer = R.ring[core][i];
+                p->buffers[i].bytes = GRANULE * 4;
+                p->buffers[i].loops = 0;
+                p->buffers[i].next = (int16_t)((i + 1) % RING);
+            }
+            p->frequency = RATE;
+            p->scalar = 1.0f;
+            p->channels = 2;
+            p->channel_map[1] = 1;
+        }
+        if ((r = sceNgsVoiceUnlockParams(R.player[core], NGS_SIMPLE_VOICE_PLAYER)) < 0) {
+            fprintf(stderr, "[ngs] the player's settings refused: %08x\n", (unsigned)r);
+            return -1;
+        }
+        sceNgsVoicePlay(R.player[core]);
+    }
+    R.in[0] = memalign(16, (size_t)frames * 4);
+    R.in[1] = memalign(16, (size_t)frames * 4);
+    R.out = memalign(16, (size_t)frames * 4);
+    R.go = sceKernelCreateSema("ngs reverb go", 0, 0, 1, NULL);
+    R.done = sceKernelCreateSema("ngs reverb done", 0, 0, 1, NULL);
+    if (R.in[0] == NULL || R.in[1] == NULL || R.out == NULL || R.go < 0 || R.done < 0) {
+        return -1;
+    }
+    memset(R.in[0], 0, (size_t)frames * 4);
+    memset(R.in[1], 0, (size_t)frames * 4);
+    memset(R.out, 0, (size_t)frames * 4);
+    R.on = 1;
+    return 0;
+}
+
+/* ---- the sound thread's side (port/audio/output.c) ---- */
+extern int16_t *volatile spu2_reverb_tap[2];
+extern int16_t *volatile spu2_reverb_tap_out[2];
+static int16_t taps[2][2048 * 2] __attribute__((aligned(16)));
+/* KF4_VITA_NGS_COMPARE=1, a test: the SPU2's own reverb heard as ever, and core 0's also made by NGS (at the mode's
+   level 1) and not heard: how loud each is, every 5 s and in all, to find the modes' levels */
+static int compare;
+static int16_t taps_out[2048 * 2] __attribute__((aligned(16)));
+static double compare_ps2, compare_ngs, compare_ps2_all, compare_ngs_all;
+static uint64_t compare_last_first;
+static volatile int core_mode[2]; /* libsd's mode, as the game last set it */
+
+int port_vita_ngs_reverb_start(int frames) {
+    SceUID t;
+    const char *e = getenv("KF4_VITA_NGS_REVERB");
+
+    if (e != NULL && atoi(e) == 0) {
+        fprintf(stderr, "[ngs] the SPU2's own reverb (KF4_VITA_NGS_REVERB=0)\n");
+        return -1;
+    }
+    compare = getenv("KF4_VITA_NGS_COMPARE") != NULL;
+    if (reverb_open(frames, frames) < 0) {
+        fprintf(stderr, "[ngs] NGS's reverb did not start: the SPU2's own reverb\n");
+        R.on = 0;
+        return -1;
+    }
+    /* above the sound thread (159: output.c), so that a job is done while that thread makes the next buffer; it waits
+       for NGS most of the time */
+    t = sceKernelCreateThread("ngs reverb", reverb_thread, 158, 0x4000, 0, 0, NULL);
+    if (t < 0 || sceKernelStartThread(t, 0, NULL) < 0) {
+        fprintf(stderr, "[ngs] its thread did not start (%08x): the SPU2's own reverb\n", (unsigned)t);
+        R.on = 0;
+        return -1;
+    }
+    port_vita_ngs_reverb_mode(0, core_mode[0]);
+    port_vita_ngs_reverb_mode(1, core_mode[1]);
+    fprintf(stderr, "[ngs] the SPU2's reverbs made by NGS\n");
+    return 0;
+}
+
+void port_vita_ngs_reverb_mode(int core, int mode) {
+    core &= 1;
+    core_mode[core] = mode;
+    if (!R.on) {
+        return;
+    }
+    /* (the tap on or off with the mode: a mode NGS has no match for stays the SPU2's) */
+    spu2_reverb_tap[core] = mode > 0 && mode < MODE_PASS && modes[mode].decay > 0 ? taps[core] : NULL;
+    if (compare) {
+        spu2_reverb_tap[1] = NULL;
+        spu2_reverb_tap_out[0] = spu2_reverb_tap[0] != NULL ? taps_out : NULL;
+    }
+}
+
+static int16_t reg(int core, unsigned r) {
+    return (int16_t)spu2_read_reg(core, r);
+}
+
+void port_vita_ngs_reverb_buffer(int16_t *out, uint64_t first_frame) {
+    static unsigned log_every = 1, logged;
+    int core, i, ch;
+
+    if (log_every == 1) {
+        log_every = getenv("KF4_VITA_NGS_LOG") != NULL ? 234 : 0;
+    }
+
+    if (!R.on) {
+        return;
+    }
+    if (R.job && compare) { /* NGS's reverb of the last buffer, against the SPU2's (in this one's frames) */
+        sceKernelWaitSema(R.done, 1, NULL);
+        R.job = 0;
+        if (spu2_reverb_tap_out[0] != NULL) {
+            for (i = 0; i < R.frames; i++) {
+                const int16_t *t = taps_out + ((compare_last_first + (uint64_t)i) & 2047) * 2;
+
+                compare_ps2 += (double)t[0] * t[0] + (double)t[1] * t[1];
+                compare_ngs += (double)R.out[i * 2] * R.out[i * 2] + (double)R.out[i * 2 + 1] * R.out[i * 2 + 1];
+            }
+        }
+        if (++logged % 234 == 0 && compare_ngs > 0) {
+            compare_ps2_all += compare_ps2, compare_ngs_all += compare_ngs;
+            fprintf(stderr, "[ngs] core 0, mode %d: the SPU2's reverb %.0f, NGS's %.0f: %.3f (in all %.3f)\n", core_mode[0],
+                    sqrt(compare_ps2 / 234 / R.frames / 2), sqrt(compare_ngs / 234 / R.frames / 2),
+                    sqrt(compare_ps2 / compare_ngs), sqrt(compare_ps2_all / compare_ngs_all));
+            compare_ps2 = compare_ngs = 0;
+        }
+    } else if (R.job) { /* the last buffer's reverb, into this one */
+        sceKernelWaitSema(R.done, 1, NULL);
+        R.job = 0;
+        for (i = 0; i < R.frames * 2; i++) {
+            int32_t v = out[i] + R.out[i];
+
+            out[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
+    }
+    for (core = 0; core < 2; core++) {
+        int mode = core_mode[core];
+        int tapped = spu2_reverb_tap[core] != NULL;
+        int writing = (spu2_read_reg(core, SPU2_R_ATTR) & SPU2_ATTR_EFFECT) != 0;
+
+        R.mode[core] = tapped ? mode : 0;
+        for (ch = 0; ch < 2; ch++) {
+            /* what the SPU2 does to the reverb's output: EVOL, the core's master volume, and for core 0 the way
+               through core 1 (its input's volume, AVOL, if it goes on dry, and core 1's master volume) */
+            float g = reg(core, SPU2_R_EVOLL + 2 * (unsigned)ch) / 32768.0f * reg(core, SPU2_R_MVOLXL + 2 * (unsigned)ch) / 32768.0f;
+
+            if (core == 0) {
+                int dry = (spu2_read_reg(1, SPU2_R_MMIX) & (ch ? SPU2_MMIX_SIN_DRY_R : SPU2_MMIX_SIN_DRY_L)) != 0;
+
+                g *= dry ? reg(1, SPU2_R_AVOLL + 2 * (unsigned)ch) / 32768.0f * reg(1, SPU2_R_MVOLXL + 2 * (unsigned)ch) / 32768.0f : 0;
+            }
+            R.gain[core][ch] = tapped && writing ? g * modes[mode].level : 0.0f;
+            if (compare) {
+                R.gain[core][ch] = core == 0 && tapped ? 1.0f : 0.0f;
+            }
+        }
+        if (tapped && writing) {
+            for (i = 0; i < R.frames; i++) {
+                const int16_t *t = taps[core] + ((first_frame + (uint64_t)i) & 2047) * 2;
+
+                R.in[core][i * 2] = t[0];
+                R.in[core][i * 2 + 1] = t[1];
+            }
+        } else {
+            memset(R.in[core], 0, (size_t)R.frames * 4);
+        }
+    }
+    if (log_every != 0 && ++logged % log_every == 0) { /* (KF4_VITA_NGS_LOG=1: what it works with, every 5 s) */
+        double e_in = 0, e_out = 0;
+
+        for (i = 0; i < R.frames * 2; i++) {
+            e_in += (double)R.in[1][i] * R.in[1][i] + (double)R.in[0][i] * R.in[0][i];
+            e_out += (double)R.out[i] * R.out[i];
+        }
+        fprintf(stderr, "[ngs] modes %d %d (set %d %d), gains %.3f %.3f / %.3f %.3f, EVOL %d %d / %d %d, MVOLX %d / %d, "
+                        "AVOL %d, MMIX %04x, ATTR %04x %04x, input %.0f, output %.0f\n",
+                R.mode[0], R.mode[1], R.set[0], R.set[1], R.gain[0][0], R.gain[0][1], R.gain[1][0], R.gain[1][1],
+                reg(0, SPU2_R_EVOLL), reg(0, SPU2_R_EVOLR), reg(1, SPU2_R_EVOLL), reg(1, SPU2_R_EVOLR),
+                reg(0, SPU2_R_MVOLXL), reg(1, SPU2_R_MVOLXL), reg(1, SPU2_R_AVOLL), spu2_read_reg(1, SPU2_R_MMIX),
+                spu2_read_reg(0, SPU2_R_ATTR), spu2_read_reg(1, SPU2_R_ATTR), sqrt(e_in / R.frames / 2), sqrt(e_out / R.frames / 2));
+    }
+    compare_last_first = first_frame;
+    R.job = 1;
+    sceKernelSignalSema(R.go, 1);
+}
+
 int port_vita_ngs_test(const char *spec) {
     char in[256], prefix[256], list[256] = "";
     const char *comma = strchr(spec, ','), *comma2;
@@ -365,6 +703,26 @@ int port_vita_ngs_test(const char *spec) {
         if (t >= 0) {
             sceKernelStartThread(t, 0, NULL);
         }
+    }
+    if (strncmp(list, "stream", 6) == 0) { /* the game's way: the clip a buffer at a time through the ring */
+        int mode = list[6] ? atoi(list + 6) : MODE_PASS, at;
+        int16_t *out = memalign(16, (size_t)frames * 4);
+        char path[320];
+
+        if (out == NULL || reverb_open(1024, 0) < 0) {
+            return 1;
+        }
+        R.mode[0] = mode;
+        R.gain[0][0] = R.gain[0][1] = 1.0f;
+        for (at = 0; at + 1024 <= (int)frames; at += 1024) {
+            memcpy(R.in[0], clip + at * 2, 1024 * 4);
+            run_job();
+            memcpy(out + at * 2, R.out, 1024 * 4);
+        }
+        snprintf(path, sizeof(path), "%s_stream%d.wav", prefix, mode);
+        write_wav(path, out, (uint32_t)at);
+        fprintf(stderr, "[ngs] %s: %u updates\n", path, (unsigned)R.updates);
+        return 0;
     }
     if ((r = sceSysmoduleLoadModule(SCE_SYSMODULE_NGS)) < 0) {
         fprintf(stderr, "[ngs] the NGS module did not load: 0x%08x\n", (unsigned)r);

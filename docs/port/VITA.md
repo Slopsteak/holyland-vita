@@ -489,19 +489,30 @@ the Old Battlefield 10.9 of 28.3), the reverb 2.6 to 3.0 s of it, about a tenth 
 29.31, the Old Battlefield 28.52 against 28.28): the sound thread has a core of its own, so what NGS could take off it
 is that core's time, not the game's speed.
 
-NGS's reverb (`port/audio/vita_ngs.c`; a test, `KF4_VITA_NGS_TEST=<48 kHz stereo WAV>,<outputs' prefix>[,<settings
-file>]` in `run.txt`: the clip through each of NGS's 30 reverb settings, or the file's I3DL2 settings, one a line, the
-reverb alone to WAVs, then the program ends). NGS's structures are declared there by hand (the SDK has only
-`psp2/ngs_internal.h`): vita-headers' `psp2/ngs.h` upstream, the Minecraft PE port's and Vita3K's `reverb.h`. Measured
-2026-12-14: an update of 512 frames (10.7 ms of sound) takes 4.6 ms but the calling thread runs only a tenth of it
-(856 ms in 8.7 s), so the reverb is done off the ARM. NGS's ring times follow their settings (1.0 s set: 0.94
-measured; 4.32: 4.39), and with a click from the SPU2 (`spu2_render` of one voice into its reverb) its settings can
-match the PS2 modes: room 0.8 s, studios B and C 0.9 and 2.2, hall 2.0, space 4.0 s, first echoes at 35 to 47 ms against
-the PS2's 38 to 50, the same tone (low 5 dB under the middle, high 3 to 5 over) and unrelated left and right
-(`room 0, room HF 0, decay T, HF ratio 0.86 to 1, reflections -1000 mB after D, reverb 0 mB 4 ms later, diffusion and
-density 100, HF 5000 Hz`). NGS keeps the HF ratio at 1 or under, so space's highs die in 3.5 s, not 3.9. Three runs of
-the test with 20 s clips stopped inside a rendering (each time after many voices were killed and started again; the
-later runs and all 38 settings on a 4 s click did not): not explained.
+The SPU2's reverbs are made by the Vita's own sound library, NGS (`port/audio/vita_ngs.c`, since 2026-12-14;
+`KF4_VITA_NGS_REVERB=0` leaves the SPU2's own). A core whose mode NGS matches (room, studios B and C, hall, space) gives
+its reverb's input to a tap (`cmake/ico_audio_edits.cmake`) and makes no reverb; studio A, echo, delay and pipe stay
+the SPU2's. Each buffer's input is played by an NGS voice (a ring of four 512-frame granules, each written just before
+the update that plays it: passed through with no reverb, the output is the input within one bit, no frame late) into a
+reverb buss, on a thread of its own while the sound thread makes the next buffer, and what comes out is added to that
+next buffer, with the volumes the SPU2 would give it (EVOL, the master volume, and for core 0 the way through core 1).
+So the reverb is a buffer (21.3 ms) late, and each setting's first echo is that much sooner than the PS2 mode's.
+
+The settings (I3DL2) were made to match the PS2's modes, measured with a click through each (the SPU2's `spu2_render`
+of one voice into its reverb; NGS's through `KF4_VITA_NGS_TEST=<48 kHz stereo WAV>,<outputs' prefix>[,<settings file>
+| stream[<mode>]]`): room 0.8 s, studios B and C 0.95 and 2.25, hall 2.05, first echoes 35 to 39 ms, the same tone,
+unrelated left and right. NGS keeps its highs no longer than its middle, so space rings 4.5 s, not the PS2's 3.9, for
+its highs to last as long: the owner heard the shorter one as shorter and duller than the PS2's, and the others as the
+same. Their levels are measured on the game's music (`KF4_VITA_NGS_COMPARE=1`: the SPU2's reverb heard, core 0's made
+by NGS as well and only measured; a click put them 1.4 to 2.5 times too low): room 1.05, studio B 1.39, studio C 1.98,
+hall 2.15, space 2.67. At the Old Battlefield the two reverbs then measure 2394, 2363, 2129, 2781 against 2331, 2476,
+2120, 2254, four seconds at a time.
+
+An NGS update of 512 frames takes 4.6 ms but its thread runs a tenth of that: the reverb is made off the ARM. The sound
+thread's rendering at the Old Battlefield went from 10.75 s to 8.5 s in a 28 s run; its gaps are the same (during the
+map's load). NGS's structures are declared by hand (the SDK has only `psp2/ngs_internal.h`): vita-headers' `psp2/ngs.h`
+upstream, the Minecraft PE port's and Vita3K's `reverb.h`. Three of the test's early runs with 20 s clips stopped inside
+a rendering, each after many voices were killed and started again (the game never does); not seen since.
 
 Measured with the output silenced: map 9 went from 23.5 to 17.5 ms a vblank; the thread made 74.6 s of sound in a
 74.8 s run; the first second of sound in its WAV is the Mac's sample for sample. Nobody has listened to it yet. While

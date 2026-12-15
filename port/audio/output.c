@@ -35,6 +35,7 @@
 #endif
 #ifdef __vita__
 #include <psp2/audioout.h>
+#include "vita_ngs.h"
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #endif
@@ -259,6 +260,11 @@ static void *vita_audio_thread(void *unused) {
     while (!vita_stop) {
         int16_t *out = buffers[turn++ % VITA_BUFFERS];
         int done = 0;
+        uint64_t first_frame;
+
+        port_audio_lock();
+        first_frame = spu2_time();
+        port_audio_unlock();
 
         quarter = 0;
         while (done < VITA_FRAMES) {
@@ -305,6 +311,7 @@ static void *vita_audio_thread(void *unused) {
             }
             done += count;
         }
+        port_vita_ngs_reverb_buffer(out, first_frame); /* (NGS's reverb of the buffer before: vita_ngs.c) */
         sent += VITA_FRAMES;
         if (wav != NULL) { /* (--audio-dump with KF4_AUDIO_DEVICE_CLOCK: what the output is given, as made) */
             fwrite(out, 4, VITA_FRAMES, wav);
@@ -371,6 +378,7 @@ static void vita_open(void) {
         return;
     }
     vita_silent = getenv("KF4_VITA_AUDIO_SILENT") != NULL;
+    port_vita_ngs_reverb_start(VITA_FRAMES);
     if (!port_options.no_audio) {
         vita_port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, VITA_FRAMES, SPU2_RATE, SCE_AUDIO_OUT_MODE_STEREO);
         if (vita_port < 0) {

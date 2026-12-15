@@ -101,6 +101,41 @@ static void reverb_frame(core *c, const rv_plan *p, const int32_t wet[2], int32_
             return;
         }
     }")
+    # The port's NGS reverb (port/audio/vita_ngs.c): a core whose tap is set gives its reverb's input there, a ring of
+    # SPU2_REVERB_TAP_FRAMES frames by the SPU2's frame count, and makes no reverb of its own
+    edit("    c->rv_in[0][pos + RV_HIST] = c->rv_in[0][pos] = (int16_t)wet[0];
+"
+         "    if (spu2_reverb_tap[c - S.c] != NULL) {
+        int16_t *tap = spu2_reverb_tap[c - S.c] + (S.now & (SPU2_REVERB_TAP_FRAMES - 1)) * 2;
+
+        tap[0] = (int16_t)wet[0];
+        tap[1] = (int16_t)wet[1];
+        if (spu2_reverb_tap_out[c - S.c] == NULL) {
+            out[0] = out[1] = 0;
+            return;
+        }
+    }
+    c->rv_in[0][pos + RV_HIST] = c->rv_in[0][pos] = (int16_t)wet[0];
+")
+    # (and a test's: with an output tap too, the reverb is made as well and its output, before EVOL, goes there)
+    edit("        for (ch = 0; ch < 2; ch++)
+            out[ch] = c->rv_out[ch][(pos - 19u) & (RV_HIST - 1)];
+    }
+}"
+         "        for (ch = 0; ch < 2; ch++)
+            out[ch] = c->rv_out[ch][(pos - 19u) & (RV_HIST - 1)];
+    }
+    if (spu2_reverb_tap_out[c - S.c] != NULL) {
+        int16_t *tap = spu2_reverb_tap_out[c - S.c] + (S.now & (SPU2_REVERB_TAP_FRAMES - 1)) * 2;
+
+        tap[0] = (int16_t)out[0];
+        tap[1] = (int16_t)out[1];
+    }
+}")
+    edit("static int reverb_skip = -1;" "static int reverb_skip = -1;
+#define SPU2_REVERB_TAP_FRAMES 2048
+int16_t *volatile spu2_reverb_tap[2];
+int16_t *volatile spu2_reverb_tap_out[2];")
     if(KF4_VITA_PROFILE) # (each stage tells the profiler the line it starts at: port/platform/vita.c)
         edit("/* --- State ---" "extern volatile uintptr_t port_profile_now;
 #undef SPU2_LAP

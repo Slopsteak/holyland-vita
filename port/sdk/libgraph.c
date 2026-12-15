@@ -535,6 +535,13 @@ static uint8_t load_image_copy[0x60] __attribute__((aligned(16)));
 /* an image's largest transfer, 0x7FFF qwords */
 static uint8_t image_copy[0x7FFF * 16] __attribute__((aligned(16)));
 
+/* (port/platform/gs.c) whether bytes are in the copy a picture from off the game's memory is sent from: what it
+   holds is not the same picture each time, so it is never named */
+int port_libgraph_copy(const void *data) {
+    const uint8_t *p = data;
+    return p >= image_copy && p < image_copy + sizeof(image_copy);
+}
+
 int sceGsExecLoadImage(void *pkt, void *img) {
     int qwc;
 

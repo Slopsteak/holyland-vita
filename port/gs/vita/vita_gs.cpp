@@ -2619,6 +2619,7 @@ public:
             }
             flush_uploads();
             counts_.clut_loads++;
+            Stage storing(ST_STORE);
             store_.load_clut(clut_tex0_, clut_texclut_);
         }
     }
@@ -3001,6 +3002,7 @@ private:
             if (!sent.needs.empty()) {
                 copies.push_back(id);
             }
+            Stage storing(ST_STORE);
             if (sent.copy) {
                 store_.copied(regs);
                 counts_.copies_applied++;
@@ -3120,6 +3122,7 @@ private:
         if (block == 0xFFFFFFFFu) {
             const bool large = bytes.size() >= 16384; // (timed whatever the run: two clock reads for 16 KB and over)
             const uint64_t from = large ? now_us() : 0;
+            Stage hashing(ST_HASH);
             h = hash_upload(bytes.data(), bytes.size()) | uint64_t(1) << 63;
             if (large) {
                 counts_.us_hashed += now_us() - from;

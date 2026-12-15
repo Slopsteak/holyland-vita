@@ -222,7 +222,8 @@ static const char *const dma_stage_names[ST_COUNT] = {
     "skinned models, the rest", "primitives", "uploads and copies", "scenes begun and ended", "the GS's vsync",
     "native: the record fetched", "native: the texture found", "native: the texture found again after an upload",
     "native: a mesh out of view's registers", "TEX0 written: its palette named", "native: the view's planes",
-    "the buffer drawn into, found", "a picture between drawn"};
+    "the buffer drawn into, found", "a picture between drawn",
+    "uploads: hashed by their bytes", "uploads: the texture store given them"};
 static const char *const game_stage_names[GST_COUNT] = {"the game's code", "waiting for the DMA thread", "asleep until a vblank",
                                                         "the sound chip"};
 static unsigned stage_counts[GST_COUNT][ST_COUNT], stage_vblank, stage_from, stage_first_vblank;

@@ -685,6 +685,25 @@ static int ee_ram_address_of(const void *data, size_t bytes, uint32_t *address) 
     return 1;
 }
 
+#ifdef KF4_HAVE_VITA_GS
+int port_libgraph_copy(const void *data); /* port/sdk/libgraph.c */
+/* The EE address of bytes in the program's own memory that has them (ee_address.c's regions: the game's static arrays,
+   its menu heap among them, where the game keeps the font's page and sends it twice a frame), all of them in one
+   region; not EE RAM's, the scratchpad's or libgraph's copy of a picture from elsewhere */
+static int program_address_of(const void *data, size_t bytes, uint32_t *address) {
+    EEWord first, last;
+    const uint8_t *p = data;
+
+    if (bytes == 0 || (ee_ram != NULL && p >= ee_ram && p < ee_ram + EE_RAM_SIZE) || !ee_word_try(p, &first) ||
+        !ee_word_try(p + bytes - 1, &last) || last - first != bytes - 1 || first - EE_SCRATCHPAD_ADDRESS < 0x4000u ||
+        port_libgraph_copy(data)) {
+        return 0;
+    }
+    *address = first;
+    return 1;
+}
+#endif
+
 /* squeeze: the qwords may be changed (port_widescreen() is on, and they are a copy) */
 /* An A+D qword as the port's side reads it: FINISH, a transfer's registers, where the frames and their offsets are,
    and for the widescreen (squeeze) its marks, the PRIM and TEX0 it goes by, and a vertex's X, changed where it is */
@@ -820,6 +839,17 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
 
     image_run_count = 0;
     noting_image_runs = (have_pc || have_vita) && known_uploads_wanted() && ee_ram_address_of(data, bytes, &ee_address);
+#ifdef KF4_HAVE_VITA_GS
+    /* (a Vita's: from the program's own memory too, as the menu heap's font page, sent with the texture tables' packets
+       and with sceGsExecLoadImage, 128 KB hashed whole twice a frame without a name: 1.4 ms a vblank) */
+    static int from_program = -1; /* (KF4_VITA_NAME_PROGRAM=0: not, a test's) */
+    if (from_program < 0) {
+        from_program = getenv("KF4_VITA_NAME_PROGRAM") == NULL || atoi(getenv("KF4_VITA_NAME_PROGRAM")) != 0;
+    }
+    if (!noting_image_runs && have_vita && from_program && path != 1 && known_uploads_wanted()) { /* (not VIF1's buffer of VU1's output) */
+        noting_image_runs = program_address_of(data, bytes, &ee_address);
+    }
+#endif
 #ifdef KF4_HAVE_VITA_GS
     /* (a Vita's: all the data left of an IMAGE tag met in an earlier feed, 4 KB or more of it, where the game keeps it:
        a picture sent with sceGsExecLoadImage, which the renderer is to have as a known block's name) */

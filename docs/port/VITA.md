@@ -1155,6 +1155,39 @@ runs on the CPU, by its HLE, is 0.9 ms a vblank at map 9 and 1.3 at map 0. What 
 them to the chip: 10 to 13.5 ms a vblank there (the out-of-view tests, the set-up from the registers, uniforms and the
 draw calls: "Where the game's thread's time goes").
 
+### The font's page named, not hashed (2026-12-15)
+
+Profiled again (`KF4_VITA_STAGES`, the walk of `walk_tour.pad`), the CPU's time for the draws is now spread over a dozen
+stages of 0.3 to 1 ms a vblank. "Uploads and copies" was the largest, and is now split in three (`ST_HASH`, `ST_STORE`):
+1.4 ms a vblank at maps 0 and 110 went to hashing one picture, the font's 512x512 16-colour page, which the game sends
+twice a frame (its texture tables' packets and `MenuTexture_Upload`), 128 KB each time. It is kept in the menus' heap,
+`menu_heap_area`, a static array of the program, not EE RAM, so the known uploads (`port/gs/shared/known_uploads.h`)
+never named it and the renderer hashed it whole. On the Vita a feed from the program's own memory is now named as one
+from EE RAM is (`program_address_of` in `port/platform/gs.c`): not path 1 (VIF1's buffer of VU1's output) and not
+libgraph's copy of a picture from off the game's memory (`port_libgraph_copy`), which hold other bytes each time.
+`KF4_VITA_NAME_PROGRAM=0`, a test: as before.
+
+| | before | after |
+| --- | --- | --- |
+| uploads hashed, ms a vblank, maps 0 and 110 | 1.41, 1.34 | 0.00, 0.00 |
+| map 0 at 30, ms a vblank over 1200 vblanks | 17.61 | 17.26 (full speed in the last 300) |
+| map 0 at 60, four stretches of 300 | 19.89 19.83 18.43 17.22 | 19.30 19.25 18.79 16.89 |
+| map 110 at 60 | 20.35 16.89 16.85 16.85 | 19.30 16.85 16.87 16.85 |
+| map 9 at 60 | 19.32 17.92 16.31 18.57 | 19.25 17.83 16.43 18.56 |
+
+Checked: the menus' pictures the same bytes with it and without; every map drawn, none refused, differing from this
+computer's by 5.28 on average as before.
+
+What is left, at 60 frames a second:
+
+- Map 9 is the chip's: the DMA thread waits for work 3.9 ms a vblank and the game's thread sleeps, while "scenes begun
+  and ended" (where the CPU waits for the chip to give back a memory of primitives) is 4.3 ms. Twice the primitives'
+  memories (12) made no difference at maps 0, 9 or 110. A frame with pictures between is 8 of the chip's scenes, each
+  with its depth loaded and stored ("A scene that draws anything costs about 3 ms"): fewer scenes is the next step.
+- The texture store is given the uploads in bursts, 178 times in 1800 vblanks at map 0 and 1.2 MB each (51 for the
+  game's reads of the GS's memory, 127 for textures not met before): 0.9 to 1.1 ms a vblank on average. Giving it only
+  what a read or a texture needs would take the order of the uploads kept by place.
+
 ### Crash dumps
 
 A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,

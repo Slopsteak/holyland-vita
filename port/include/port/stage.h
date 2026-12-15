@@ -35,6 +35,8 @@ enum {
     ST_PLANES,   /* the view's planes, made or found unchanged */
     ST_SURFACE,  /* the buffer a draw goes into, found */
     ST_BETWEEN,  /* a picture between two frames, drawn from the frame's kept draws (--frame-rate 60) */
+    ST_HASH,     /* an upload named by its bytes: hashed */
+    ST_STORE,    /* the texture store given uploads, copies and palettes (the GS's memory written) */
     ST_COUNT
 };
 

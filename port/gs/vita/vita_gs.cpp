@@ -1510,6 +1510,7 @@ struct Counts {
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t self_products = 0, self_products_none = 0; // (add_primitive: the menus' brightness)
     uint64_t us_scene_gpu = 0, scene_gpu_n = 0; // (KF4_VITA_SCENE_TIME: the chip's time for the screens' scenes)
+    uint64_t us_small_gpu = 0, small_gpu_n = 0; // (and for the game's own buffers': the reflection's, at maps 8, 9 and 14)
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
     uint64_t lists_merged = 0, merged_bytes = 0, merged_runs = 0, merged_blocks = 0;
@@ -2131,6 +2132,10 @@ public:
         if (c.scene_gpu_n) {
             fprintf(out, "[stats] vita gs (KF4_VITA_SCENE_TIME=1) the chip's time for a screen's scene: %.2f ms, of %llu\n",
                     double(c.us_scene_gpu) / 1000.0 / double(c.scene_gpu_n), (unsigned long long)c.scene_gpu_n);
+        }
+        if (c.small_gpu_n) {
+            fprintf(out, "[stats] vita gs (KF4_VITA_SCENE_TIME=1) the chip's time for a scene of the game's own buffers: %.2f ms, of %llu\n",
+                    double(c.us_small_gpu) / 1000.0 / double(c.small_gpu_n), (unsigned long long)c.small_gpu_n);
         }
         fprintf(out,
                 "[stats] vita gs: %llu scenes, %llu frames shown; native draws %llu in %llu runs (%llu triangles); "
@@ -4156,16 +4161,16 @@ private:
         // (KF4_VITA_SCENE_TIME=1, a measurement that slows the run: the chip's time for each of the screens' scenes,
         // the chip waited for before the scene's end and after it)
         static const bool scene_time = getenv("KF4_VITA_SCENE_TIME") != nullptr;
-        if (scene_time && open_ < SCREENS) {
+        if (scene_time) {
             sceGxmFinish(context_);
         }
         const uint64_t end_from = now_us();
         checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene");
         counts_.us_end_call[open_ < SCREENS ? 0 : 1] += now_us() - end_from;
-        if (scene_time && open_ < SCREENS) {
+        if (scene_time) {
             sceGxmFinish(context_);
-            counts_.us_scene_gpu += now_us() - end_from;
-            counts_.scene_gpu_n++;
+            (open_ < SCREENS ? counts_.us_scene_gpu : counts_.us_small_gpu) += now_us() - end_from;
+            (open_ < SCREENS ? counts_.scene_gpu_n : counts_.small_gpu_n)++;
         }
         tape_open_ = false;
         if (open_ < SCREENS && vis_[open_].asked) {

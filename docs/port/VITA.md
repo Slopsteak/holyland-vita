@@ -1254,6 +1254,23 @@ lower half's rows, which the copy (the field read back through the frame's 544 r
 the frame's own pixels times the colour. `KF4_VITA_SELF_PRODUCT=0` (a test): the copy, as before. `--stats` counts them
 ("frames times a colour read from themselves").
 
+### Shadows, the reflection and the effects: the chip's time (2026-12-15)
+
+`KF4_VITA_SCENE_TIME=1` now also times the scenes of the game's own buffers. The pace run at 60 (walk_tour.pad from the
+tour's quick saves), the chip's time for a screen's scene, with `KF4_VITA_GS_LEAVE` leaving parts out:
+
+| map | all | no shadows (2) | no effect models (1) | the game's own buffers' scene |
+|---|---|---|---|---|
+| 9 (the fire, the reflection) | 15.54 ms | 15.54 | 12.98 | 0.82 ms (the reflection: the world mirrored into the 256x256 CT16S target at FBP 350) |
+| 110 | 12.16 | 12.51 | 12.16 | none |
+| 0 (outdoors) | 16.65 | 16.36 | 16.43 | none |
+
+- The shadows cost nothing to speak of (within the runs' spread), and the reflection's scene under a millisecond (its
+  256x256 pixels are few): neither is worth drawing smaller.
+- The effects are map 9's cost: the effect models (program 0x700) 2.6 ms, and the GS's own blended sprites of the fire's
+  glow (`v9` in `KF4_VITA_BETWEEN_PROFILE`) about 4.5 more. A glow drawn at half size would serve the maps with such
+  fires only: map 0 is over 16 ms with no effects to speak of, its walls and sky alone.
+
 ### The save points' pictures (2026-12-15)
 
 A save shows, on the system's screens of saved data, a picture of the place of the save point it was made at: views

@@ -202,8 +202,8 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
 ## Saves (2026-12-14)
 
 The game's three saves are the Vita's own saved data (`port/platform/vita_savedata.c`): `savedata0:`, which the system
-keeps in `ux0:user/00/savedata/HOLY00001`, one of the system's slots a save. So they show in Settings > Application >
-Saved Data and the Content Manager copies them, as an official game's. The files are the PC's
+keeps in `ux0:user/00/savedata/HOLY00001`, one of the system's slots a save, so the Content Manager copies them as an
+official game's. The files are the PC's
 (`port/include/port/save_files.h`): `saveN.kf4save`, with `saveN.kf4save.bak`, the save it replaced.
 
 - **Written by the system's save call** (`sceAppUtilSaveDataDataSave`), which replaces the files it is given whole or not

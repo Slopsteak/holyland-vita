@@ -1,6 +1,5 @@
 /* The PS Vita's own saved data (savedata0:, which the system keeps in ux0:user/00/savedata/HOLY00001): the game's three
-   saves there, each in its own slot of the system's, so that they show in Settings' Saved Data and are copied by the
-   Content Manager as an official game's are. docs/port/VITA.md, "Saves".
+   saves there, each in its own slot of the system's, so that the Content Manager copies them as an official game's. docs/port/VITA.md, "Saves".
 
    - Written only by the system's save call (sceAppUtilSaveDataDataSave): a plain write into savedata0: is refused.
      It replaces the files it is given whole or not at all. Read as plain files.
@@ -271,7 +270,7 @@ int port_vita_saves_open(void) {
             }
         }
         static const char note[] =
-            "Holyland now keeps its saves in the PS Vita's own saved data (Settings > Application > Saved Data).\n"
+            "Holyland now keeps its saves in the PS Vita's own saved data, which the Content Manager copies.\n"
             "The saves that were here were copied there once, into the places that were empty, and are left here\n"
             "as they were. Holyland no longer reads this folder.\n\n"
             "A copy of each save is written to ux0:data/holyland/export/ as it is made, to play on a PC.\n"

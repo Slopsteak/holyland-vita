@@ -60,6 +60,7 @@
 
 extern "C" {
 #include "port/console.h"
+#include "../../platform/vita_movie.h"
 #include "port/extras.h"
 #include "port/host.h"
 #include "port/interp_camera.h"
@@ -1499,7 +1500,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, resets_forced = 0, frame_copies_lost = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
@@ -1940,6 +1941,7 @@ public:
         if (hud_ && (open_ == slot || slot != shown_)) {
             hud_frames_++; // (the game drew into the buffer on the screen, or put the other one there)
         }
+        movie_over(slot); // (a replacement movie's picture: port/platform/vita_movie.c)
         if (open_ == slot) {
             end_scene();
         }
@@ -3535,6 +3537,83 @@ private:
         return drawn;
     }
 
+    // A replacement movie's picture (port/platform/vita_movie.c) over the whole of the buffer that goes on the screen, in
+    // place of the game's own: drawn when the game drew into that buffer or the picture is another. Its shape is kept
+    // (within 2% of the screen's it fills it: 960 by 540 on 960 by 544), black beyond it. Once the movie is over, the
+    // GPU is waited for before its pictures' memory may go.
+    void movie_over(int slot) {
+        PortVitaMovieFrame f;
+        if (slot < 0 || slot >= SCREENS || !port_vita_movie_frame(&f)) {
+            if (port_vita_movie_in_gpu()) {
+                sceGxmFinish(context_); // (its last draw was in a scene ended at an earlier vblank)
+                port_vita_movie_released();
+            }
+            movie_number_ = ~0u;
+            return;
+        }
+        Screen &sc = screens_[slot];
+        if (open_ != slot && !sc.drawn && f.number == movie_number_ && slot == movie_slot_) {
+            return; // (what is on the screen is that picture already)
+        }
+        movie_number_ = f.number;
+        movie_slot_ = slot;
+        Bound b;
+        if (sceGxmTextureInitLinear(&b.texture, f.pixels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, f.pitch, f.height, 1) < 0) {
+            return;
+        }
+        sceGxmTextureSetMagFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMinFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP_FULL_BORDER); // (black past its edges)
+        sceGxmTextureSetVAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP_FULL_BORDER);
+        flush_prims();
+        if (open_ != slot) {
+            if (open_ >= 0) {
+                end_scene();
+            }
+            begin_scene(slot);
+        }
+        Setup s;
+        s.draw = true;
+        s.screen = slot;
+        s.variant = F_TME | 1 * F_TFX | F_TCC;
+        s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
+        s.texture = &b;
+        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        const bool applied = v && apply(s, prim_program_, 0);
+        if (applied) {
+            const float W = float(SCREEN_W), H = float(SCREEN_H), shape = float(f.width) / float(f.height);
+            float dw = W, dh = H;
+            if (shape > W / H * 1.02f) {
+                dh = W / shape;
+            } else if (shape < W / H / 1.02f) {
+                dw = H * shape;
+            }
+            const float across = float(f.width) / float(f.pitch);
+            const float u0 = -(W - dw) / 2.0f / dw * across, u1 = (1.0f + (W - dw) / 2.0f / dw) * across;
+            const float v0 = -(H - dh) / 2.0f / dh, v1 = 1.0f + (H - dh) / 2.0f / dh;
+            const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+            for (int i = 0; i < 6; i++) {
+                float q[7] = {corner[i][0] ? 1.0f : -1.0f, corner[i][1] ? -1.0f : 1.0f, 0.0f, 1.0f, corner[i][0] ? u1 : u0,
+                              corner[i][1] ? v1 : v0, 1.0f};
+                memcpy(v + i * PRIM_VERTEX, q, sizeof(q));
+                memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
+            }
+            sceGxmSetViewport(context_, W / 2.0f, W / 2.0f, H / 2.0f, -H / 2.0f, 0.5f, 0.5f); // (the whole screen)
+            stream(v);
+            checked(draw_call(prim_indices_, 6), "sceGxmDraw (a replacement movie's picture)");
+            sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
+            port_vita_movie_drawn();
+            counts_.movie_pictures++;
+            movie_in_scene_ = true;
+        }
+        texture_set_ = false; // (b is gone)
+        last_fragment_ = nullptr;
+        fragment_uniforms_ = false;
+        if (slot == tape_slot_) {
+            tape_bad_ = true; // (not a draw of the game's: not one to draw again between frames)
+        }
+    }
+
     // One buffer's pixels drawn over the whole of another of the same size (a frame's copy: GsDraw_CopyFrame's,
     // and the one a draw reads when its texture is the frame it is drawn into). Ends the scene.
     void copy_surface(int from, int to) {
@@ -4205,7 +4284,7 @@ private:
         s.draw = true;
         s.screen = open_;
         s.blend = SCE_GXM_COLOR_MASK_ALL;
-        if (view_w_ >= float(SCREEN_W)) {
+        if (view_w_ >= float(SCREEN_W) || movie_in_scene_) { // (a replacement movie's picture is as wide as the screen)
             if (notice_left_ > 0) {
                 in = 1.0f - 20.0f / SCREEN_W;
             } else {
@@ -4244,6 +4323,10 @@ private:
         stream(v - 12 * PRIM_VERTEX);
         checked(draw_call(prim_indices_, count),
                 "sceGxmDraw (the bars)");
+        if (movie_in_scene_) { // (a replacement movie's picture has no frame's edges to mend)
+            movie_in_scene_ = false;
+            return;
+        }
         if (!reopened_) { // (a scene taken up again has its own there)
             edges();
         }
@@ -7223,7 +7306,10 @@ private:
     // (pictures between: the comment at T_VERTEX)
     bool leaving_ = false; // (show_swapped)
     bool between_on_ = false;
-    uint64_t tex0_seen_[2] = {~uint64_t(0), ~uint64_t(0)}; // (texture_written: TEX0 last written, but its CLD)
+    uint64_t tex0_seen_[2] = {~uint64_t(0), ~uint64_t(0)};
+    uint32_t movie_number_ = ~0u; // (movie_over: the replacement's picture last drawn, and where)
+    int movie_slot_ = -1;
+    bool movie_in_scene_ = false; // (the open scene has one: no bars beside the 4:3 frame) // (texture_written: TEX0 last written, but its CLD)
     int prim_arenas_ = 3;
     Screen between_[2], spare_;       // the buffers the pictures between are drawn into, in turn; the game's frames' spare
     SceGxmSyncObject *flip_sync_[2] = {nullptr, nullptr};

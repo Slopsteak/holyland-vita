@@ -67,4 +67,17 @@ uint8_t *port_mpeg_stream_pcm(uint32_t lsn, uint32_t file_size, uint32_t *pcm_si
                               const uint32_t *played);
 void port_mpeg_stream_pcm_end(void);
 
+/* A replacement movie (port/platform/vita_movie.c on a PS Vita; nothing elsewhere): a mod's movies/<NAME>.mp4 for
+   the movie `path` names, decoded by the Vita's video hardware and shown over the screen in place of the game's
+   pictures, picture for picture. The game's player runs as it is (its sound, its timing, its end, a skip): it calls
+   these from gfx/movie.c. */
+void port_movie_replace_open(const char *path);
+void port_movie_replace_close(void);
+/* the player's vblank handler: the picture `picture` (the slot sceMpegGetPicture was given) is put on the screen */
+void port_movie_replace_showing(const void *picture);
+/* 1 while a replacement plays (the game's pictures are then not converted to colours: nobody sees them) */
+int port_movie_replace_active(void);
+/* The number (from 0) of the picture sceMpegGetPicture last put into `rgb32`, or -1 */
+int port_mpeg_picture_number(const void *rgb32);
+
 #endif /* SCE_LIBMPEG_LIBMPEG_H */

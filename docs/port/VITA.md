@@ -236,6 +236,37 @@ settings.json).
 - Not tried: Settings opened by **Turn Off Auto-Upload** (`sceAppMgrLaunchAppByUri`, `settings_dlg:`), which needs a
   person at the Vita.
 
+## Movies played by the Vita's video hardware (2026-12-15)
+
+A mod's `movies/<NAME>.mp4` (`KF4OP`, `KF4ED`, `KF4STAFF`: the disc's `<NAME>.PSS`) is played in place of the game's
+pictures by the Vita's H.264 decoder (`port/platform/vita_movie.c`, sceAvcdec). Without one, the game's own MPEG-2
+pictures play as before. The owner's 16:9 set (960 by 540, made from 1280 by 720 masters, Main profile, level 4.0)
+is the mod `widescreen-movies` on their Vita; movies are game data and never in the repo.
+
+- **The game's player runs as it is**: its sound (`port_mpeg_stream_pcm`), its pace and dropped pictures, a skip and
+  its end are the game's own. When it puts picture N on the screen (`port_movie_replace_showing`, called from
+  `gfx/movie.c`'s vblank handler; `port_mpeg_picture_number` says which picture that slot holds), the replacement's
+  picture N is shown. So a replacement needs the same number of pictures as the original: OP 2772, ED 4410,
+  STAFF 2250. The game's pictures are still decoded, for its pace and end, but not turned into colours.
+- **The MP4**: its `moov` read whole (sample sizes and places, `avcC`'s SPS and PPS), each sample read as it is
+  decoded, its NAL lengths turned into start codes. 4-byte NAL lengths only (every encoder's).
+- **The decoder**: on a thread of its own, in display order, into a ring of 5 RGBA pictures in video memory, at most
+  2 in front of the one shown, so one the GPU may still read is never written. It takes 8 reference pictures (16 is
+  refused; x264's slow presets use 5). Its own memory (11 MB at 960 by 544) is the main memory's physically contiguous
+  part, on a 1 MB boundary (at a 256 KB one it was refused, 0x80620009); with pictures between there is not enough
+  video memory left for it and the ring together.
+- **Colours**: BT.709, the HD standard, which the encodes use: a picture decoded on the Vita differs from ffmpeg's
+  BT.709 decode by 0.56 of 255 on average (1.9 with BT.601).
+- **The renderer** (`movie_over` in `vita_gs.cpp`) draws the picture over the whole screen at each vblank where the
+  game drew or the picture is another, its shape kept (within 2% of the screen's it fills it), black beyond it, with
+  no bars beside the 4:3 frame in that scene. Once the movie is over it waits for the GPU and frees the pictures
+  (`port_vita_movie_released`): the movie's end runs on the game's thread, like the renderer's vblank, so it cannot
+  wait there.
+- **Checked** on the owner's Vita: the opening whole (2767 of its 2772 pictures decoded when the game closed it,
+  16.7 ms a vblank, the sound on time), at 30 and at 60 pictures a second, skipped with START (memory back as it
+  was). Not checked: the ending and the staff roll (the same path), a person watching it.
+- `KF4_VITA_MOVIE_DUMP=N` (a test) writes picture N as decoded, RGBA, to `movie_<NAME>_N.raw` in the data folder.
+
 ## The renderer
 
 `port/gs/vita/vita_gs.cpp` (library `kf4_vita_gs`, behind `port/platform/gs_api.h` like the others; `port/platform/gs.c`

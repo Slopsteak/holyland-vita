@@ -117,6 +117,8 @@ static int glyph_of(unsigned short bit) {
     case 0x4000: return 7;
     case 0x2000: return 8;
     case 0x8000: return 9;
+    case 0x0400: return 4;  /* (the PS2's L1 and R1: the game's own glyphs, for L and R) */
+    case 0x0800: return 10;
     default: return -1;
     }
 }

@@ -17,4 +17,9 @@ extern HandsFeedback hands_feedback;
 /* (GameLoop_DrawFrame, after Hud_Draw) the cross, while the mod is on and the game shows its HUD */
 void Hands_DrawCross(void);
 
+/* (game/shortcuts_hud.c) the model of a hotkey's value (0: none), and its picture from the disc, 128 x 64 RGBA (0:
+   none) */
+int Hands_HotkeyModelKey(int value);
+int Hands_ReadPicture(int key, u32 *pixels);
+
 #endif

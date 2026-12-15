@@ -18,6 +18,7 @@
 #include "port/hands.h"
 #include "port/twin_stick.h"
 #include "console_controls.h"
+#include "shortcuts_hud.h"
 
 extern GameStatus game_status;
 extern PlayerState player_state;
@@ -125,8 +126,12 @@ void ConsoleControls_Act(u16 pressed) {
         ((attack_button | magic_button | action_button | menu_button) & pressed)) {
         return;
     }
+    if (pressed & shortcut_button) {
+        ShortcutsHud_Used(4); /* (the game's own: Player_Update uses it) */
+    }
     for (i = 0; i < 4; i++) {
         if (own & port_action_button(shortcuts[i])) {
+            ShortcutsHud_Used(i);
             use(port_hands_state.hands[HAND_HOTKEY].slots[i]);
             break;
         }

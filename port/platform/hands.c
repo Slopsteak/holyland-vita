@@ -42,6 +42,11 @@ static int started;
 static int loaded_since_title = 1; /* a save was loaded since the title was reached */
 static int at_title;
 
+/* (a console's shortcuts are the mod's hotkeys: on there whatever settings.json says, from the start) */
+static int hands_on(void) {
+    return port_hands.enabled || port_console();
+}
+
 int port_hands_option(int argc, char **argv, int *i) {
     (void)argc;
     if (strcmp(argv[*i], "--hands") == 0 || strcmp(argv[*i], "--weapon-sets") == 0) {
@@ -169,7 +174,7 @@ void port_hands_set_corner(PortHandsCorner corner) {
 
 /* ---- The keys ------------------------------------------------------------------------------------ */
 void port_hands_key(HandsKey key) {
-    if (port_hands.enabled && key >= 0 && key < HANDS_KEY_COUNT) {
+    if (hands_on() && key >= 0 && key < HANDS_KEY_COUNT) {
         pressed_at[key] = port_vblank_count() + 1; /* never 0 */
     }
 }
@@ -282,7 +287,7 @@ static void start(void) {
 
 void port_hands_changed(void) {
     started = 1; /* the hands as they are now are the ones kept, not live.txt's */
-    if (port_hands.enabled) {
+    if (hands_on()) {
         write_hands("live.txt");
     }
 }
@@ -304,7 +309,7 @@ static void bring_back(const char *name, const char *what) {
 void port_hands_save_file(int number, int writing) {
     char file[64], what[64];
 
-    if (!port_hands.enabled) {
+    if (!hands_on()) {
         return;
     }
     snprintf(file, sizeof(file), "save%d.txt", number);
@@ -333,7 +338,7 @@ static void quick_name(const char *path, char *out, size_t size) {
 void port_hands_quick_saved(const char *path) {
     char file[300];
 
-    if (!port_hands.enabled) {
+    if (!hands_on()) {
         return;
     }
     start();
@@ -354,7 +359,7 @@ void port_hands_quick_removed(const char *path) {
 void port_hands_quick_loading(const char *path) {
     char file[300];
 
-    if (!port_hands.enabled) {
+    if (!hands_on()) {
         return;
     }
     quick_name(path, file, sizeof(file));
@@ -363,7 +368,7 @@ void port_hands_quick_loading(const char *path) {
 
 /* (game/quicksave.c) the title was reached: is the next game a new one? */
 void port_hands_title(void) {
-    if (port_hands.enabled) {
+    if (hands_on()) {
         start();
     }
     if (!at_title) {

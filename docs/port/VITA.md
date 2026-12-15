@@ -170,6 +170,13 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
   settings are set from these each frame of play (a save loaded writes its own over them); the walking buttons keep
   the game's usual bits unless an action has one, so the game's other screens read them as before. Run, Quick Turn and
   Shortcuts 1 to 4 the port does itself. Only with twin-stick on, so a pad script (twin-stick off) plays as the PS2's.
+- **Shortcuts** (`game/shortcuts_hud.c`, the hands mod's hotkeys, `port/include/port/hands.h`): five, kept with each
+  save as the hands mod keeps its hotkeys (on by itself on a console, its weapon and spell hands unused). On the
+  equipment screen Cross on a Shortcut row's item opens the "Put in" box, its lines named by their buttons; Shortcut
+  5 is the game's own shortcut. In play four see-through boxes round a d-pad at the bottom left (each arm half in its
+  box) and a box with the Select button's pill at the bottom right show each one's picture (the menus' models, as the
+  hands mod's cards) and an item's count, dimmed when none are left; a box glows when used. They grow with the HUD
+  size (1x, 1.2x at 1.5x, 1.4x at 2x). L and R are shown with the game's own L1 and R1 glyphs; Select has none.
 - **Settings**: `ux0:data/holyland/settings.json`, the other hosts' file, read by a start with no pad script and
   written with the defaults when it is not there; edit it by hand (there is no menu). The Vita's own defaults: the
   picture 16:9 (`"widescreen": "off"` for 4:3 with bars), the sky `"modern"`, twin-stick on. What only a PC has (the

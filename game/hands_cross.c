@@ -29,12 +29,14 @@
 #include "item/item.h"
 #include "map/map.h"
 #include "player/player.h"
+#include "port/console.h"
 #include "port/hands.h"
 #include "port/hud_fade.h"
 #include "port/host.h"
 #include "port/platform.h"
 #include "hands_cross.h"
 #include "hud_packet.h"
+#include "shortcuts_hud.h"
 
 extern PlayerState player_state;
 extern u8 item_counts[ITEM_COUNT];
@@ -116,6 +118,16 @@ static CardPicture pictures[CARD_COUNT];
 
 #define MODEL_KEY(spell, number) (((spell) ? 0x10000 : 0x20000) | (number))
 
+/* The model of a hotkey's value: its key, 0 nothing */
+int Hands_HotkeyModelKey(int value) {
+    if (HOTKEY_TYPE(value) == HOTKEY_SPELL) {
+        return MODEL_KEY(1, HOTKEY_NUMBER(value));
+    }
+    return HOTKEY_TYPE(value) == HOTKEY_ITEM && HOTKEY_NUMBER(value) != 0
+               ? MODEL_KEY(0, item_name_defs[HOTKEY_NUMBER(value)].file_number)
+               : 0;
+}
+
 /* The model of what the card shows: its key, 0 nothing */
 static int model_key(HandKind kind) {
     int value = port_hands_state.hands[kind].slots[port_hands_state.hands[kind].out];
@@ -177,7 +189,7 @@ static int take_picture(const unsigned char *file, size_t size, u32 *pixels) {
 
 /* The card's picture from the disc (port_disc_read takes the disc's lock, so it can come between the game's own
    reads); 0 when there is none */
-static int read_picture(int key, u32 *pixels) {
+int Hands_ReadPicture(int key, u32 *pixels) {
     char name[32];
     uint32_t lsn, size;
     unsigned char *file;
@@ -213,7 +225,7 @@ static void update_pictures(void) {
 
         if (key != p->key) {
             p->key = key;
-            p->loaded = key != 0 && read_picture(key, p->pixels);
+            p->loaded = key != 0 && Hands_ReadPicture(key, p->pixels);
         }
     }
 }
@@ -378,6 +390,10 @@ void Hands_DrawCross(void) {
     int card;
     int count;
 
+    if (port_console()) {
+        ShortcutsHud_Draw(); /* (a console's five shortcuts: game/shortcuts_hud.c) */
+        return;
+    }
     if (!port_hands.enabled || game_options[9] == 0 || map_draw_state.hud_shown == 0) {
         return;
     }

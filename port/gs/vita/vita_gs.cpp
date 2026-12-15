@@ -990,9 +990,14 @@ int shots_thread(SceSize, void *) {
             memset(&on, 0, sizeof(on));
             on.size = sizeof(on);
             sceDisplayGetFrameBuf(&on, SCE_DISPLAY_SETBUF_IMMEDIATE);
-            if (!on.base || on.base == last) {
+            // (KF4_VITA_SHOTS_ANY=1: the same buffer again too, every 50 ms: a screen that is drawn into in place)
+            static const bool any = getenv("KF4_VITA_SHOTS_ANY") != nullptr;
+            if (!on.base || (on.base == last && !any)) {
                 sceKernelDelayThread(200);
                 continue;
+            }
+            if (any && i > 0) {
+                sceKernelDelayThread(50000);
             }
             last = on.base;
             when[i] = sceKernelGetProcessTimeLow();
@@ -1487,6 +1492,7 @@ struct Kept {
 };
 
 struct Counts {
+    uint64_t redrawn = 0; // (frames shown that were drawn into the buffer on the screen: vsync)
     uint64_t scenes = 0, shown = 0, draws = 0, runs = 0, triangles = 0, prim_batches = 0, prims = 0;
     uint64_t meshes = 0, mesh_bytes = 0, meshes_refused = 0, textures = 0, texture_bytes = 0, palettes = 0, resets = 0;
     uint64_t cld[8] = {}, clut_unnamed = 0, uploads_unnamed = 0;
@@ -1901,9 +1907,10 @@ public:
         static const uint64_t pace = getenv("KF4_VITA_GS_PACE") ? strtoull(getenv("KF4_VITA_GS_PACE"), nullptr, 0) : 0;
         if (pace && ++pace_vblanks_ % pace == 0) {
             uint64_t now = now_us();
-            fprintf(stderr, "[vita gs] vblank %llu: %.2f ms a vblank over the last %llu, %llu scenes so far\n",
+            fprintf(stderr, "[vita gs] vblank %llu: %.2f ms a vblank over the last %llu, %llu scenes and %llu frames shown so far "
+                            "(%llu of them drawn into the buffer on the screen)\n",
                     (unsigned long long)pace_vblanks_, double(now - pace_at_) / 1000.0 / double(pace), (unsigned long long)pace,
-                    (unsigned long long)counts_.scenes);
+                    (unsigned long long)counts_.scenes, (unsigned long long)counts_.shown, (unsigned long long)counts_.redrawn);
             pace_at_ = now;
             if (tear_on_) {
                 const uint32_t v = tear_watch.vblanks.exchange(0), t = tear_watch.torn.exchange(0), n = tear_watch.reads.exchange(0);
@@ -1939,7 +1946,13 @@ public:
         if (hud_) {
             hud_sample();
         }
-        const bool flipped = slot != shown_;
+        // (with pictures between, a frame drawn into the buffer on the screen can go into the spare, begin_scene, and
+        // the screen then shows other memory: such a frame is shown as a change of buffer would show it. A game that
+        // draws into the one buffer it shows, as the movies do, showed nothing new otherwise: the opening was black)
+        const bool redrawn = between_on_ && slot == shown_ && slot >= 0 && slot < SCREENS && screens_[slot].drawn &&
+                             screens_[slot].phys != on_display_phys_;
+        counts_.redrawn += redrawn;
+        const bool flipped = slot != shown_ || redrawn;
         if (flipped) {
             if (tear_on_) {
                 const uint32_t since = sceKernelGetProcessTimeLow() - tear_watch.vblank_us.load();

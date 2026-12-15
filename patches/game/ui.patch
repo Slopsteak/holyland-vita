@@ -2820,7 +2820,7 @@ index 0000000000000000000000000000000000000000..882f07b65bf6bab2936fe88998ef3f83
 +
 +#endif
 diff --git a/src/game/ui/menu_screens.c b/src/game/ui/menu_screens.c
-index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..805954ec0fa69aec51563eff130534928a52bd05 100644
+index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..df97e4094af2f86de38b2dcb4e845267b92ee450 100644
 --- a/src/game/ui/menu_screens.c
 +++ b/src/game/ui/menu_screens.c
 @@ -4,6 +4,7 @@
@@ -5027,7 +5027,19 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..805954ec0fa69aec51563eff13053492
      switch (system_screen_state) {
      case 0:
          screen_part_alphas[0xFF] += 12.8f;
-@@ -6891,16 +7383,16 @@ static void Menu_UpdateCardCheck(void) {
+@@ -6869,6 +7361,11 @@ static void Menu_UpdateCardCheck(void) {
+                     break;
+                 }
+             }
++#ifdef __vita__
++            /* PC (PS Vita): no card to ask about: the saves are the system's saved data, and the game plays on without
++               them when it cannot be opened (or a test's --saves none) */
++            card_screen_state.card_problem_codes = 0x21;
++#endif
+             if (card_screen_state.card_problem_codes == 0x44) {
+                 card_screen_state.dialog_id = 0x10;
+             } else if (card_screen_state.card_problem_codes == 0x22) {
+@@ -6891,16 +7388,16 @@ static void Menu_UpdateCardCheck(void) {
              ((void (*)(u8))Menu_SetBlendMode)(mc_mess_parts[i].blend_mode); // match: called as returning nothing, which frees $2 for the switch
              switch (card_screen_state.dialog_id) {
              case 0x10:
@@ -5048,7 +5060,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..805954ec0fa69aec51563eff13053492
                  break;
              }
              Menu_SetBlendMode(0);
-@@ -6908,6 +7400,9 @@ static void Menu_UpdateCardCheck(void) {
+@@ -6908,6 +7405,9 @@ static void Menu_UpdateCardCheck(void) {
      }
  
      if (card_screen_state.skip_drawing == 0) {
@@ -5058,7 +5070,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..805954ec0fa69aec51563eff13053492
          bar.first.f.lo16 = 0x75D0;
          bar.first.f.mid16 = card_screen_state.selected_card * 0xE0 + 0x8250;
          bar.first.f.mid24 = 0xDBBA0;
-@@ -7043,7 +7538,7 @@ static void Menu_UpdateBrightness(void) {
+@@ -7043,7 +7543,7 @@ static void Menu_UpdateBrightness(void) {
      for (i = 0; i < bright_part_count; i++) {
          kind = bright_parts[i].handler_index;
          Menu_SetBlendMode(bright_parts[i].blend_mode);
@@ -5067,7 +5079,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..805954ec0fa69aec51563eff13053492
          Menu_SetBlendMode(0);
      }
      switch (system_screen_state) {
-@@ -7097,7 +7592,7 @@ static void Menu_WaitForCancel(void) {
+@@ -7097,7 +7597,7 @@ static void Menu_WaitForCancel(void) {
     text drawer returns, nothing without a text. */
  static int Menu_DrawEquipItemText(s32 index) {
      DataNode *node;
@@ -5076,7 +5088,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..805954ec0fa69aec51563eff13053492
      s32 slot;
      s32 entry;
      GsPackedWord word;
-@@ -7110,8 +7605,9 @@ static int Menu_DrawEquipItemText(s32 index) {
+@@ -7110,8 +7610,9 @@ static int Menu_DrawEquipItemText(s32 index) {
      MenuText_SetPen(word);
      if (entry != 0) {
          MenuDraw_SetGsRegister(GS_REG_TEST_1, 0x30000);
@@ -5087,7 +5099,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..805954ec0fa69aec51563eff13053492
  }
  
  /* If the item list has anything: names its five models and chains the five load nodes for them. */
-@@ -7461,7 +7957,7 @@ void Menu_DrawBrightness(s32 level) {
+@@ -7461,7 +7962,7 @@ void Menu_DrawBrightness(s32 level) {
      cursor[1].as_int = 0xFFFFF;
      while ((*D2_CHCR & D_CHCR_STR) || (*GIF_STAT & GIF_STAT_APATH));
      *D2_QWC = 5;

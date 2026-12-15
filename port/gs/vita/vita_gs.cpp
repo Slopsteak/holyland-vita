@@ -542,13 +542,13 @@ const char *const fragment_source = R"(
 #if TME
 uniform sampler2D uTexture;
 #endif
-uniform float4 uFogCol;
-uniform float4 uAlpha;
+uniform half4 uFogCol;
+uniform half4 uAlpha;
 uniform float4 uFogAB;
-float4 main(float4 vCol : COLOR0, float4 vTex : TEXCOORD0) : COLOR {
-    float4 c = vCol;
+half4 main(half4 vCol : COLOR0, float4 vTex : TEXCOORD0) : COLOR {
+    half4 c = vCol;
 #if TME
-    float4 t = tex2D(uTexture, vTex.xy);
+    half4 t = tex2D(uTexture, vTex.xy);
 #if SURF
     t.w = t.w * 0.50196078;
 #endif
@@ -580,9 +580,9 @@ float4 main(float4 vCol : COLOR0, float4 vTex : TEXCOORD0) : COLOR {
     }
 #endif
 #if FOG == 1
-    c.xyz = lerp(uFogCol.xyz, c.xyz, saturate(vTex.z));
+    c.xyz = lerp(uFogCol.xyz, c.xyz, (half)saturate(vTex.z));
 #elif FOG == 2
-    c.xyz = lerp(uFogCol.xyz, c.xyz, saturate(uFogAB.x + uFogAB.y / vTex.z));
+    c.xyz = lerp(uFogCol.xyz, c.xyz, (half)saturate(uFogAB.x + uFogAB.y / vTex.z));
 #endif
 #if AFIX
     c.w = uAlpha.z;
@@ -1508,6 +1508,7 @@ struct Counts {
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
     uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
+    uint64_t us_scene_gpu = 0, scene_gpu_n = 0; // (KF4_VITA_SCENE_TIME: the chip's time for the screens' scenes)
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
     uint64_t lists_merged = 0, merged_bytes = 0, merged_runs = 0, merged_blocks = 0;
@@ -2125,6 +2126,10 @@ public:
                     double(c.us_between_waits) / 1000.0 / (c.between_waits ? double(c.between_waits) : 1.0),
                     (unsigned long long)c.between_late, (unsigned long long)c.between_behind, (unsigned long long)c.between_rests,
                     (unsigned long long)c.between_slow_windows);
+        }
+        if (c.scene_gpu_n) {
+            fprintf(out, "[stats] vita gs (KF4_VITA_SCENE_TIME=1) the chip's time for a screen's scene: %.2f ms, of %llu\n",
+                    double(c.us_scene_gpu) / 1000.0 / double(c.scene_gpu_n), (unsigned long long)c.scene_gpu_n);
         }
         fprintf(out,
                 "[stats] vita gs: %llu scenes, %llu frames shown; native draws %llu in %llu runs (%llu triangles); "
@@ -3728,13 +3733,18 @@ private:
             return it->second.failed ? nullptr : &it->second;
         }
         FragmentShader &s = fragment_shaders_[variant];
-        char defines[200];
+        char defines[300];
         snprintf(defines, sizeof(defines), "#define TME %u\n#define TFX %u\n#define TCC %u\n#define AT %u\n#define FOG %u\n"
                                            "#define AFIX %u\n",
                  variant & 1, (variant >> 1) & 3, (variant >> 3) & 1, (variant >> 4) & 1, (variant >> 5) & 3,
                  (variant >> 7) & 1);
         if (variant & F_SURF) { // (the others' sources stay as they were compiled and kept)
             strcat(defines, "#define SURF 1\n");
+        }
+        // (KF4_VITA_HALF=0, a test: the sums in 32-bit floats, as before 2026-12-15)
+        static const bool half = !getenv("KF4_VITA_HALF") || atoi(getenv("KF4_VITA_HALF")) != 0;
+        if (!half) {
+            strcat(defines, "#define half float\n#define half4 float4\n");
         }
         s.gxp = compile(std::string(defines) + fragment_source, SHARK_FRAGMENT_SHADER);
         if (!s.gxp || sceGxmShaderPatcherRegisterProgram(patcher_, s.gxp, &s.id) < 0) {
@@ -4140,9 +4150,20 @@ private:
             sc.done_serial = uint32_t(scene_serial_);
             sc.done_any = true;
         }
+        // (KF4_VITA_SCENE_TIME=1, a measurement that slows the run: the chip's time for each of the screens' scenes,
+        // the chip waited for before the scene's end and after it)
+        static const bool scene_time = getenv("KF4_VITA_SCENE_TIME") != nullptr;
+        if (scene_time && open_ < SCREENS) {
+            sceGxmFinish(context_);
+        }
         const uint64_t end_from = now_us();
         checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene");
         counts_.us_end_call[open_ < SCREENS ? 0 : 1] += now_us() - end_from;
+        if (scene_time && open_ < SCREENS) {
+            sceGxmFinish(context_);
+            counts_.us_scene_gpu += now_us() - end_from;
+            counts_.scene_gpu_n++;
+        }
         tape_open_ = false;
         if (open_ < SCREENS && vis_[open_].asked) {
             vis_[open_].asked = false;

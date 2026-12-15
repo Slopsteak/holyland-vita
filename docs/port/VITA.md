@@ -243,6 +243,10 @@ official game's. The files are the PC's
 - **The saves of the builds before** (`ux0:data/holyland/saves/`) are copied in once, into the slots that are empty, and
   left where they are, with `MOVED.txt` beside them saying so (it marks the move as done).
 - `--saves DIR` still names a folder of files (the tests' `--saves none`: no saves).
+- **No memory card notice** (2026-12-15): the game's check of the two card slots as it starts (`Menu_UpdateCardCheck`,
+  ui/menu_screens.c) asks about a missing card when the first slot has none, which here is when the saved data cannot
+  be opened, and every test run's `--saves none`. On the Vita it is told the first slot is there and the second
+  empty, so it goes on to the title with no question.
 
 **The Auto-Upload warning** (`port/platform/vita_dialog.c`): PS Plus's Auto-Upload may send saved data to PlayStation
 Network storage, and this is not an official title. With a PSN account on the Vita, a start shows, before the title, the
@@ -1182,11 +1186,44 @@ What is left, at 60 frames a second:
 
 - Map 9 is the chip's: the DMA thread waits for work 3.9 ms a vblank and the game's thread sleeps, while "scenes begun
   and ended" (where the CPU waits for the chip to give back a memory of primitives) is 4.3 ms. Twice the primitives'
-  memories (12) made no difference at maps 0, 9 or 110. A frame with pictures between is 8 of the chip's scenes, each
-  with its depth loaded and stored ("A scene that draws anything costs about 3 ms"): fewer scenes is the next step.
+  memories (12) made no difference at maps 0, 9 or 110. (A frame is not 8 of the chip's scenes, as this said at first:
+  8 is `KF4_VITA_SCENES`, a setting of the stage sampler's. What the chip's time goes to: the next section.)
 - The texture store is given the uploads in bursts, 178 times in 1800 vblanks at map 0 and 1.2 MB each (51 for the
   game's reads of the GS's memory, 127 for textures not met before): 0.9 to 1.1 ms a vblank on average. Giving it only
   what a read or a texture needs would take the order of the uploads kept by place.
+
+### The chip's time is its pixels; the pixel programs in half precision (2026-12-15)
+
+A frame at map 9 is one scene of the screen's, one of the 256x256 buffer the game draws into (what was drawn into it
+while the screen's was open, drawn at that scene's end: `held_`), and the picture between's: no scene is begun again
+in the middle (`KF4_VITA_GS_LOG_SCENES`). The chip's time for the screen's scene is 17 ms at map 9
+(`KF4_VITA_SCENE_TIME=1`, which waits for the chip before and after each), and the profile of a picture between
+(`KF4_VITA_BETWEEN_PROFILE`) shows where it goes: 1.9 ms with every pixel cut to one corner's tile, 19 ms drawn, so the
+vertices are nearly nothing and the pixels nearly all. About 10 ms of it is the last 60 draws, a few dozen blended
+quads of the game's own (the fire's glow, over much of the screen); without textures the scene is 14.3 ms, without
+blending 14.5, without 4x MSAA 15.7.
+
+- **Half precision.** The pixel programs did their sums in 32-bit floats; the chip does 16-bit ones faster, and a
+  colour of 8 bits a channel cannot tell them apart. The colour, the texel, the fog's colour and the alpha test's
+  values are now `half` (the texture's coordinates and the fog's depth stay floats). The same picture between: 15.4
+  ms, from 19.0.
+- **The depth not loaded at a frame's first scene.** Tried, with the frame's first scene found as one in the other
+  screen after a vblank: 0.2 ms of the chip's 17. Not kept, for a gain that small against a frame the game might draw
+  over the depth of the one before.
+
+ms a vblank at real speed, `--frame-rate 60`, the walk of `walk_tour.pad` (four stretches of 300; 16.68 is full speed):
+
+| map | before | half precision |
+| --- | --- | --- |
+| 9 | 19.89 18.07 17.35 17.63 | 19.87 16.41 16.75 16.74 |
+| 110 | 20.27 16.87 16.85 16.83 | 20.39 16.79 16.83 16.87 |
+| 0 | 19.56 19.23 17.83 16.59 | 19.47 19.24 17.82 16.87 |
+
+Map 9 is at full speed at 60 after the first stretch; maps 110 and 0 are the CPU's and are as they were.
+Checked: every map (`tools/vita_tour.py`) drew with none refused; the Vita's pictures against the build before's differ
+in a few thousand pixels each, none by more than 16 of 255, the rounding of 16-bit sums. The first map of each run of
+32 differed more, caught in its fade-in; drawn again alone, map 35 differs from this computer's by 10.6 with half
+precision and with floats alike. `KF4_VITA_HALF=0` (a test): the floats.
 
 ### Crash dumps
 

@@ -8,7 +8,8 @@
      and the player's place and view in grab_MAP_K.txt and the log;
    - "next", "back", "again": to the next stop, the one before, or this one from its start;
    - "turn": this one again, standing a quarter of the way further round the statue;
-   - "clear": the enemies near the statue put to death. */
+   - "clear": the enemies near the statue put to death.
+   KF4_SAVE_GRAB=1, with no stops: only "grab", wherever the player is. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -279,7 +280,27 @@ void SaveViews_Update(void) {
             go_to(0);
         }
     }
-    if (stop_count <= 0 || Quick_WhyNotInPlay() != NULL) {
+    if (stop_count == 0) {
+        /* KF4_SAVE_GRAB=1 alone: only "grab", wherever the player plays (a picture of a fault, say) */
+        static int grab_only = -1;
+
+        if (grab_only < 0) {
+            grab_only = getenv("KF4_SAVE_GRAB") != NULL;
+#ifdef __vita__
+            if (grab_only) {
+                char path[512];
+
+                snprintf(path, sizeof(path), "%s/save_views", port_data_dir());
+                sceIoMkdir(path, 0777);
+            }
+#endif
+        }
+        if (grab_only && Quick_WhyNotInPlay() == NULL && ++frames % 15 == 0) {
+            grab(map_slots[current_map_slot & 1].tag);
+        }
+        return;
+    }
+    if (Quick_WhyNotInPlay() != NULL) {
         return;
     }
     map = map_slots[current_map_slot & 1].tag;

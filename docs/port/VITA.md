@@ -1268,7 +1268,8 @@ look and heading); the pictures are the game's, and stay on the Vita.
   Files dropped in `ux0:data/holyland/save_views/` over FTP are its commands: `grab` (the screen, 960x544 RGBA, as
   `grab_MAP_K.raw`, and where the player stands and looks as `grab_MAP_K.txt`), `next`, `back`, `again`, `turn` (a
   quarter further round the statue) and `clear` (the enemies within 4000 of the statue put to death: the Widda Queen
-  stands in front of hers). The log lists the map's save points and its spawns by type. The screen is read on the
+  stands in front of hers). The log lists the map's save points and its spawns by type. `KF4_SAVE_GRAB=1` alone takes only
+  `grab`, wherever the player plays (a picture of a fault). The screen is read on the
   renderer's thread, at a vblank (`port_screen_grab`, port/platform/gs.c): read from the game's thread while the
   renderer drew, it crashed the chip and the Vita had to be restarted.
 - **The icons**: `tools/vita_save_icons.py` finds the grab taken at each place of `tools/save_views.txt`, cuts it to

@@ -56,6 +56,9 @@ static SceUID alloc_block(const char *name, SceKernelMemBlockType type, uint32_t
     opt.attr = 4; /* (SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT) */
     opt.alignment = unit;
     SceUID block = sceKernelAllocMemBlock(name, type, size, &opt);
+    if (block < 0) { /* (the main memory's contiguous part takes no alignment option: its blocks are on 1 MB anyway) */
+        block = sceKernelAllocMemBlock(name, type, size, NULL);
+    }
     if (block >= 0) {
         sceKernelGetMemBlockBase(block, at);
     }
@@ -78,12 +81,17 @@ static void *alloc_gpu(void *unused, uint32_t alignment, uint32_t size) {
     void *at = NULL;
     uint32_t unit = 256 * 1024;
     SceUID block = alloc_block("kf4-movie", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, size, unit, &at);
-    if (block < 0) { /* (with pictures between, the renderer has most of the video memory) */
+    if (block < 0) { /* (with pictures between and 4x multisampling, the renderer has most of the video memory) */
         unit = 1024 * 1024;
         block = alloc_block("kf4-movie", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, size, unit, &at);
     }
     if (block < 0) {
-        fprintf(stderr, "[movie] no memory for %u bytes of pictures: 0x%08x\n", (unsigned)size, (unsigned)block);
+        SceKernelFreeMemorySizeInfo free_now;
+        memset(&free_now, 0, sizeof(free_now));
+        free_now.size = sizeof(free_now);
+        sceKernelGetFreeMemorySize(&free_now);
+        fprintf(stderr, "[movie] no memory for %u bytes of pictures: 0x%08x (free: %d KB main, %d KB video, %d KB contiguous)\n",
+                (unsigned)size, (unsigned)block, free_now.size_user / 1024, free_now.size_cdram / 1024, free_now.size_phycont / 1024);
         return NULL;
     }
     const uint32_t whole = (size + unit - 1) & ~(unit - 1);
@@ -333,16 +341,29 @@ static void close_player(void) {
     movie.have_frame = 0;
 }
 
-/* Starts the player on `file`: 1 when it plays */
-static int open_player(const char *file) {
-    static int module_up;
+static int module_up;
+
+static int load_module(void) {
     if (!module_up) {
         int err = sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER);
         if (err < 0) {
-            fprintf(stderr, "[movie] the system's movie player is not there: 0x%08x\n", (unsigned)err);
+            SceKernelFreeMemorySizeInfo free_now;
+            memset(&free_now, 0, sizeof(free_now));
+            free_now.size = sizeof(free_now);
+            sceKernelGetFreeMemorySize(&free_now);
+            fprintf(stderr, "[movie] the system's movie player did not load: 0x%08x (free: %d KB main, %d KB video, %d KB contiguous)\n",
+                    (unsigned)err, free_now.size_user / 1024, free_now.size_cdram / 1024, free_now.size_phycont / 1024);
             return 0;
         }
         module_up = 1;
+    }
+    return 1;
+}
+
+/* Starts the player on `file`: 1 when it plays */
+static int open_player(const char *file) {
+    if (!load_module()) {
+        return 0;
     }
     SceAvPlayerInitData init;
     memset(&init, 0, sizeof(init));
@@ -429,6 +450,9 @@ int port_movie_replace_play(const char *path, int (*skip_requested)(void), unsig
     int skipped = 0;
     uint32_t vblanks = 0;
     while (!movie.stopped && sceAvPlayerIsActive(movie.player)) {
+        if (movie.frame.number == 0 && vblanks >= 120) { /* (2 s with no picture: it could not play it) */
+            break;
+        }
         if (skip_requested != NULL && skip_requested()) {
             skipped = 1;
             break;
@@ -437,6 +461,10 @@ int port_movie_replace_play(const char *path, int (*skip_requested)(void), unsig
         vblanks++;
     }
     close_player();
+    if (movie.frame.number == 0 && !skipped) {
+        fprintf(stderr, "[movie] %s: the replacement %s showed nothing; the game's own movie plays\n", movie.name, found);
+        return 0;
+    }
     fprintf(stderr, "[movie] %s: %u pictures shown in %u vblanks and %u sound frames of %u Hz, %s; the player's video memory at "
                     "most %u KB\n",
             movie.name, (unsigned)movie.frame.number, (unsigned)vblanks, (unsigned)movie.sound_frames, (unsigned)movie.sound_rate,

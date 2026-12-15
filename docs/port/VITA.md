@@ -1093,9 +1093,9 @@ units under the world. The last boss was not tried.
 `KF4_SYSTEM_EXTRAS=1` gives any host the page (the overlay is then the frame-rate counter), and
 `KF4_EXTRAS=performance,invincibility,one_hit` turns any of them on for a run.
 
-### 4x MSAA, and where the frames' depth buffer is (2026-12-15)
+### 4x MSAA, and where the frames' depth buffer is (2026-12-15; both on by default since)
 
-`KF4_VITA_MSAA=4` (or 2; a test, off by default) multisamples the screens' scenes: their render target takes 4
+4x multisampling (`KF4_VITA_MSAA=0` for none, `2` for 2x) multisamples the screens' scenes: their render target takes 4
 samples a pixel, their colour surfaces resolve them as a scene ends (`SCALE_MSAA_DOWNSCALE`), the frames' depth buffers
 (`depth_`, `between_depth_`) keep all of them, and each pixel program is made for its scene's mode (`ms_for`). The
 other buffers the game draws into (the scrolling textures', the reflection's) stay at one sample. Edges are smoothed
@@ -1103,7 +1103,9 @@ other buffers the game draws into (the scrolling textures', the reflection's) st
 about 1200 frames at map 9) loads the resolved colour back, so those edges lose their samples there; the depth's are
 kept.
 
-`KF4_VITA_DEPTH_CDRAM=1` (a test) puts the frames' depth buffer in video memory instead of the main memory's. It is
+The frames' depth buffer is in video memory (`KF4_VITA_DEPTH_CDRAM=0`: the main memory's, as it falls back to when
+there is no room). The pictures between frames' depth buffer, never loaded or stored, is in the main memory's contiguous part
+(10 MB of it with 4x MSAA), where the main memory's own was too short for the replacement movies' player at 60 fps. It is
 loaded and stored whole at every scene, four times the bytes with MSAA. ms a vblank at real speed, `--frame-rate 60`,
 the walk of `walk_tour.pad` from the tour's quick saves (four stretches of 300; 16.68 is full speed):
 
@@ -1115,9 +1117,10 @@ the walk of `walk_tour.pad` from the tour's quick saves (four stretches of 300; 
 
 So MSAA's cost is the depth buffer's traffic in main memory (8 to 12% slower there), and with the depth in video
 memory it is about nothing, and that alone is 0.6 ms a vblank faster at map 110. What it costs is video memory: free
-after everything is opened, 22.5 MB as things are, 20.5 with the depth there, 12.3 with MSAA too (main memory: 22.5,
-25.6, 15.4). Not checked: every map with that little video memory left (the tour), a person looking at it, and the
-movies' player, which then takes the main memory's contiguous part.
+after everything is opened, 22.5 MB as it was, 20.5 with the depth there, 12.3 with MSAA too. Every map
+(`tools/vita_tour.py`, at 30 and 60 frames a second) drew with no texture or mesh refused and its pictures as before
+(they differ from this computer's by 5.28 on average against 5.31); the replacement opening played whole at 60 frames
+a second with pictures between (2772 pictures, to its end).
 
 The vertex work, at the same time: the maps' meshes and the skinned models are placed, lit and skinned by the chip's
 vertex programs (the native draws: 600,000 of them in 1190 frames at map 0, 17.5 million triangles); what VU1 still

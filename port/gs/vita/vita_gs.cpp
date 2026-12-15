@@ -63,6 +63,7 @@ extern "C" {
 #include "../../platform/vita_movie.h"
 #include "port/extras.h"
 #include "port/host.h"
+#include "port/signs.h"
 #include "port/interp_camera.h"
 #include "port/platform.h"
 #include "port/stage.h"
@@ -374,7 +375,9 @@ struct Arena {
 };
 
 void *gpu_block(SceKernelMemBlockType type, uint32_t size, uint32_t attributes) {
-    uint32_t align = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW ? 256u * 1024u : 4096u;
+    uint32_t align = type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW            ? 256u * 1024u
+                     : type == SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW ? 1024u * 1024u
+                                                                                : 4096u;
     void *base = nullptr;
     size = (size + align - 1) & ~(align - 1);
     SceUID uid = sceKernelAllocMemBlock("kf4_gpu", type, size, nullptr);
@@ -1614,6 +1617,8 @@ public:
         // (how many scenes of the screens' size the chip may have in hand at once: with pictures between, a frame's
         // and its picture's; KF4_VITA_SCENES=N)
         tp.scenesPerFrame = uint16_t(getenv("KF4_VITA_SCENES") ? atoi(getenv("KF4_VITA_SCENES")) : port_frame_interp() ? 8 : 2);
+        // (4x multisampling unless KF4_VITA_MSAA says otherwise: 0 or 1 none, 2 2x; docs/port/VITA.md, "4x MSAA")
+        msaa_ = SCE_GXM_MULTISAMPLE_4X;
         if (const char *ms = getenv("KF4_VITA_MSAA")) {
             msaa_ = atoi(ms) >= 4 ? SCE_GXM_MULTISAMPLE_4X : atoi(ms) >= 2 ? SCE_GXM_MULTISAMPLE_2X : SCE_GXM_MULTISAMPLE_NONE;
         }
@@ -1636,11 +1641,15 @@ public:
         // (multisampled: 2 by 2 samples a pixel at 4x, 2 by 1 at 2x)
         const uint32_t sx = msaa_ != SCE_GXM_MULTISAMPLE_NONE ? 2 : 1, sy = msaa_ == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
         const uint32_t samples = sx * SCREEN_W * sy * SCREEN_H;
-        // (KF4_VITA_DEPTH_CDRAM=1, a test: in video memory)
-        static const SceKernelMemBlockType depth_kind =
-            getenv("KF4_VITA_DEPTH_CDRAM") ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
-        void *depth = gpu_block(depth_kind, 4 * samples, rw);
-        void *stencil = gpu_block(depth_kind, samples, rw);
+        // (in video memory: it is loaded and stored whole at each scene, and the main memory's is slower for that,
+        // 8 to 12% of a vblank with 4x multisampling; KF4_VITA_DEPTH_CDRAM=0 puts it there, as it falls back to)
+        const bool cdram = !getenv("KF4_VITA_DEPTH_CDRAM") || atoi(getenv("KF4_VITA_DEPTH_CDRAM")) != 0;
+        void *depth = cdram ? gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 4 * samples, rw) : nullptr;
+        void *stencil = cdram && depth ? gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, samples, rw) : nullptr;
+        if (!depth || !stencil) {
+            depth = depth ? depth : gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * samples, rw);
+            stencil = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, samples, rw);
+        }
         if (!depth || !stencil) {
             return false;
         }
@@ -1655,8 +1664,14 @@ public:
             // (the pictures between have a depth buffer of their own, which starts each one at the farthest and is
             // not kept after it: the frames' is as the game's frames left it, and the chip neither reads the one
             // nor writes the other for a picture, 2 MB each way)
-            void *depth2 = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * samples, rw);
-            void *stencil2 = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, samples, rw);
+            // (never loaded or stored, so any memory does: the main memory's contiguous part, which only a replacement
+            // movie's player uses else, when the main memory's own is short with 4x multisampling, 10 MB of it)
+            void *depth2 = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, 4 * samples, rw);
+            void *stencil2 = depth2 ? gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, samples, rw) : nullptr;
+            if (!depth2 || !stencil2) {
+                depth2 = depth2 ? depth2 : gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * samples, rw);
+                stencil2 = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, samples, rw);
+            }
             if (!depth2 || !stencil2) {
                 return false;
             }
@@ -4666,6 +4681,24 @@ private:
         bool ct24 = psm == 0x01 || psm == 0x31, ct16 = psm == 0x02 || psm == 0x0A || psm == 0x32 || psm == 0x3A;
         uint64_t texels_key = mix(a.key.hash(), !indexed && (ct24 || ct16) ? (texa | 1ull << 63) : uint64_t(psm) << 40);
         auto it = texels_.find(texels_key);
+        const uint32_t *finer = nullptr;
+        uint32_t finer_scale = 1;
+        if (it == texels_.end() && t.level_width(0) == 128 && t.level_height(0) == 64 && (indexed || psm == 0x00) &&
+            port_buttons_finer(indexed ? static_cast<const void *>(t.indices.data()) : t.rgba.data(), indexed ? 1 : 4, 128, 64,
+                               &finer, &finer_scale)) {
+            // (the controller's buttons' sheet as a mod draws it, finer: port/include/port/signs.h)
+            const uint32_t w = t.level_width(0) * finer_scale, h = t.level_height(0) * finer_scale;
+            uint8_t *data = static_cast<uint8_t *>(textures_arena_.take(w * h * 4, 16));
+            SceGxmTexture made;
+            if (data && sceGxmTextureInitLinear(&made, data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 1) >= 0) {
+                memcpy(data, finer, size_t(w) * h * 4);
+                Texels kept{made, t.level_width(0), t.level_height(0), false};
+                kept.finer = true;
+                it = texels_.emplace(texels_key, kept).first;
+                counts_.textures++;
+                counts_.texture_bytes += w * h * 4;
+            }
+        }
         if (it == texels_.end()) {
             uint32_t w = t.level_width(0), h = t.level_height(0), stride = (w + 7u) & ~7u;
             uint32_t unit = indexed ? 1 : 4;
@@ -4727,6 +4760,9 @@ private:
         bool mag = bits(tex1, 5, 1) != 0;
         uint32_t mmin = bits(tex1, 6, 3);
         bool min = mmin == 1 || mmin >= 4;
+        if (it->second.finer) { // (its texels are finer than the screen's pixels: read between them)
+            mag = min = true;
+        }
         sceGxmTextureSetMagFilter(&b.texture, mag ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT);
         sceGxmTextureSetMinFilter(&b.texture, min ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT);
         bool whole = it->second.w == tw && it->second.h == th;
@@ -7280,6 +7316,7 @@ private:
         SceGxmTexture texture;
         uint32_t w, h;
         bool indexed;
+        bool finer = false; // (a mod's picture finer than the game's: w x h is the game's, its texels scale times that)
     };
 
     GifFrontEnd front_;
@@ -7337,7 +7374,7 @@ private:
     uint32_t movie_number_ = ~0u; // (movie_over: the replacement's picture last drawn, and where)
     int movie_slot_ = -1;
     bool movie_in_scene_ = false;
-    // 4x (or 2x) multisampling of the screens' scenes (KF4_VITA_MSAA=4|2, a test): their render target takes that
+    // 4x (or 2x) multisampling of the screens' scenes (KF4_VITA_MSAA=0|2 for none or 2x): their render target takes that
     // many samples a pixel, which their colour is resolved from as a scene ends, and the frames' depth buffers keep
     // them all; the other buffers the game draws into stay at one
     SceGxmMultisampleMode msaa_ = SCE_GXM_MULTISAMPLE_NONE;

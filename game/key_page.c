@@ -28,6 +28,8 @@
 #define KIND_ASK2 3
 
 #define ROW_COUNT (PORT_ACTION_COUNT + 1) /* and Default */
+#define WIDE_TOP 5     /* a mod's sheet's shoulder, Select and Start labels: the rows of their cells they are in */
+#define WIDE_BOTTOM 17
 #define ROWS_TOP 92
 #define ROW_STEP 22
 #define BAR_LEFT 62
@@ -93,9 +95,10 @@ int KeyPage_PartShown(const SpritePacket *parts, int count, int index) {
         for (i = 0; i < count; i++) {
             const TexturedRectDef *r = (const TexturedRectDef *)&parts[i];
 
-            fprintf(stderr, "key page part %d: kind 0x%x slot %d, %d,%d to %d,%d\n", i, parts[i].handler_index, parts[i].slot,
-                       r->first.pos_x / 16 - 0x6C0, (r->first.pos_y / 16 - 0x790) * 2, r->second.pos_x / 16 - 0x6C0,
-                       (r->second.pos_y / 16 - 0x790) * 2);
+            fprintf(stderr, "key page part %d: kind 0x%x slot %d, %d,%d to %d,%d, texels %.3f,%.3f to %.3f,%.3f\n", i,
+                    parts[i].handler_index, parts[i].slot, r->first.pos_x / 16 - 0x6C0, (r->first.pos_y / 16 - 0x790) * 2,
+                    r->second.pos_x / 16 - 0x6C0, (r->second.pos_y / 16 - 0x790) * 2, r->first_s, r->first_t, r->second_s,
+                    r->second_t);
         }
     }
     if (part->handler_index != 0) { /* (the buttons' glyphs and glows, and the boxes asking about a shared one) */
@@ -150,8 +153,32 @@ void KeyPage_Draw(const SpritePacket *parts, int count, float alpha, float bar) 
             const int glyph = glyph_of(bit);
 
             if (glyph >= 0 && first_glyph >= 0 && first_glyph + 11 - glyph < count) {
+                const SpritePacket *part = &parts[first_glyph + 11 - glyph];
+                static SpritePacket wide[ROW_COUNT];
+
+                if ((glyph == 4 || glyph == 5 || glyph == 10 || glyph == 11) && port_buttons_has_select()) {
+                    /* (the shoulders, Select and Start: the game stretches their cells twice as wide as tall, its own
+                       pictures drawn narrow for it; a mod's sheet has them at their own shape, a wide label in the
+                       cell's middle rows, which are drawn instead, as wide as that is) */
+                    TexturedRectDef *r = (TexturedRectDef *)&wide[i];
+                    const float top = (float)(int)(((const TexturedRectDef *)part)->first_t * 64.0f + 0.5f);
+
+                    wide[i] = *part;
+                    r = (TexturedRectDef *)&wide[i];
+                    r->first_t = (top + (float)WIDE_TOP) / 64.0f;
+                    r->second_t = (top + (float)WIDE_BOTTOM) / 64.0f;
+                    {
+                        const int centre = (int)(r->first.pos_x + r->second.pos_x) / 2;
+                        /* (its height in the 448's lines, 12.4 fixed, the frame's rows halved; as wide as 23 to 12) */
+                        const int half = (int)(r->second.pos_y - r->first.pos_y) * 2 * 23 / (WIDE_BOTTOM - WIDE_TOP) / 2;
+
+                        r->first.pos_x = (u64)(centre - half);
+                        r->second.pos_x = (u64)(centre + half);
+                    }
+                    part = &wide[i];
+                }
                 Menu_SetBlendMode(parts[first_glyph].blend_mode);
-                MenuSprite_Draw((sptr)&parts[first_glyph + 11 - glyph], KIND_GLYPH + 1000, i, (int)alpha);
+                MenuSprite_Draw((sptr)part, KIND_GLYPH + 1000, i, (int)alpha);
                 Menu_SetBlendMode(0);
             } else {
                 const char *name = port_button_name(bit);

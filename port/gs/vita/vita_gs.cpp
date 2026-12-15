@@ -3537,8 +3537,9 @@ private:
         return drawn;
     }
 
-    // A replacement movie's picture (port/platform/vita_movie.c) over the whole of the buffer that goes on the screen, in
-    // place of the game's own: drawn when the game drew into that buffer or the picture is another. Its shape is kept
+    // A replacement movie's picture (port/platform/vita_movie.c, the system's movie player's: YUV 4:2:0, made colours
+    // by the texture unit) over the whole of the buffer that goes on the screen: drawn when the picture is another,
+    // or something drew into that buffer. Its shape is kept
     // (within 2% of the screen's it fills it: 960 by 540 on 960 by 544), black beyond it. Once the movie is over, the
     // GPU is waited for before its pictures' memory may go.
     void movie_over(int slot) {
@@ -3558,13 +3559,13 @@ private:
         movie_number_ = f.number;
         movie_slot_ = slot;
         Bound b;
-        if (sceGxmTextureInitLinear(&b.texture, f.pixels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, f.pitch, f.height, 1) < 0) {
+        // (the player's U and V come in that order, which is GXM's "YVU"; CSC1 is BT.709, as HD encodes are: within 0.2 of
+        // 255 of ffmpeg's BT.709 colours, on the screen)
+        if (sceGxmTextureInitLinear(&b.texture, f.pixels, SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, f.pitch, f.rows, 0) < 0) {
             return;
         }
         sceGxmTextureSetMagFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
         sceGxmTextureSetMinFilter(&b.texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetUAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP_FULL_BORDER); // (black past its edges)
-        sceGxmTextureSetVAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP_FULL_BORDER);
         flush_prims();
         if (open_ != slot) {
             if (open_ >= 0) {
@@ -3572,36 +3573,52 @@ private:
             }
             begin_scene(slot);
         }
+        // (its shape kept, within 2% of the screen's filling it: 960 by 540 on 960 by 544; black beside or above it,
+        // drawn here: the texture unit gives a YUV picture's edge, not black, past it)
+        const float W = float(SCREEN_W), H = float(SCREEN_H);
+        float dw = W, dh = H;
+        if (f.shape > W / H * 1.02f) {
+            dh = W / f.shape;
+        } else if (f.shape < W / H / 1.02f) {
+            dw = H * f.shape;
+        }
+        const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+        sceGxmSetViewport(context_, W / 2.0f, W / 2.0f, H / 2.0f, -H / 2.0f, 0.5f, 0.5f); // (the whole screen)
+        bool drawn = false;
         Setup s;
         s.draw = true;
         s.screen = slot;
-        s.variant = F_TME | 1 * F_TFX | F_TCC;
         s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
+        if (dw < W || dh < H) {
+            uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+            if (v && apply(s, prim_program_, 0)) {
+                for (int i = 0; i < 6; i++) {
+                    float q[7] = {corner[i][0] ? 1.0f : -1.0f, corner[i][1] ? -1.0f : 1.0f, 0.0f, 1.0f, 0, 0, 1};
+                    memcpy(v + i * PRIM_VERTEX, q, sizeof(q));
+                    const uint8_t black[4] = {0, 0, 0, 255};
+                    memcpy(v + i * PRIM_VERTEX + 28, black, 4);
+                }
+                stream(v);
+                checked(draw_call(prim_indices_, 6), "sceGxmDraw (black beside a replacement movie's picture)");
+            }
+        }
+        s.variant = F_TME | 1 * F_TFX | F_TCC;
         s.texture = &b;
         uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
-        const bool applied = v && apply(s, prim_program_, 0);
-        if (applied) {
-            const float W = float(SCREEN_W), H = float(SCREEN_H), shape = float(f.width) / float(f.height);
-            float dw = W, dh = H;
-            if (shape > W / H * 1.02f) {
-                dh = W / shape;
-            } else if (shape < W / H / 1.02f) {
-                dw = H * shape;
-            }
-            const float across = float(f.width) / float(f.pitch);
-            const float u0 = -(W - dw) / 2.0f / dw * across, u1 = (1.0f + (W - dw) / 2.0f / dw) * across;
-            const float v0 = -(H - dh) / 2.0f / dh, v1 = 1.0f + (H - dh) / 2.0f / dh;
-            const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+        if (v && apply(s, prim_program_, 0)) {
+            const float x = dw / W, y = dh / H, u = float(f.width) / float(f.pitch), t = float(f.height) / float(f.rows);
             for (int i = 0; i < 6; i++) {
-                float q[7] = {corner[i][0] ? 1.0f : -1.0f, corner[i][1] ? -1.0f : 1.0f, 0.0f, 1.0f, corner[i][0] ? u1 : u0,
-                              corner[i][1] ? v1 : v0, 1.0f};
+                float q[7] = {corner[i][0] ? x : -x, corner[i][1] ? -y : y, 0.0f, 1.0f, corner[i][0] ? u : 0.0f,
+                              corner[i][1] ? t : 0.0f, 1.0f};
                 memcpy(v + i * PRIM_VERTEX, q, sizeof(q));
                 memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
             }
-            sceGxmSetViewport(context_, W / 2.0f, W / 2.0f, H / 2.0f, -H / 2.0f, 0.5f, 0.5f); // (the whole screen)
             stream(v);
             checked(draw_call(prim_indices_, 6), "sceGxmDraw (a replacement movie's picture)");
-            sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
+            drawn = true;
+        }
+        sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
+        if (drawn) {
             port_vita_movie_drawn();
             counts_.movie_pictures++;
             movie_in_scene_ = true;

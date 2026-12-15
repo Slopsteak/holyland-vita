@@ -995,62 +995,15 @@ static void convert_picture(MpegState *s, const Mpeg2Frame *frame, uint8_t *rgb3
     }
 }
 
-/* The pictures put into the player's slots, by slot: port_mpeg_picture_number (a replacement's picture for the one
-   the player shows) */
-#define NUMBERED 8
-static struct {
-    const void *slot;
-    int number;
-} numbered[NUMBERED];
-static int numbered_next;
-
-int port_mpeg_picture_number(const void *rgb32) {
-    int i;
-
-    for (i = 0; i < NUMBERED; i++) {
-        if (numbered[i].slot == rgb32) {
-            return numbered[i].number;
-        }
-    }
-    return -1;
-}
-
-#ifndef __vita__
-/* (a replacement movie plays on a PS Vita only: port/platform/vita_movie.c) */
-void port_movie_replace_open(const char *path) {
-    (void)path;
-}
-void port_movie_replace_close(void) {
-}
-void port_movie_replace_showing(const void *picture) {
-    (void)picture;
-}
-int port_movie_replace_active(void) {
-    return 0;
-}
-#endif
-
 static void output_picture(sceMpeg *mp, int index, void *rgb32, int mb_limit) {
     MpegState *s = state_of(mp);
-    int i;
 
     mp->width = s->decoder.width;
     mp->height = s->decoder.height;
     mp->pts = s->pts[index];
     mp->dts = s->dts[index];
     s->pictures++;
-    for (i = 0; i < NUMBERED; i++) { /* (a slot is the latest picture put in it) */
-        if (numbered[i].slot == rgb32) {
-            numbered[i].slot = NULL;
-        }
-    }
-    numbered[numbered_next].slot = rgb32;
-    numbered[numbered_next].number = s->pictures - 1;
-    numbered_next = (numbered_next + 1) % NUMBERED;
     dispatch_simple(mp, CB_BACKGROUND);
-    if (port_movie_replace_active()) {
-        return; /* (the replacement's picture is shown in its place: these colours would not be seen) */
-    }
     {
         /* (a Vita's known uploads take a picture sent from the same place a moment ago for the same one, looked at
            in a few places only, unless told its memory was written: port/gs/shared/known_uploads.cpp) */
@@ -1137,3 +1090,13 @@ int sceMpegGetPicture(sceMpeg *mp, void *rgb32, int mbcount) {
         }
     }
 }
+
+#ifndef __vita__
+/* (a replacement movie plays on a PS Vita only: port/platform/vita_movie.c) */
+int port_movie_replace_play(const char *path, int (*skip_requested)(void), unsigned volume) {
+    (void)path;
+    (void)skip_requested;
+    (void)volume;
+    return 0;
+}
+#endif

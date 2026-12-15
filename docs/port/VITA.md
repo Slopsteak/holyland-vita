@@ -236,36 +236,36 @@ settings.json).
 - Not tried: Settings opened by **Turn Off Auto-Upload** (`sceAppMgrLaunchAppByUri`, `settings_dlg:`), which needs a
   person at the Vita.
 
-## Movies played by the Vita's video hardware (2026-12-15)
+## Movies (2026-12-15)
 
-A mod's `movies/<NAME>.mp4` (`KF4OP`, `KF4ED`, `KF4STAFF`: the disc's `<NAME>.PSS`) is played in place of the game's
-pictures by the Vita's H.264 decoder (`port/platform/vita_movie.c`, sceAvcdec). Without one, the game's own MPEG-2
-pictures play as before. The owner's 16:9 set (960 by 540, made from 1280 by 720 masters, Main profile, level 4.0)
-is the mod `widescreen-movies` on their Vita; movies are game data and never in the repo.
+A mod's `movies/<NAME>.mp4` (`KF4OP`, `KF4ED`, `KF4STAFF`: the disc's `<NAME>.PSS`) plays in place of the disc's movie,
+its picture and its sound both, on the Vita's movie player (sceAvPlayer: H.264 and AAC on the media hardware, on its
+own clock), to the file's own end (`port/platform/vita_movie.c`). Without one, or if the player cannot start it, the
+game's own movie plays as before. The owner's 16:9 and 4:3 sets (made from 1280 by 720 and 1280 by 896 masters) are game
+data, never in the repo; the 16:9 set is the mod `widescreen-movies` on their Vita.
 
-- **The game's player runs as it is**: its sound (`port_mpeg_stream_pcm`), its pace and dropped pictures, a skip and
-  its end are the game's own. When it puts picture N on the screen (`port_movie_replace_showing`, called from
-  `gfx/movie.c`'s vblank handler; `port_mpeg_picture_number` says which picture that slot holds), the replacement's
-  picture N is shown. So a replacement needs the same number of pictures as the original: OP 2772, ED 4410,
-  STAFF 2250. The game's pictures are still decoded, for its pace and end, but not turned into colours.
-- **The MP4**: its `moov` read whole (sample sizes and places, `avcC`'s SPS and PPS), each sample read as it is
-  decoded, its NAL lengths turned into start codes. 4-byte NAL lengths only (every encoder's).
-- **The decoder**: on a thread of its own, in display order, into a ring of 5 RGBA pictures in video memory, at most
-  2 in front of the one shown, so one the GPU may still read is never written. It takes 8 reference pictures (16 is
-  refused; x264's slow presets use 5). Its own memory (11 MB at 960 by 544) is the main memory's physically contiguous
-  part, on a 1 MB boundary (at a 256 KB one it was refused, 0x80620009); with pictures between there is not enough
-  video memory left for it and the ring together.
-- **Colours**: BT.709, the HD standard, which the encodes use: a picture decoded on the Vita differs from ffmpeg's
-  BT.709 decode by 0.56 of 255 on average (1.9 with BT.601).
-- **The renderer** (`movie_over` in `vita_gs.cpp`) draws the picture over the whole screen at each vblank where the
-  game drew or the picture is another, its shape kept (within 2% of the screen's it fills it), black beyond it, with
-  no bars beside the 4:3 frame in that scene. Once the movie is over it waits for the GPU and frees the pictures
-  (`port_vita_movie_released`): the movie's end runs on the game's thread, like the renderer's vblank, so it cannot
-  wait there.
-- **Checked** on the owner's Vita: the opening whole (2767 of its 2772 pictures decoded when the game closed it,
-  16.7 ms a vblank, the sound on time), at 30 and at 60 pictures a second, skipped with START (memory back as it
-  was). Not checked: the ending and the staff roll (the same path), a person watching it.
-- `KF4_VITA_MOVIE_DUMP=N` (a test) writes picture N as decoded, RGBA, to `movie_<NAME>_N.raw` in the data folder.
+- **The game's player does not run**: gfx/movie.c's `Movie_Play` calls `port_movie_replace_play`, which plays the
+  whole movie a vblank at a time (`sceGsSyncV`, so the game's display goes on) and returns 1; the PSS is not read and
+  its sound not played. START, where the game lets it skip (the opening: `Movie_PollSkip`), stops the player, from
+  the start (the game's own waits for its eleventh decoded picture, a moment in).
+- **The picture**: the renderer (`movie_over` in `vita_gs.cpp`) takes the player's newest at each vblank and draws it
+  over the whole screen, its shape kept (within 2% of the screen's it fills it), black beside or above it (drawn: a
+  YUV texture repeats its edge past it rather than giving the border's black), and no bars beside the 4:3 frame in
+  that scene. The player gives YUV 4:2:0, U before V (GXM's `YVU420P2`), made colours by the texture unit with BT.709
+  (`CSC1`): within 0.2 of 255 of ffmpeg's BT.709 colours on the screen; its pictures are bit for bit ffmpeg's.
+- **The size**: the player gives pictures padded to whole macroblocks and their padded size (726 by 544 as 736 by
+  544, 960 by 540 as 960 by 544); the size shown is the video track header's (`tkhd`), which is also how an
+  anamorphic file's shape is known.
+- **The sound**: a thread takes the player's (AAC frames of 1024) and puts it on a sound port of its own, at the F1
+  volume (`port_audio_device_gain`) and the game's for the movie; silent with `--no-audio` or `KF4_VITA_AUDIO_SILENT`.
+- **Memory**: the player's pictures are in video memory, else the main memory's physically contiguous part (18 MB
+  at most for 960 by 544, 4 pictures out); what it lets go while the GPU may still read it is freed by the renderer
+  after waiting for the GPU (`port_vita_movie_released`), as the movie ends on the game's thread, the renderer's too.
+- **Checked** on the owner's Vita: the 16:9 opening whole (2772 pictures, 92.4 s of sound, 16.7 ms a vblank), the
+  16:9 ending and staff roll whole in the opening's place (4420 pictures, longer than the disc's 2772, and 2250), a
+  START skip (memory back as it was), the 4:3 opening (726 wide, centred). Not checked: a person watching with sound,
+  the ending reached in play (the same call, with no skip).
+- `KF4_VITA_MOVIE_DUMP=N` (a test) writes picture N as the player gave it, YUV, to `movie_<NAME>_N.yuv` in the data folder.
 
 ## The renderer
 

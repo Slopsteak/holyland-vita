@@ -398,7 +398,7 @@ if(KF4_VITA)
         port/platform/vita_dialog.c port/platform/vita_movie.c)
     target_link_libraries(kf4_port PUBLIC SceSysmem_stub SceKernelModulemgr_stub ScePower_stub SceAudio_stub SceCtrl_stub
                           SceTouch_stub SceNgsUser_stub SceSysmodule_stub SceAppUtil_stub SceRtc_stub
-                          SceCommonDialog_stub SceAppMgr_stub SceGxm_stub SceDisplay_stub SceNpManager_stub SceVideodec_stub)
+                          SceCommonDialog_stub SceAppMgr_stub SceGxm_stub SceDisplay_stub SceNpManager_stub SceAvPlayer_stub)
     # (vita.c's __wrap___sfp: the C library's table of open files, which its own build there does not lock)
     target_link_options(kf4_port PUBLIC "LINKER:--wrap=__sfp")
     # The Vita's renderer (port/gs/vita/vita_gs.cpp): the GS's input drawn through GXM, with the GIF front end, the

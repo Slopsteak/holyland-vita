@@ -107,6 +107,8 @@ mods/
       param/item_nam.prm
       msg/m0010.tm2
     text.json           text in place of the game's own
+    movies/             a PS Vita only: the movies, picture and sound, in place of the disc's
+      KF4OP.mp4         the opening (KF4ED the ending, KF4STAFF the staff roll)
 ```
 
 **`files/`**: any member of `KF4.DAT`, at its path in the archive (the names are listed in the log, or by the
@@ -138,6 +140,12 @@ anything else the font lacks is drawn as `?` (the log counts them).
 
 The rebuilt `font.txc` must fit the game's room for it, 0x5FC00 bytes (from 0x1A0400 to the end of the 2 MB menu
 heap); the US file takes 0x29994. The log says when it does not, and the messages are then left out.
+
+**`movies/`** (a PS Vita only, so far): `<NAME>.mp4` plays in place of the disc's `<NAME>.PSS` (`KF4OP`, `KF4ED`,
+`KF4STAFF`), its picture and its sound both, to the file's own end: it may be longer or shorter than the original.
+START skips the opening as it does the original. H.264 (Main or High, up to the Vita's 960 by 544 for smooth play)
+and AAC, as the Vita's movie player takes them; any shape, kept, with black beside or above it (a 4:3 picture is
+best 726 by 544, a 16:9 one 960 by 540), its colours BT.709. The rest is in docs/port/VITA.md, "Movies".
 
 ## How it works
 

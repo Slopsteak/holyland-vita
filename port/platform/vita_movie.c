@@ -1,48 +1,141 @@
-/* A replacement movie on a PS Vita (port/include/libmpeg.h, port_movie_replace_*; docs/port/VITA.md, "Movies"): a mod's
-   movies/<NAME>.mp4 (H.264, any size up to 960 by 544) for the game's <NAME>.PSS, decoded by the Vita's video hardware
-   (sceAvcdec) and shown over the whole screen by the renderer (port/gs/vita/vita_gs.cpp, port_vita_movie_frame), in place
-   of the game's own pictures.
+/* A replacement movie on a PS Vita (port/include/libmpeg.h, port_movie_replace_play; docs/port/VITA.md, "Movies"): a
+   mod's movies/<NAME>.mp4 played in place of the disc's <NAME>.PSS by the system's movie player (sceAvPlayer), its
+   picture and its sound both: H.264 and AAC on the Vita's media hardware, on the player's own clock. The movie ends
+   when the file does, or at START where the game lets it be skipped; the game's own player (gfx/movie.c, the MPEG-2
+   pictures of port/sdk/libmpeg.c and the PSS's sound) does not run, so a replacement may be any length.
 
-   The game's player runs as it is: its sound, its pace, its pictures dropped when late, a skip and its end are the
-   game's. Each time it puts a picture on the screen (port_movie_replace_showing) the replacement's picture of the same
-   number is shown, so the two need the same count of pictures. The game's pictures are still decoded (the player's end
-   and its pace come from them) but not turned into colours (libmpeg.c).
-
-   - The MP4 file: its moov box read whole (the samples' sizes, places and the decoder's SPS and PPS from avcC); the
-     samples read one at a time as they are decoded, their NAL lengths turned into start codes.
-   - A thread of its own decodes in display order into RING pictures in the GPU's memory (RGBA), at most RING - 3 in
-     front of the one shown, so that a picture the GPU may still read is never written. */
+   - The game's Movie_Play calls port_movie_replace_play, which plays the whole of it a vblank at a time (so the
+     game's display goes on), and returns 0 when there is no replacement or it could not start: then the game's
+     own movie plays as on the PS2.
+   - The renderer (port/gs/vita/vita_gs.cpp, movie_over) takes the player's newest picture at each vblank
+     (port_vita_movie_frame) and draws it over the whole screen: YUV 4:2:0 in two planes, made colours by the
+     GPU's texture unit.
+   - The sound: a thread of its own takes the player's and puts it out on a sound port of its own, at the
+     player's volume (F1's) and the game's for the movie.
+   - The pictures' memory is the GPU's (video memory, else the main memory's physically contiguous): what the
+     player lets go while the GPU may still be reading it (the movie's end) is freed by the renderer once it has
+     waited for the GPU (port_vita_movie_released). */
+#include <malloc.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <psp2/audioout.h>
+#include <psp2/avplayer.h>
 #include <psp2/gxm.h>
 #include <psp2/kernel/sysmem.h>
-#include <psp2/videodec.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/sysmodule.h>
 
+#include "libgraph.h"
 #include "libmpeg.h"
+#include "port/audio.h"
 #include "port/mods.h"
 #include "port/platform.h"
 #include "port/settings.h"
 #include "vita_movie.h"
 
-int sceAvcdecDecodeFlush(SceAvcdecCtrl *decoder); /* (in the library, not in VitaSDK's header) */
+/* ---- The GPU's memory the player asks for --------------------------------------------------------- */
+#define BLOCKS 64
+static struct {
+    void *at;
+    SceUID block;
+    int left; /* let go by the player while the GPU may read it: freed by port_vita_movie_released */
+} blocks[BLOCKS];
+static pthread_mutex_t blocks_lock = PTHREAD_MUTEX_INITIALIZER;
+static int in_gpu; /* the renderer has drawn a picture of the player's that it has not yet waited for */
 
-static int in_gpu; /* the renderer has drawn a picture of the ring that it has not yet waited for */
-/* A movie's pictures' memory left for the renderer to free once the GPU is done with it (port_vita_movie_released):
-   the movie's end, on the game's thread, cannot wait for the renderer, which runs there too */
-static pthread_mutex_t left_lock = PTHREAD_MUTEX_INITIALIZER;
-static SceUID left_block = -1;
-static void *left_ring;
-
-static void free_ring(SceUID block, void *ring) {
-    if (ring != NULL) {
-        sceGxmUnmapMemory(ring);
+/* A block of `size` to `unit`, its start on a boundary of `unit` too */
+static SceUID alloc_block(const char *name, SceKernelMemBlockType type, uint32_t size, uint32_t unit, void **at) {
+    size = (size + unit - 1) & ~(unit - 1);
+    SceKernelAllocMemBlockOpt opt;
+    memset(&opt, 0, sizeof(opt));
+    opt.size = sizeof(opt);
+    opt.attr = 4; /* (SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT) */
+    opt.alignment = unit;
+    SceUID block = sceKernelAllocMemBlock(name, type, size, &opt);
+    if (block >= 0) {
+        sceKernelGetMemBlockBase(block, at);
     }
-    if (block > 0) {
+    return block;
+}
+
+static void free_block(int i) {
+    sceGxmUnmapMemory(blocks[i].at);
+    sceKernelFreeMemBlock(blocks[i].block);
+    blocks[i].at = NULL;
+    blocks[i].block = 0;
+    blocks[i].left = 0;
+}
+
+static uint32_t gpu_bytes, gpu_most; /* (for the log) */
+
+static void *alloc_gpu(void *unused, uint32_t alignment, uint32_t size) {
+    (void)unused;
+    (void)alignment; /* (the blocks' 256 KB or 1 MB is more than it asks) */
+    void *at = NULL;
+    uint32_t unit = 256 * 1024;
+    SceUID block = alloc_block("kf4-movie", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, size, unit, &at);
+    if (block < 0) { /* (with pictures between, the renderer has most of the video memory) */
+        unit = 1024 * 1024;
+        block = alloc_block("kf4-movie", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, size, unit, &at);
+    }
+    if (block < 0) {
+        fprintf(stderr, "[movie] no memory for %u bytes of pictures: 0x%08x\n", (unsigned)size, (unsigned)block);
+        return NULL;
+    }
+    const uint32_t whole = (size + unit - 1) & ~(unit - 1);
+    pthread_mutex_lock(&blocks_lock);
+    int i = 0;
+    while (i < BLOCKS && blocks[i].at != NULL) {
+        i++;
+    }
+    if (i == BLOCKS) {
+        pthread_mutex_unlock(&blocks_lock);
         sceKernelFreeMemBlock(block);
+        return NULL;
     }
+    sceGxmMapMemory(at, whole, SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
+    blocks[i].at = at;
+    blocks[i].block = block;
+    blocks[i].left = 0;
+    gpu_bytes += whole;
+    gpu_most = gpu_bytes > gpu_most ? gpu_bytes : gpu_most;
+    pthread_mutex_unlock(&blocks_lock);
+    return at;
+}
+
+static void free_gpu(void *unused, void *at) {
+    (void)unused;
+    pthread_mutex_lock(&blocks_lock);
+    for (int i = 0; i < BLOCKS; i++) {
+        if (blocks[i].at == at) {
+            SceKernelMemBlockInfo info;
+            memset(&info, 0, sizeof(info));
+            info.size = sizeof(info);
+            if (sceKernelGetMemBlockInfoByAddr(at, &info) >= 0) {
+                gpu_bytes -= info.mappedSize;
+            }
+            if (__atomic_load_n(&in_gpu, __ATOMIC_ACQUIRE)) {
+                blocks[i].left = 1;
+            } else {
+                free_block(i);
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&blocks_lock);
+}
+
+static void *alloc_main(void *unused, uint32_t alignment, uint32_t size) {
+    (void)unused;
+    return memalign(alignment < 16 ? 16 : alignment, size);
+}
+
+static void free_main(void *unused, void *at) {
+    (void)unused;
+    free(at);
 }
 
 void port_vita_movie_drawn(void) {
@@ -50,506 +143,253 @@ void port_vita_movie_drawn(void) {
 }
 
 void port_vita_movie_released(void) {
-    pthread_mutex_lock(&left_lock);
-    free_ring(left_block, left_ring);
-    left_block = -1;
-    left_ring = NULL;
+    pthread_mutex_lock(&blocks_lock);
+    for (int i = 0; i < BLOCKS; i++) {
+        if (blocks[i].at != NULL && blocks[i].left) {
+            free_block(i);
+        }
+    }
     __atomic_store_n(&in_gpu, 0, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&left_lock);
+    pthread_mutex_unlock(&blocks_lock);
 }
 
 int port_vita_movie_in_gpu(void) {
     return __atomic_load_n(&in_gpu, __ATOMIC_ACQUIRE);
 }
 
-#define RING 5
-#define MAX_W 960
-#define MAX_H 544
-#define PITCH 960
-
-typedef struct {
-    uint64_t offset;
-    uint32_t size;
-} Sample;
-
-static struct {
-    FILE *file;
-    Sample *samples;
-    uint32_t count;
-    uint32_t width, height;
-    uint32_t pitch; /* the pictures' rows, in pixels: the width to 16 */
-    uint8_t *headers; /* the SPS and PPS with start codes, before the first sample */
-    uint32_t headers_size;
-    uint32_t length_size; /* of each NAL's length in a sample */
-    uint32_t largest;
-
-    SceAvcdecCtrl decoder;
-    SceUID frame_block, es_block, ring_block;
-    uint8_t *es;
-    uint32_t es_size;
-    uint8_t *ring;
-    int library_up;
-
-    pthread_t thread;
-    pthread_mutex_t lock;
-    pthread_cond_t moved;
-    int thread_up;
-    volatile int stop;
-    int number[RING]; /* the picture each of the ring's holds (-1: none) */
-    int decoded;      /* pictures out of the decoder */
-    int wanted;       /* the picture the game shows */
-    int ended;        /* the decoder has given all it will */
-    int active;
-    uint32_t serial;
-    char name[64];
-} movie;
-
-/* ---- MP4 ------------------------------------------------------------------------------------------ */
+/* ---- The MP4's display size --------------------------------------------------------------------- */
+/* The player gives its pictures padded to whole macroblocks (726 wide as 736, 540 high as 544) and says no more;
+   the size to show is the video track's header's (tkhd), its width and height as shown */
 static uint32_t be32(const uint8_t *p) {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
-static uint64_t be64(const uint8_t *p) {
-    return (uint64_t)be32(p) << 32 | be32(p + 4);
-}
-
-/* The box `type` among the boxes from `at` to `end`: its contents (after its header), and their end */
-static const uint8_t *find_box(const uint8_t *at, const uint8_t *end, const char *type, const uint8_t **box_end) {
-    while (at + 8 <= end) {
+/* The box of `type` from `at` to `end` (the boxes at that level), or NULL; its contents from *inside to *box_end */
+static const uint8_t *find_box(const uint8_t *at, const uint8_t *end, const char *type, const uint8_t **inside,
+                               const uint8_t **box_end) {
+    while (end - at >= 8) {
         uint64_t size = be32(at);
-        uint32_t header = 8;
-        if (size == 1 && at + 16 <= end) {
-            size = be64(at + 8);
-            header = 16;
+        size_t head = 8;
+        if (size == 1 && end - at >= 16) {
+            size = (uint64_t)be32(at + 8) << 32 | be32(at + 12);
+            head = 16;
         } else if (size == 0) {
             size = (uint64_t)(end - at);
         }
-        if (size < header || size > (uint64_t)(end - at)) {
+        if (size < head || size > (uint64_t)(end - at)) {
             return NULL;
         }
         if (memcmp(at + 4, type, 4) == 0) {
+            *inside = at + head;
             *box_end = at + size;
-            return at + header;
+            return at;
         }
         at += size;
     }
     return NULL;
 }
 
-/* The boxes down a path of types ("trak/mdia/minf/stbl") */
-static const uint8_t *find_path(const uint8_t *at, const uint8_t *end, const char *path, const uint8_t **box_end) {
-    char type[5] = {0};
-    while (*path) {
-        memcpy(type, path, 4);
-        at = find_box(at, end, type, &end);
-        if (at == NULL) {
-            return NULL;
-        }
-        path += path[4] == '/' ? 5 : 4;
-    }
-    *box_end = end;
-    return at;
-}
-
-static int read_mp4(void) {
-    uint8_t header[16];
-    uint64_t at = 0;
-    uint8_t *moov = NULL;
-    uint64_t moov_size = 0;
-    while (fseek(movie.file, (long)at, SEEK_SET) == 0 && fread(header, 1, 8, movie.file) == 8) {
-        uint64_t size = be32(header);
-        uint32_t head = 8;
-        if (size == 1) {
-            if (fread(header + 8, 1, 8, movie.file) != 8) {
-                break;
-            }
-            size = be64(header + 8);
-            head = 16;
-        }
-        if (size < head) {
-            break;
-        }
-        if (memcmp(header + 4, "moov", 4) == 0 && size < (32u << 20)) {
-            moov_size = size - head;
-            moov = malloc(moov_size);
-            if (moov == NULL || fread(moov, 1, moov_size, movie.file) != moov_size) {
-                free(moov);
-                return 0;
-            }
-            break;
-        }
-        at += size;
-    }
-    if (moov == NULL) {
-        fprintf(stderr, "[movie] %s: no moov box\n", movie.name);
+static int display_size(const char *path, uint32_t *width, uint32_t *height) {
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
         return 0;
     }
-    const uint8_t *end = moov + moov_size, *trak = moov, *trak_end = NULL, *stbl = NULL, *stbl_end = NULL;
-    // (the video track: the one whose stsd has an avc1)
-    const uint8_t *entry = NULL, *entry_end = NULL;
-    while ((trak = find_box(trak, end, "trak", &trak_end)) != NULL) {
-        stbl = find_path(trak, trak_end, "mdia/minf/stbl", &stbl_end);
-        const uint8_t *stsd_end, *stsd = stbl ? find_box(stbl, stbl_end, "stsd", &stsd_end) : NULL;
-        if (stsd != NULL && stsd + 8 <= stsd_end && (entry = find_box(stsd + 8, stsd_end, "avc1", &entry_end)) != NULL) {
+    /* (the top level read a box header at a time, to moov, which is read whole) */
+    uint8_t head[16];
+    long at = 0;
+    uint8_t *moov = NULL;
+    size_t moov_size = 0;
+    while (moov == NULL && fseek(f, at, SEEK_SET) == 0 && fread(head, 1, 16, f) >= 8) {
+        uint64_t size = be32(head);
+        if (size == 1) {
+            size = (uint64_t)be32(head + 8) << 32 | be32(head + 12);
+        }
+        if (size < 8) {
             break;
+        }
+        if (memcmp(head + 4, "moov", 4) == 0 && size < 64 * 1024 * 1024) {
+            moov_size = (size_t)size;
+            moov = malloc(moov_size);
+            if (moov == NULL || fseek(f, at, SEEK_SET) != 0 || fread(moov, 1, moov_size, f) != moov_size) {
+                free(moov);
+                moov = NULL;
+                break;
+            }
+        }
+        at += (long)size;
+    }
+    fclose(f);
+    if (moov == NULL) {
+        return 0;
+    }
+    int found = 0;
+    const uint8_t *trak = moov + 8, *moov_end = moov + moov_size, *trak_in, *trak_end;
+    while (!found && find_box(trak, moov_end, "trak", &trak_in, &trak_end) != NULL) {
+        const uint8_t *tkhd_in, *tkhd_end, *mdia_in, *mdia_end, *hdlr_in, *hdlr_end;
+        if (find_box(trak_in, trak_end, "tkhd", &tkhd_in, &tkhd_end) != NULL &&
+            find_box(trak_in, trak_end, "mdia", &mdia_in, &mdia_end) != NULL &&
+            find_box(mdia_in, mdia_end, "hdlr", &hdlr_in, &hdlr_end) != NULL && hdlr_end - hdlr_in >= 12 &&
+            memcmp(hdlr_in + 8, "vide", 4) == 0) {
+            const size_t where = tkhd_in[0] == 1 ? 88 : 76; /* (the version's sizes of its times) */
+            if ((size_t)(tkhd_end - tkhd_in) >= where + 8) {
+                *width = be32(tkhd_in + where) >> 16;
+                *height = be32(tkhd_in + where + 4) >> 16;
+                found = *width != 0 && *height != 0;
+            }
         }
         trak = trak_end;
     }
-    int ok = 0;
-    if (trak == NULL || entry == NULL || entry + 78 > entry_end) {
-        fprintf(stderr, "[movie] %s: no H.264 track\n", movie.name);
-        goto done;
-    }
-    movie.width = (uint32_t)entry[24] << 8 | entry[25];
-    movie.height = (uint32_t)entry[26] << 8 | entry[27];
-    const uint8_t *avcc_end, *avcc = find_box(entry + 78, entry_end, "avcC", &avcc_end);
-    if (avcc == NULL || avcc + 7 > avcc_end) {
-        fprintf(stderr, "[movie] %s: no avcC\n", movie.name);
-        goto done;
-    }
-    movie.length_size = (avcc[4] & 3u) + 1;
-    movie.headers = malloc((size_t)(avcc_end - avcc) * 2 + 64);
-    if (movie.headers == NULL) {
-        goto done;
-    }
-    {
-        const uint8_t *p = avcc + 5;
-        for (int set = 0; set < 2 && p < avcc_end; set++) { // (the SPSs, then the PPSs)
-            const unsigned n = set == 0 ? (*p++ & 31u) : *p++;
-            for (unsigned i = 0; i < n && p + 2 <= avcc_end; i++) {
-                const uint32_t len = (uint32_t)p[0] << 8 | p[1];
-                p += 2;
-                if (p + len > avcc_end) {
-                    break;
-                }
-                static const uint8_t start[4] = {0, 0, 0, 1};
-                memcpy(movie.headers + movie.headers_size, start, 4);
-                memcpy(movie.headers + movie.headers_size + 4, p, len);
-                movie.headers_size += 4 + len;
-                p += len;
-            }
-        }
-    }
-    const uint8_t *stsz_end, *stsz = find_box(stbl, stbl_end, "stsz", &stsz_end);
-    const uint8_t *stsc_end, *stsc = find_box(stbl, stbl_end, "stsc", &stsc_end);
-    const uint8_t *stco_end, *stco = find_box(stbl, stbl_end, "stco", &stco_end);
-    int wide = 0;
-    if (stco == NULL) {
-        stco = find_box(stbl, stbl_end, "co64", &stco_end);
-        wide = 1;
-    }
-    if (stsz == NULL || stsc == NULL || stco == NULL || stsz + 12 > stsz_end || stsc + 8 > stsc_end || stco + 8 > stco_end) {
-        fprintf(stderr, "[movie] %s: no sample tables\n", movie.name);
-        goto done;
-    }
-    const uint32_t same = be32(stsz + 4);
-    movie.count = be32(stsz + 8);
-    if (movie.count == 0 || movie.count > 1000000 || (same == 0 && stsz + 12 + 4ull * movie.count > stsz_end)) {
-        goto done;
-    }
-    movie.samples = calloc(movie.count, sizeof(Sample));
-    if (movie.samples == NULL) {
-        goto done;
-    }
-    for (uint32_t i = 0; i < movie.count; i++) {
-        movie.samples[i].size = same ? same : be32(stsz + 12 + 4 * i);
-        if (movie.samples[i].size > movie.largest) {
-            movie.largest = movie.samples[i].size;
-        }
-    }
-    {
-        const uint32_t chunks = be32(stco + 4), entries = be32(stsc + 4);
-        if (stco + 8 + (wide ? 8ull : 4ull) * chunks > stco_end || stsc + 8 + 12ull * entries > stsc_end) {
-            goto done;
-        }
-        uint32_t sample = 0;
-        for (uint32_t e = 0; e < entries && sample < movie.count; e++) {
-            const uint8_t *r = stsc + 8 + 12 * e;
-            const uint32_t first = be32(r), per = be32(r + 4);
-            const uint32_t last = e + 1 < entries ? be32(r + 12) - 1 : chunks;
-            for (uint32_t c = first; c <= last && c >= 1 && c <= chunks && sample < movie.count; c++) {
-                uint64_t offset = wide ? be64(stco + 8 + 8 * (c - 1)) : be32(stco + 8 + 4 * (c - 1));
-                for (uint32_t k = 0; k < per && sample < movie.count; k++) {
-                    movie.samples[sample].offset = offset;
-                    offset += movie.samples[sample].size;
-                    sample++;
-                }
-            }
-        }
-        if (sample != movie.count) {
-            fprintf(stderr, "[movie] %s: the chunks hold %u of %u samples\n", movie.name, sample, movie.count);
-            goto done;
-        }
-    }
-    ok = 1;
-done:
     free(moov);
-    return ok;
+    return found;
 }
 
-/* ---- Decoding ------------------------------------------------------------------------------------- */
-/* A block of `size` to `unit`, its start on a boundary of `unit` too */
-static SceUID alloc_block(const char *name, SceKernelMemBlockType type, uint32_t size, uint32_t unit, void **at) {
-    size = (size + unit - 1) & ~(unit - 1);
-    SceKernelAllocMemBlockOpt opt;
-    memset(&opt, 0, sizeof(opt));
-    opt.size = sizeof(opt);
-    opt.attr = 4; // (SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT)
-    opt.alignment = unit;
-    SceUID block = sceKernelAllocMemBlock(name, type, size, &opt);
-    if (block < 0) {
-        block = sceKernelAllocMemBlock(name, type, size, NULL);
-    }
-    if (block >= 0) {
-        sceKernelGetMemBlockBase(block, at);
-    }
-    return block;
-}
+/* ---- The player --------------------------------------------------------------------------------- */
+/* (the player's events, as the PS4's: 1 stopped, 2 ready, 3 playing, 4 paused, 5 buffering; 0x20 on, warnings
+   and errors) */
+enum { EVENT_STOP = 1, EVENT_PLAY = 3, EVENT_WARNING = 0x20 };
 
-/* Sample `i` read into the decoder's input with start codes (the SPS and PPS before the first). Its size, or 0. */
-static uint32_t read_sample(uint32_t i) {
-    const Sample *s = &movie.samples[i];
-    uint32_t at = 0;
-    if (i == 0) {
-        memcpy(movie.es, movie.headers, movie.headers_size);
-        at = movie.headers_size;
-    }
-    if (fseek(movie.file, (long)s->offset, SEEK_SET) != 0 || fread(movie.es + at, 1, s->size, movie.file) != s->size) {
-        return 0;
-    }
-    for (uint32_t p = at; p + movie.length_size <= at + s->size;) { // (each NAL's length become a start code)
-        uint32_t len = 0;
-        for (uint32_t b = 0; b < movie.length_size; b++) {
-            len = len << 8 | movie.es[p + b];
-        }
-        if (movie.length_size == 4) {
-            movie.es[p] = movie.es[p + 1] = movie.es[p + 2] = 0;
-            movie.es[p + 3] = 1;
-        } else {
-            return 0; // (only 4-byte lengths, which every encoder writes)
-        }
-        p += 4 + len;
-    }
-    return at + s->size;
-}
+static struct {
+    SceAvPlayerHandle player;
+    volatile int active;  /* the renderer may take its pictures */
+    volatile int stopped; /* the player said it stopped (the file's end) */
+    volatile int playing; /* the player said it plays */
+    volatile int sound_on;
+    pthread_t sound_thread;
+    int sound_up;
+    uint32_t sound_frames, sound_rate; /* (for the log) */
+    unsigned volume; /* the game's, 0 to 0x3FFF */
+    uint32_t shown_w, shown_h; /* the MP4's display size, or 0 */
+    PortVitaMovieFrame frame;
+    int have_frame;
+    char name[32];
+} movie;
 
-/* One sample decoded, or the decoder flushed (`i` past the end): 1 when a picture came out */
-static int decode(uint32_t i, int slot) {
-    SceAvcdecPicture picture;
-    memset(&picture, 0, sizeof(picture));
-    picture.size = sizeof(picture);
-    picture.frame.pixelType = SCE_AVCDEC_PIXELFORMAT_RGBA8888;
-    picture.frame.framePitch = movie.pitch;
-    picture.frame.frameWidth = movie.pitch;
-    picture.frame.frameHeight = (movie.height + 15) & ~15u;
-    picture.frame.opt.rgba.alpha = 0xFF;
-    picture.frame.pPicture[0] = movie.ring + (size_t)slot * PITCH * MAX_H * 4;
-    SceAvcdecPicture *pictures[1] = {&picture};
-    SceAvcdecArrayPicture out;
-    memset(&out, 0, sizeof(out));
-    out.numOfElm = 1;
-    out.pPicture = pictures;
-    SceAvcdecAu au;
-    memset(&au, 0, sizeof(au));
-    au.pts.upper = au.pts.lower = au.dts.upper = au.dts.lower = 0xFFFFFFFFu;
-    if (i < movie.count) {
-        au.es.pBuf = movie.es;
-        au.es.size = read_sample(i);
-        if (au.es.size == 0) {
-            fprintf(stderr, "[movie] %s: sample %u not read\n", movie.name, i);
-            return -1;
-        }
-        au.pts.lower = au.dts.lower = i;
-    }
-    const int err = sceAvcdecDecode(&movie.decoder, &au, &out);
-    if (err < 0) {
-        fprintf(stderr, "[movie] %s: sample %u: sceAvcdecDecode 0x%08x\n", movie.name, i, (unsigned)err);
-        return -1;
-    }
-    return out.numOfOutput > 0;
-}
-
-static void *decode_thread(void *unused) {
+static void on_event(void *unused, int32_t id, int32_t source, void *data) {
     (void)unused;
-    uint32_t i = 0;
-    int flushed = 0;
-    while (!movie.stop) {
-        pthread_mutex_lock(&movie.lock);
-        // (a picture not yet shown, or the GPU's of the last few, is never written)
-        while (!movie.stop && movie.decoded > movie.wanted + RING - 3) {
-            pthread_cond_wait(&movie.moved, &movie.lock);
-        }
-        const int slot = movie.decoded % RING;
-        movie.number[slot] = -1;
-        pthread_mutex_unlock(&movie.lock);
-        if (movie.stop) {
-            break;
-        }
-        int got;
-        if (i < movie.count) {
-            got = decode(i++, slot);
-        } else {
-            if (!flushed) {
-                flushed = 1;
-                sceAvcdecDecodeFlush(&movie.decoder);
-            }
-            got = decode(movie.count, slot);
-            if (got <= 0) {
-                break;
-            }
-        }
-        if (got < 0) {
-            break;
-        }
-        // (KF4_VITA_MOVIE_DUMP=N, a test: picture N as decoded, RGBA, to movie_<NAME>_N.raw in the data folder)
-        static const char *dump = NULL;
-        if (got && (dump = getenv("KF4_VITA_MOVIE_DUMP")) != NULL && atoi(dump) == movie.decoded) {
-            char path[512];
-            snprintf(path, sizeof(path), "%s/movie_%s_%d.raw", port_data_dir(), movie.name, movie.decoded);
-            FILE *f = fopen(path, "wb");
-            if (f != NULL) {
-                fwrite(movie.ring + (size_t)slot * PITCH * MAX_H * 4, 4, (size_t)movie.pitch * movie.height, f);
-                fclose(f);
-            }
-        }
-        if (got) {
-            pthread_mutex_lock(&movie.lock);
-            movie.number[slot] = movie.decoded++;
-            pthread_mutex_unlock(&movie.lock);
-        }
+    (void)data;
+    if (id == EVENT_STOP) {
+        movie.stopped = 1;
+    } else if (id == EVENT_PLAY) {
+        movie.playing = 1;
     }
-    pthread_mutex_lock(&movie.lock);
-    movie.ended = 1;
-    pthread_mutex_unlock(&movie.lock);
-    fprintf(stderr, "[movie] %s: %d pictures decoded of %u\n", movie.name, movie.decoded, movie.count);
+    port_event("movie: %s, the player's event 0x%x (stream %d)", movie.name, (unsigned)id, (int)source);
+}
+
+/* The sound: the player's, put out as it comes on a port of its own (the output's pace is the player's clock's) */
+static void *sound_main(void *unused) {
+    (void)unused;
+    enum { GRAIN = 1024 }; /* (an AAC frame's samples) */
+    const int out = port_options.no_audio ? -1
+                                          : sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, GRAIN, 48000, SCE_AUDIO_OUT_MODE_STEREO);
+    if (!port_options.no_audio && out < 0) {
+        fprintf(stderr, "[movie] no sound output: sceAudioOutOpenPort gave 0x%08x\n", (unsigned)out);
+    }
+    int rate = 48000, channels = 2, gain = -1;
+    while (movie.sound_on) {
+        SceAvPlayerFrameInfo f;
+        memset(&f, 0, sizeof(f));
+        if (!sceAvPlayerGetAudioData(movie.player, &f) || f.pData == NULL) {
+            sceKernelDelayThread(2000);
+            continue;
+        }
+        movie.sound_frames++;
+        movie.sound_rate = f.details.audio.sampleRate;
+        if (out < 0) {
+            continue;
+        }
+        const int new_gain = (int)((long long)port_audio_device_gain() * SCE_AUDIO_OUT_MAX_VOL / 0x10000 * movie.volume / 0x3FFF);
+        if (new_gain != gain) {
+            gain = new_gain;
+            int both[2] = {gain, gain};
+            sceAudioOutSetVolume(out, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, both);
+        }
+        if ((int)f.details.audio.sampleRate != rate || f.details.audio.channelCount != channels) {
+            rate = (int)f.details.audio.sampleRate;
+            channels = f.details.audio.channelCount;
+            sceAudioOutSetConfig(out, GRAIN, rate, channels == 1 ? SCE_AUDIO_OUT_MODE_MONO : SCE_AUDIO_OUT_MODE_STEREO);
+        }
+        sceAudioOutOutput(out, f.pData);
+    }
+    if (out >= 0) {
+        sceAudioOutOutput(out, NULL); /* (what is queued plays out) */
+        sceAudioOutReleasePort(out);
+    }
     return NULL;
 }
 
-static int start_decoder(void) {
-    SceVideodecQueryInitInfoHwAvcdec init;
-    memset(&init, 0, sizeof(init));
-    init.size = sizeof(init);
-    init.horizontal = MAX_W;
-    init.vertical = MAX_H;
-    init.numOfStreams = 1;
-    // (the most reference pictures the library takes: 16, the most H.264 has, is refused; an x264 encode has 5 at
-    // its slow presets)
-    static const uint32_t refs[] = {16, 8, 6, 5, 4};
-    int err = -1;
-    for (unsigned r = 0; r < sizeof(refs) / sizeof(refs[0]) && err < 0; r++) {
-        init.numOfRefFrames = refs[r];
-        err = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init);
+static void close_player(void) {
+    __atomic_store_n(&movie.active, 0, __ATOMIC_RELEASE);
+    if (movie.sound_up) {
+        movie.sound_on = 0;
+        pthread_join(movie.sound_thread, NULL);
+        movie.sound_up = 0;
     }
-    if (err < 0) {
-        fprintf(stderr, "[movie] sceVideodecInitLibrary: 0x%08x\n", (unsigned)err);
-        return 0;
+    if (movie.player != 0) {
+        sceAvPlayerStop(movie.player);
+        sceAvPlayerClose(movie.player);
     }
-    movie.library_up = 1;
-    SceAvcdecQueryDecoderInfo query;
-    memset(&query, 0, sizeof(query));
-    query.horizontal = MAX_W;
-    query.vertical = MAX_H;
-    query.numOfRefFrames = init.numOfRefFrames;
-    SceAvcdecDecoderInfo info;
-    memset(&info, 0, sizeof(info));
-    err = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &query, &info);
-    if (err < 0) {
-        fprintf(stderr, "[movie] sceAvcdecQueryDecoderMemSize: 0x%08x\n", (unsigned)err);
-        return 0;
-    }
-    // (the decoder's memory: the main memory's physically contiguous, else video memory, which the renderer needs more
-    // of with pictures between; on a 1 MB boundary, which
-    // it seems to need: at a 256 KB one it was refused, 0x80620009)
-    static const SceKernelMemBlockType kinds[2] = {SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,
-                                                   SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW};
-    const uint32_t frame_size = (info.frameMemSize + 1024 * 1024 - 1) & ~(1024u * 1024 - 1);
-    err = -1;
-    for (int k = 0; k < 2 && err < 0; k++) {
-        void *frames = NULL;
-        movie.frame_block = alloc_block("kf4-movie-decoder", kinds[k], frame_size, 1024 * 1024, &frames);
-        if (movie.frame_block < 0) {
-            continue;
-        }
-        movie.decoder.frameBuf.pBuf = frames;
-        movie.decoder.frameBuf.size = frame_size;
-        err = sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &movie.decoder, &query);
+    movie.player = 0;
+    movie.have_frame = 0;
+}
+
+/* Starts the player on `file`: 1 when it plays */
+static int open_player(const char *file) {
+    static int module_up;
+    if (!module_up) {
+        int err = sceSysmoduleLoadModule(SCE_SYSMODULE_AVPLAYER);
         if (err < 0) {
-            fprintf(stderr, "[movie] sceAvcdecCreateDecoder: 0x%08x (its memory at %p, %s)\n", (unsigned)err, frames,
-                    k == 0 ? "main memory" : "video memory");
-            sceKernelFreeMemBlock(movie.frame_block);
-            movie.frame_block = -1;
+            fprintf(stderr, "[movie] the system's movie player is not there: 0x%08x\n", (unsigned)err);
+            return 0;
         }
+        module_up = 1;
     }
+    SceAvPlayerInitData init;
+    memset(&init, 0, sizeof(init));
+    init.memoryReplacement.allocate = alloc_main;
+    init.memoryReplacement.deallocate = free_main;
+    init.memoryReplacement.allocateTexture = alloc_gpu;
+    init.memoryReplacement.deallocateTexture = free_gpu;
+    init.eventReplacement.eventCallback = on_event;
+    init.basePriority = 0xA0;
+    init.numOutputVideoFrameBuffers = 4; /* (the one on the screen, one the GPU may still read, and the player's) */
+    init.autoStart = SCE_TRUE;
+    init.debugLevel = 0;
+    gpu_most = gpu_bytes = 0;
+    movie.player = sceAvPlayerInit(&init);
+    if (movie.player == 0 || ((uint32_t)movie.player >> 16) == 0x806A) { /* (a handle is an address: an error is 0x806Axxxx) */
+        fprintf(stderr, "[movie] sceAvPlayerInit: 0x%08x\n", (unsigned)movie.player);
+        movie.player = 0;
+        return 0;
+    }
+    int err = sceAvPlayerAddSource(movie.player, file);
     if (err < 0) {
-        movie.decoder.handle = 0;
+        fprintf(stderr, "[movie] sceAvPlayerAddSource: 0x%08x\n", (unsigned)err);
+        close_player();
         return 0;
     }
-    movie.es_size = movie.largest + movie.headers_size + 64;
-    movie.es_block = alloc_block("kf4-movie-input", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, movie.es_size, 1024 * 1024,
-                                 (void **)&movie.es);
-    const uint32_t ring = PITCH * MAX_H * 4 * RING;
-    movie.ring_block = alloc_block("kf4-movie-pictures", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, ring, 256 * 1024, (void **)&movie.ring);
-    if (movie.ring_block < 0) { // (the main memory's, which the GPU reads too)
-        movie.ring_block = alloc_block("kf4-movie-pictures", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, ring, 1024 * 1024,
-                                       (void **)&movie.ring);
+    /* (up to 3 s for it to start: the file read, its streams found) */
+    for (int waited = 0; !movie.playing && !sceAvPlayerIsActive(movie.player); waited++) {
+        if (movie.stopped || waited >= 300) {
+            fprintf(stderr, "[movie] the player did not start (%s)\n", movie.stopped ? "it stopped" : "in 3 s");
+            close_player();
+            return 0;
+        }
+        sceKernelDelayThread(10000);
     }
-    if (movie.es_block < 0 || movie.ring_block < 0 ||
-        sceGxmMapMemory(movie.ring, (ring + 256 * 1024 - 1) & ~(256u * 1024 - 1), SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE) < 0) {
-        fprintf(stderr, "[movie] no memory for the pictures\n");
-        return 0;
-    }
-    memset(movie.ring, 0, ring);
-    fprintf(stderr, "[movie] %s: %ux%u, %u pictures, %u reference pictures, the decoder's memory %u KB\n", movie.name, movie.width,
-            movie.height, movie.count, (unsigned)init.numOfRefFrames, (unsigned)info.frameMemSize / 1024);
+    movie.sound_on = 1;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 32 * 1024);
+    movie.sound_up = pthread_create(&movie.sound_thread, &attr, sound_main, NULL) == 0;
+    pthread_attr_destroy(&attr);
+    __atomic_store_n(&movie.active, 1, __ATOMIC_RELEASE);
     return 1;
 }
 
 /* ---- What the game calls ------------------------------------------------------------------------- */
-void port_movie_replace_close(void) {
-    if (movie.thread_up) {
-        pthread_mutex_lock(&movie.lock);
-        movie.stop = 1;
-        pthread_cond_broadcast(&movie.moved);
-        pthread_mutex_unlock(&movie.lock);
-        pthread_join(movie.thread, NULL);
-        pthread_mutex_destroy(&movie.lock);
-        pthread_cond_destroy(&movie.moved);
-    }
-    __atomic_store_n(&movie.active, 0, __ATOMIC_RELEASE);
-    // (the renderer may still be drawing a picture of the ring: then it frees it at its next vblank, after the GPU)
-    pthread_mutex_lock(&left_lock);
-    if (__atomic_load_n(&in_gpu, __ATOMIC_ACQUIRE) && movie.ring != NULL) {
-        free_ring(left_block, left_ring); // (an older one's, never drawn since: done long ago)
-        left_block = movie.ring_block;
-        left_ring = movie.ring;
-        movie.ring_block = -1;
-        movie.ring = NULL;
-    }
-    pthread_mutex_unlock(&left_lock);
-    if (movie.decoder.handle != 0) {
-        sceAvcdecDeleteDecoder(&movie.decoder);
-    }
-    if (movie.library_up) {
-        sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC);
-    }
-    free_ring(movie.ring_block, movie.ring);
-    SceUID blocks[2] = {movie.frame_block, movie.es_block};
-    for (int i = 0; i < 2; i++) {
-        if (blocks[i] > 0) {
-            sceKernelFreeMemBlock(blocks[i]);
-        }
-    }
-    if (movie.file != NULL) {
-        fclose(movie.file);
-    }
-    free(movie.samples);
-    free(movie.headers);
+int port_movie_replace_play(const char *path, int (*skip_requested)(void), unsigned volume) {
     memset(&movie, 0, sizeof(movie));
-}
-
-void port_movie_replace_open(const char *path) {
-    port_movie_replace_close();
-    // <NAME>.PSS's name: after the last \, / or :, to the dot
+    /* <NAME>.PSS's name: after the last \, / or :, to the dot */
     const char *base = path;
     for (const char *p = path; *p; p++) {
         if (*p == '\\' || *p == '/' || *p == ':') {
@@ -566,73 +406,81 @@ void port_movie_replace_open(const char *path) {
     snprintf(file, sizeof(file), "movies/%s.mp4", movie.name);
     const char *found = port_mods_find(file);
     if (found == NULL) {
-        return; // (the game's own pictures)
+        return 0; /* (the game's own movie) */
     }
-    movie.file = fopen(found, "rb");
-    movie.frame_block = movie.es_block = movie.ring_block = -1;
-    if (movie.file == NULL || !read_mp4() || movie.width == 0 || movie.height == 0 || movie.width > MAX_W ||
-        movie.height > MAX_H || (movie.pitch = (movie.width + 15) & ~15u, !start_decoder())) {
-        fprintf(stderr, "[movie] %s: the replacement %s is not played; the game's own pictures are\n", movie.name, found);
-        port_movie_replace_close();
-        return;
+    movie.volume = volume > 0x3FFF ? 0x3FFF : volume;
+    if (!display_size(found, &movie.shown_w, &movie.shown_h)) {
+        movie.shown_w = movie.shown_h = 0;
     }
-    for (int i = 0; i < RING; i++) {
-        movie.number[i] = -1;
-    }
-    pthread_mutex_init(&movie.lock, NULL);
-    pthread_cond_init(&movie.moved, NULL);
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 64 * 1024);
-    movie.thread_up = pthread_create(&movie.thread, &attr, decode_thread, NULL) == 0;
-    pthread_attr_destroy(&attr);
-    if (!movie.thread_up) {
-        port_movie_replace_close();
-        return;
-    }
-    __atomic_store_n(&movie.active, 1, __ATOMIC_RELEASE);
-    port_event("movie: %s replaced by %s (the Vita's video hardware)", movie.name, found);
-}
-
-int port_movie_replace_active(void) {
-    return __atomic_load_n(&movie.active, __ATOMIC_ACQUIRE);
-}
-
-void port_movie_replace_showing(const void *picture) {
-    if (!port_movie_replace_active()) {
-        return;
-    }
-    const int number = port_mpeg_picture_number(picture);
-    if (number < 0) {
-        return;
-    }
-    pthread_mutex_lock(&movie.lock);
-    if (number > movie.wanted) {
-        movie.wanted = number;
-        pthread_cond_broadcast(&movie.moved);
-    }
-    pthread_mutex_unlock(&movie.lock);
-}
-
-int port_vita_movie_frame(PortVitaMovieFrame *frame) {
-    if (!port_movie_replace_active()) {
+    if (!open_player(found)) {
+        fprintf(stderr, "[movie] %s: the replacement %s is not played; the game's own movie is\n", movie.name, found);
         return 0;
     }
-    pthread_mutex_lock(&movie.lock);
-    // the wanted picture, or the latest before it when the decoder is behind
-    int best = -1;
-    for (int i = 0; i < RING; i++) {
-        if (movie.number[i] >= 0 && movie.number[i] <= movie.wanted && (best < 0 || movie.number[i] > movie.number[best])) {
-            best = i;
+    port_event("movie: %s replaced by %s (the Vita's movie player)", movie.name, found);
+    /* A vblank at a time to the file's end (the game's display goes on, and the renderer shows the pictures); START
+       ends it where the game lets it, from the start (the game's player waits for its eleventh picture, which it has
+       decoded a moment after it starts; the game reads START as a press, so one held from the menu does not count) */
+    int skipped = 0;
+    uint32_t vblanks = 0;
+    while (!movie.stopped && sceAvPlayerIsActive(movie.player)) {
+        if (skip_requested != NULL && skip_requested()) {
+            skipped = 1;
+            break;
+        }
+        sceGsSyncV(0);
+        vblanks++;
+    }
+    close_player();
+    fprintf(stderr, "[movie] %s: %u pictures shown in %u vblanks and %u sound frames of %u Hz, %s; the player's video memory at "
+                    "most %u KB\n",
+            movie.name, (unsigned)movie.frame.number, (unsigned)vblanks, (unsigned)movie.sound_frames, (unsigned)movie.sound_rate,
+            skipped ? "skipped" : "to its end", (unsigned)(gpu_most / 1024));
+    return 1;
+}
+
+/* The renderer, at each vblank: the player's newest picture */
+int port_vita_movie_frame(PortVitaMovieFrame *frame) {
+    if (!__atomic_load_n(&movie.active, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
+    SceAvPlayerFrameInfo f;
+    memset(&f, 0, sizeof(f));
+    if (sceAvPlayerGetVideoData(movie.player, &f) && f.pData != NULL) {
+        const uint32_t w = f.details.video.width, h = f.details.video.height;
+        movie.frame.pixels = f.pData;
+        movie.frame.pitch = (w + 15) & ~15u;
+        movie.frame.rows = (h + 15) & ~15u;
+        /* (the display size, where it is the picture less its padding; else, as an anamorphic picture's, only its
+           shape) */
+        const int cropped = movie.shown_w <= w && movie.shown_w + 16 > w && movie.shown_h <= h && movie.shown_h + 16 > h;
+        movie.frame.width = cropped ? movie.shown_w : w;
+        movie.frame.height = cropped ? movie.shown_h : h;
+        movie.frame.shape = movie.shown_w != 0 ? (float)movie.shown_w / (float)movie.shown_h : (float)w / (float)h;
+        movie.frame.number++;
+        movie.have_frame = 1;
+        /* (KF4_VITA_MOVIE_DUMP=N, a test: picture N as the player gave it, YUV 4:2:0, to movie_<NAME>_N.yuv in the
+           data folder; copied first, as a file is not written from video memory) */
+        const char *dump = getenv("KF4_VITA_MOVIE_DUMP");
+        if (dump != NULL && (uint32_t)atoi(dump) == movie.frame.number) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/movie_%s_%u.yuv", port_data_dir(), movie.name, (unsigned)movie.frame.number);
+            const size_t size = (size_t)movie.frame.pitch * movie.frame.rows * 3 / 2;
+            uint8_t *copy = malloc(size);
+            FILE *d = copy != NULL ? fopen(path, "wb") : NULL;
+            if (d != NULL) {
+                memcpy(copy, f.pData, size);
+                fwrite(copy, 1, size, d);
+                fclose(d);
+            }
+            free(copy);
+            fprintf(stderr, "[movie] picture %u: %ux%u (%ux%u in memory, shown %.3f wide to high), at %llu ms\n",
+                    (unsigned)movie.frame.number, (unsigned)movie.frame.width, (unsigned)movie.frame.height, (unsigned)w,
+                    (unsigned)h, (double)movie.frame.shape, (unsigned long long)f.timeStamp);
         }
     }
-    if (best >= 0) {
-        frame->pixels = movie.ring + (size_t)best * PITCH * MAX_H * 4;
-        frame->width = movie.width;
-        frame->height = movie.height;
-        frame->pitch = movie.pitch;
-        frame->number = (uint32_t)movie.number[best];
+    if (!movie.have_frame) {
+        return 0;
     }
-    pthread_mutex_unlock(&movie.lock);
-    return best >= 0;
+    *frame = movie.frame;
+    return 1;
 }

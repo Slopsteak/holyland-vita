@@ -250,7 +250,7 @@ index 9632089b07a8631adfbaad8c3b7755ccc0d01f47..8da8ce93b63513c623713215f4f37f9b
      sprite.prim = 0x156;
      sprite.rgba[3] = sprite.rgba[2] = sprite.rgba[1] = sprite.rgba[0] = 0x80;
 diff --git a/src/game/gfx/movie.c b/src/game/gfx/movie.c
-index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1664fffcf 100644
+index 21ca77cb44b94d7856167204f85a294b52c8d4ab..5ba35853301831ff1187fcf0e6e526b188a6a185 100644
 --- a/src/game/gfx/movie.c
 +++ b/src/game/gfx/movie.c
 @@ -5,36 +5,26 @@
@@ -445,7 +445,19 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
          return -1;
      }
      movie_thread.video_mode = video_mode;
-@@ -295,7 +282,7 @@ static int Movie_PlayLoop(MovieVideoDecoder *decoder, MovieReadBuffer *read_buff
+@@ -246,7 +233,10 @@ int Movie_Play(char *path, u32 heap, u32 heap_size, int (*skip_requested)(void),
+         volume = 0x3FFF;
+     }
+     movie_thread.volume = volume;
+-    Movie_PlayFile(path, skip_requested);
++    /* PC: a mod's replacement plays instead, its own picture and sound, to its own end (libmpeg.h; a PS Vita's) */
++    if (!port_movie_replace_play(path, skip_requested, volume)) {
++        Movie_PlayFile(path, skip_requested);
++    }
+     MovieDisplay_Delete(&movie_thread.display);
+     return 0;
+ }
+@@ -295,7 +285,7 @@ static int Movie_PlayLoop(MovieVideoDecoder *decoder, MovieReadBuffer *read_buff
          get_size = MovieReadBuf_BeginGet(read_buffer, &get_src);
          if (get_size > 0) {
              proceeded =
@@ -454,7 +466,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
              MovieReadBuf_EndGet(read_buffer, proceeded);
              write_rest -= proceeded;
          }
-@@ -327,7 +314,7 @@ static void Movie_Yield(void) {
+@@ -327,7 +317,7 @@ static void Movie_Yield(void) {
  
  /* TRUE when enough sound is buffered to start, or the movie has no sound (isAudioOK). */
  static int Movie_IsAudioReady(void) {
@@ -463,7 +475,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
  }
  
  /* Sets up everything a movie needs: the DMA controller, the read ring, the video and sound decoders and their
-@@ -342,24 +329,30 @@ static void Movie_Setup(char *path) {
+@@ -342,24 +332,29 @@ static void Movie_Setup(char *path) {
      MovieReadBuf_Init(MOVIE_READ_BUFFER(&movie_thread));
      MovieVideo_Init(&movie_decoder, movie_thread.mpeg_work, 0x13B800, movie_thread.stream_data, movie_thread.stream_tags,
                      0x80, movie_thread.time_stamps, 0x280);
@@ -472,7 +484,6 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
 +    while (!MovieFile_Open(&movie_thread.file, path)) {
 +        printf("Can't Open file %s\n", path);
 +    }
-+    port_movie_replace_open(path); /* PC: a mod's replacement, on a PS Vita's video hardware (libmpeg.h) */
 +    movie_audio_preloaded = movie_has_sound_stream != 0 && movie_thread.file.is_cd_stream &&
 +                            port_movie_audio_load(movie_thread.file.lsn, movie_thread.file.size);
      MovieVideo_SetStream(&movie_decoder, 0, 0, (sceMpegCallback)Movie_VideoCallback, MOVIE_READ_BUFFER(&movie_thread));
@@ -500,7 +511,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      thread_param.option = 0;
      movie_thread.idle_thread = CreateThread(&thread_param);
      StartThread(movie_thread.idle_thread, NULL);
-@@ -367,13 +360,10 @@ static void Movie_Setup(char *path) {
+@@ -367,13 +362,10 @@ static void Movie_Setup(char *path) {
      thread_param.stack = movie_thread.decode_stack;
      thread_param.stackSize = 0x4000;
      thread_param.initPriority = 1;
@@ -515,17 +526,16 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      movie_decoder.intc_handler = AddIntcHandler(2, Movie_VblankHandler, 0);
      EnableIntc(2);
      movie_decoder.dmac_handler = AddDmacHandler(2, (int (*)(int))Movie_GifDmaHandler, 0);
-@@ -382,7 +372,8 @@ static void Movie_Setup(char *path) {
+@@ -382,7 +374,7 @@ static void Movie_Setup(char *path) {
  
  /* Frees what Movie_Setup set up: the threads, the handlers, the decoder, the sound buffers and the file. */
  static void Movie_Shutdown(void) {
 -    MovieReadBuf_Delete((MovieReadBuffer *)movie_thread.read_buffer);
-+    port_movie_replace_close(); /* PC */
 +    MovieReadBuf_Delete(movie_thread.read_buffer);
      MovieOut_Delete(&movie_out_buffer);
      TerminateThread(movie_thread.decode_thread);
      DeleteThread(movie_thread.decode_thread);
-@@ -393,6 +384,10 @@ static void Movie_Shutdown(void) {
+@@ -393,6 +385,10 @@ static void Movie_Shutdown(void) {
      DisableIntc(2);
      RemoveIntcHandler(2, movie_decoder.intc_handler);
      MovieVideo_Delete(&movie_decoder);
@@ -536,7 +546,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      MovieAudio_Delete(&movie_audio);
      MovieFile_Close(&movie_thread.file);
  }
-@@ -413,7 +408,7 @@ static void Movie_DebugPrint(char *message) {
+@@ -413,7 +409,7 @@ static void Movie_DebugPrint(char *message) {
  static int Movie_VideoCallback(sceMpeg *mpeg, MovieStreamCallbackData *stream_data, MovieReadBuffer *read_buffer) {
      u8 *first_src = stream_data->data;
      u8 *second_src = read_buffer->data;
@@ -545,7 +555,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      int second_src_size;
      u8 *first_dest;
      int first_dest_size;
-@@ -426,8 +421,8 @@ static int Movie_VideoCallback(sceMpeg *mpeg, MovieStreamCallbackData *stream_da
+@@ -426,8 +422,8 @@ static int Movie_VideoCallback(sceMpeg *mpeg, MovieStreamCallbackData *stream_da
      }
      second_src_size = stream_data->len - first_src_size;
      MovieVideo_BeginPut(&movie_decoder, &first_dest, &first_dest_size, &second_dest, &second_dest_size);
@@ -556,7 +566,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
                                  first_src_size, second_src, second_src_size);
      if (copied > 0) {
          if (!MovieVideo_PutStamp(&movie_decoder, stream_data->pts, stream_data->dts, first_dest, copied)) {
-@@ -460,7 +455,7 @@ static int Movie_AudioCallback(sceMpeg *mpeg, MovieStreamCallbackData *stream_da
+@@ -460,7 +456,7 @@ static int Movie_AudioCallback(sceMpeg *mpeg, MovieStreamCallbackData *stream_da
      if (first_src >= end) {
          first_src -= ring_size;
      }
@@ -565,7 +575,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      first_src_size = (remaining < first_src_size) ? remaining : first_src_size;
      second_src_size = remaining - first_src_size;
      MovieAudio_BeginPut(&movie_audio, &first_dest, &first_dest_size, &second_dest, &second_dest_size);
-@@ -572,7 +567,7 @@ static int MovieAudio_Init(MovieAudio *audio, u8 *data, int size, int iop_buffer
+@@ -572,7 +568,7 @@ static int MovieAudio_Init(MovieAudio *audio, u8 *data, int size, int iop_buffer
          return 0;
      }
      memset(movie_audio_zero_buffer, 0, 0x800);
@@ -574,7 +584,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      MovieAudio_SetMasterVolume(movie_thread.volume);
      return 1;
  }
-@@ -742,13 +737,13 @@ static int MovieAudio_SendToIop(MovieAudio *audio) {
+@@ -742,13 +738,13 @@ static int MovieAudio_SendToIop(MovieAudio *audio) {
      first_src = audio->data + (audio->put - audio->count + audio->size) % audio->size;
      second_src = audio->data;
      whole_count = (audio->count / 1024) * 1024;
@@ -590,7 +600,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
                                         first_src, first_src_size, second_src, second_src_size);
      }
      audio->count -= sent;
-@@ -783,7 +778,7 @@ static void MovieAudio_GetIopSpace(int *first, int *first_size, int *second, int
+@@ -783,7 +779,7 @@ static void MovieAudio_GetIopSpace(int *first, int *first_size, int *second, int
  
  /* Sends two source stretches to two stretches of IOP memory, as one stream, dropping what does not fit; returns
     the bytes sent (the SDK sample's sendToIOP2area). */
@@ -599,7 +609,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
                                     u8 *first_src, int first_src_size, u8 *second_src, int second_src_size) {
      if (first_dest_size + second_dest_size < first_src_size + second_src_size) {
          int excess = (first_src_size + second_src_size) - (first_dest_size + second_dest_size);
-@@ -813,8 +808,8 @@ static int MovieAudio_SendTwoAreas(u8 *first_dest, int first_dest_size, u8 *seco
+@@ -813,8 +809,8 @@ static int MovieAudio_SendTwoAreas(u8 *first_dest, int first_dest_size, u8 *seco
  
  /* Copies size bytes to IOP memory with sceSifSetDma and waits for the transfer (the SDK sample's sendToIOP);
     returns size. */
@@ -610,7 +620,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      int dma_id;
  
      if (size <= 0) {
-@@ -823,7 +818,7 @@ static int Movie_SendToIop(void *dest, void *src, int size) {
+@@ -823,7 +819,7 @@ static int Movie_SendToIop(void *dest, void *src, int size) {
      dma.data = src;
      dma.addr = dest;
      dma.size = size;
@@ -619,7 +629,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      FlushCache(0);
      dma_id = sceSifSetDma(&dma, 1);
      do {
-@@ -849,10 +844,10 @@ static void MovieAudio_SetInputVolume(int volume) {
+@@ -849,10 +845,10 @@ static void MovieAudio_SetInputVolume(int volume) {
  
  /* Block index of a DMA address in the stream ring; the tag after the last block counts as 0 (getFIFOindex). */
  static int MovieStream_GetBlockIndex(MovieStreamBuffer *stream, u32 address) {
@@ -632,7 +642,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
  }
  
  /* Writes D3_CHCR with the DMA controller held (setD3_CHCR). */
-@@ -886,7 +881,7 @@ static int MovieStream_Init(MovieStreamBuffer *stream, u8 *data, MovieDmaTag *ta
+@@ -886,7 +882,7 @@ static int MovieStream_Init(MovieStreamBuffer *stream, u8 *data, MovieDmaTag *ta
      int i;
  
      stream->data = data;
@@ -641,7 +651,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      stream->block_count = block_count;
      stream->data_size = block_count * 0x800;
      stream->dma_start = 0;
-@@ -908,12 +903,12 @@ static int MovieStream_Init(MovieStreamBuffer *stream, u8 *data, MovieDmaTag *ta
+@@ -908,12 +904,12 @@ static int MovieStream_Init(MovieStreamBuffer *stream, u8 *data, MovieDmaTag *ta
      sema_param.maxCount = 1;
      stream->sema = CreateSema(&sema_param);
      for (i = 0; i < stream->block_count; i++) {
@@ -658,7 +668,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      Movie_SetD4Chcr(D_CHCR_DIR_FROM_MEMORY | D_CHCR_MOD_CHAIN);
      return TRUE;
  }
-@@ -932,12 +927,12 @@ static int MovieStream_Reset(MovieStreamBuffer *stream) {
+@@ -932,12 +928,12 @@ static int MovieStream_Reset(MovieStreamBuffer *stream) {
      stream->saved.d4_qwc = 0;
      stream->saved.d4_chcr = 0;
      for (i = 0; i < stream->block_count; i++) {
@@ -675,7 +685,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      Movie_SetD4Chcr(D_CHCR_DIR_FROM_MEMORY | D_CHCR_MOD_CHAIN);
      return TRUE;
  }
-@@ -1007,13 +1002,13 @@ static int MovieStream_AddDma(MovieStreamBuffer *stream) {
+@@ -1007,13 +1003,13 @@ static int MovieStream_AddDma(MovieStreamBuffer *stream) {
      if (read_count > 0) {
          /* the tag that ended the chain becomes an ordinary one */
          last = (stream->dma_start + stream->dma_count - 1 + stream->block_count) % stream->block_count;
@@ -691,7 +701,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
          index = (index + 1) % stream->block_count;
      }
      stream->dma_count += read_count;
-@@ -1065,12 +1060,12 @@ static int MovieStream_RestartDma(MovieStreamBuffer *stream) {
+@@ -1065,12 +1061,12 @@ static int MovieStream_RestartDma(MovieStreamBuffer *stream) {
      s32 index_next;
  
      WaitSema(stream->sema);
@@ -709,7 +719,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
                       ? 0
                       : 3;
          d4_chcr_next = (stream->saved.d4_chcr & 0x0FFFFFFF) | (tag_id << 28) | D_CHCR_STR;
-@@ -1082,10 +1077,10 @@ static int MovieStream_RestartDma(MovieStreamBuffer *stream) {
+@@ -1082,10 +1078,10 @@ static int MovieStream_RestartDma(MovieStreamBuffer *stream) {
          index = MovieStream_GetBlockIndex(stream, stream->saved.d4_madr);
          index_next = MovieStream_GetBlockIndex(stream, d4_madr_next);
          if (index != index_next) {
@@ -724,7 +734,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
                           ? 0
                           : 3;
              d4_chcr_next = (stream->saved.d4_chcr & 0x0FFFFFFF) | (tag_id << 28) | D_CHCR_STR;
-@@ -1234,7 +1229,7 @@ static int MovieStream_PutStamp(MovieStreamBuffer *stream, MovieTimeStamp *stamp
+@@ -1234,7 +1230,7 @@ static int MovieStream_PutStamp(MovieStreamBuffer *stream, MovieTimeStamp *stamp
      if (stream->stamp_count < stream->stamp_capacity) {
          MovieStream_TrimStamps(stream, stamp);
          is_queued = TRUE;
@@ -733,7 +743,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
          slot->pos = stamp->pos;
          slot->pts = stamp->pts;
          stream->stamps[stream->stamp_write].len = stamp->len;
-@@ -1265,7 +1260,7 @@ static int MovieStream_GetStamp(MovieStreamBuffer *stream, MovieTimeStamp *stamp
+@@ -1265,7 +1261,7 @@ static int MovieStream_GetStamp(MovieStreamBuffer *stream, MovieTimeStamp *stamp
      WaitSema(stream->sema);
      stamp_out->pts = -1;
      stamp_out->dts = -1;
@@ -742,7 +752,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      stamp_count = stream->stamp_count;
      stamp_write = stream->stamp_write;
      if (stamp_count > 0) {
-@@ -1308,7 +1303,8 @@ static int MovieVideo_Init(MovieVideoDecoder *decoder, u8 *work_area, int work_a
+@@ -1308,7 +1304,8 @@ static int MovieVideo_Init(MovieVideoDecoder *decoder, u8 *work_area, int work_a
  
  /* Calls sceMpegSetDecodeMode with whatever the argument registers hold (videoDecSetDecodeMode); nothing calls it. */
  void MovieVideo_SetDecodeMode(void) {
@@ -752,7 +762,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
  }
  
  /* Registers the callback that receives one elementary stream of the movie (videoDecSetStream). */
-@@ -1368,7 +1364,7 @@ static int MovieVideo_PutStamp(MovieVideoDecoder *decoder, s64 pts, s64 dts, u8
+@@ -1368,7 +1365,7 @@ static int MovieVideo_PutStamp(MovieVideoDecoder *decoder, s64 pts, s64 dts, u8
  
      stamp.pts = pts;
      stamp.dts = dts;
@@ -761,7 +771,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      stamp.len = len;
      return MovieStream_PutStamp(&movie_decoder.stream, &stamp); // match: the global buffer, not the decoder's own (the same one)
  }
-@@ -1406,8 +1402,8 @@ static int MovieVideo_Flush(MovieVideoDecoder *decoder) {
+@@ -1406,8 +1403,8 @@ static int MovieVideo_Flush(MovieVideoDecoder *decoder) {
      if (first_size + second_size < 4) {
          return 0;
      }
@@ -772,7 +782,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
                                       NULL, 0);
      MovieVideo_EndPut(&movie_decoder, copied);
      MovieStream_Flush(&decoder->stream);
-@@ -1429,6 +1425,7 @@ static void MovieVideo_Main(MovieVideoDecoder *decoder) {
+@@ -1429,6 +1426,7 @@ static void MovieVideo_Main(MovieVideoDecoder *decoder) {
      MovieOut_Reset(&movie_out_buffer);
      MovieVideo_DecodeAll(decoder);
      while (movie_out_buffer.count != 0) {
@@ -780,7 +790,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      }
      MovieVideo_SetState(decoder, MOVIE_VIDEO_STATE_ENDED);
  }
-@@ -1447,7 +1444,7 @@ static int MovieVideo_DecodeAll(MovieVideoDecoder *decoder) {
+@@ -1447,7 +1445,7 @@ static int MovieVideo_DecodeAll(MovieVideoDecoder *decoder) {
          while ((picture = MovieOut_GetWriteSlot(&movie_out_buffer)) == NULL) {
              Movie_Yield();
          }
@@ -789,7 +799,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
              Movie_DebugPrint("sceMpegGetPicture() decode error");
          }
          MovieOut_Commit(&movie_out_buffer);
-@@ -1523,7 +1520,9 @@ static int MovieVideo_CopyTwoAreas(u8 *dest0, s32 dest0_size, u8 *dest1, s32 des
+@@ -1523,7 +1521,9 @@ static int MovieVideo_CopyTwoAreas(u8 *dest0, s32 dest0_size, u8 *dest1, s32 des
  
  /* Sends waiting sound to the IOP; returns 0. */
  static int Movie_PumpAudio(void) {
@@ -800,7 +810,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      return 0;
  }
  
-@@ -1586,18 +1585,23 @@ static MovieOutTag *MovieOut_GetOldestTag(MovieOutBuffer *buffer) {
+@@ -1586,18 +1586,23 @@ static MovieOutTag *MovieOut_GetOldestTag(MovieOutBuffer *buffer) {
  static void MovieOut_DropOldest(MovieOutBuffer *buffer) {
      if (buffer->count > 0) {
          buffer->count--;
@@ -825,7 +835,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
  
      movie_pictures_enabled = 0;
      movie_picture_vblanks = 0;
-@@ -1612,13 +1616,21 @@ static void MovieDisplay_Init(MovieDisplay *display, s32 screen_x, s32 screen_y,
+@@ -1612,13 +1617,21 @@ static void MovieDisplay_Init(MovieDisplay *display, s32 screen_x, s32 screen_y,
      display->picture_height = picture_height;
      display->frame_base[0] = 0;
      display->screen_y = screen_y;
@@ -851,7 +861,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      packet = GsPacket_AddPrmodecont(packet, 1);
      packet = GsPacket_AddFrame(packet, display->frame_base[0], ROUND_UP(display->width, 64) / 64, 0, 0);
      packet = GsPacket_AddTest(packet, 0, 0, 0, 0, 0, 0, 0, 0);
-@@ -1635,25 +1647,52 @@ static void MovieDisplay_Init(MovieDisplay *display, s32 screen_x, s32 screen_y,
+@@ -1635,25 +1648,52 @@ static void MovieDisplay_Init(MovieDisplay *display, s32 screen_x, s32 screen_y,
  static void MovieDisplay_Delete(MovieDisplay *display) {
  }
  
@@ -911,7 +921,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      if (field == 0) {
          screen_rect[0] = display->screen_x << 4;
          screen_rect[1] = display->screen_y << 4;
-@@ -1673,21 +1712,30 @@ static void MovieDisplay_BuildFieldPackets(MovieDisplay *display, u32 packet_sta
+@@ -1673,21 +1713,30 @@ static void MovieDisplay_BuildFieldPackets(MovieDisplay *display, u32 packet_sta
          texture_rect[3] = picture_height << 4;
      }
      if (field == 0) {
@@ -956,7 +966,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      }
      packet = GsPacket_AddDmaTag(packet, 0, 0, 0, 7, 0, 9);
      packet = GsPacket_AddGifTag(packet, 0xE, 1, 0, 0, 0, 1, 8);
-@@ -1701,7 +1749,7 @@ static void MovieDisplay_BuildFieldPackets(MovieDisplay *display, u32 packet_sta
+@@ -1701,7 +1750,7 @@ static void MovieDisplay_BuildFieldPackets(MovieDisplay *display, u32 packet_sta
  static void MovieDisplay_ShowField(MovieDisplay *display, s32 second) {
      s32 frame_base;
  
@@ -965,7 +975,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
          frame_base = display->frame_base[1];
      } else {
          frame_base = display->frame_base[0];
-@@ -1713,14 +1761,14 @@ static void MovieDisplay_ShowField(MovieDisplay *display, s32 second) {
+@@ -1713,14 +1762,14 @@ static void MovieDisplay_ShowField(MovieDisplay *display, s32 second) {
  /* Fills both fields' frame buffers with one color. */
  static void MovieDisplay_Clear(MovieDisplay *display, u32 color) {
      s32 rect[4];
@@ -983,7 +993,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      packet = GS_PACKET_ADD_SCISSOR_32(packet, 0, display->width, 0, display->height << 1);
      packet = GsPacket_AddColorSprite(packet, rect, color);
      GS_PACKET_ADD_SCISSOR_32(packet, 0, display->width - 1, 0, display->height - 1);
-@@ -1731,7 +1779,7 @@ static void MovieDisplay_Clear(MovieDisplay *display, u32 color) {
+@@ -1731,7 +1780,7 @@ static void MovieDisplay_Clear(MovieDisplay *display, u32 color) {
  }
  
  /* Adds a textured sprite: screen_rect and texture_rect are x, y, width, height. */
@@ -992,7 +1002,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      return GsPacket_AddXyz2(
          GsPacket_AddUv(
              GsPacket_AddXyz2(GsPacket_AddUv(GsPacket_AddPrim(packet, 6, 0, 1, 0, 0, 0, 1, 0, 0), texture_rect[0],
-@@ -1742,7 +1790,7 @@ static int GsPacket_AddTexturedSprite(int packet, s32 *screen_rect, s32 *texture
+@@ -1742,7 +1791,7 @@ static int GsPacket_AddTexturedSprite(int packet, s32 *screen_rect, s32 *texture
  }
  
  /* Adds a sprite of one color over rect (x, y, width, height), color as RGBA bytes. */
@@ -1001,7 +1011,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      return GsPacket_AddXyz2(
          GsPacket_AddRgbaq(GsPacket_AddXyz2(GsPacket_AddPrim(packet, 6, 0, 0, 0, 0, 0, 1, 0, 0), rect[0], rect[1], 0),
                            color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF, color >> 24, 0),
-@@ -1751,44 +1799,44 @@ static int GsPacket_AddColorSprite(int packet, s32 *rect, u32 color) {
+@@ -1751,44 +1800,44 @@ static int GsPacket_AddColorSprite(int packet, s32 *rect, u32 color) {
  
  /* Writes a DMA tag at address packet (one doubleword; the other half of its quadword is left alone). Returns the
     address after the quadword. */
@@ -1054,7 +1064,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      u64 low = ((u64)lcm) | (lod_k << 32);
      u64 middle = (((u64)mxl) << 2) | (((u64)mtba) << 9);
      u64 high = ((((u64)mmin) << 6) | (((u64)mmag) << 5)) | (((u64)lod_l) << 19);
-@@ -1797,7 +1845,7 @@ static int GsPacket_AddTex1(s64 packet, u32 lcm, u32 mxl, u32 mmag, u32 mmin, u3
+@@ -1797,7 +1846,7 @@ static int GsPacket_AddTex1(s64 packet, u32 lcm, u32 mxl, u32 mmag, u32 mmin, u3
  }
  
  /* Adds a TEX0_1: the texture's place, size and format. */
@@ -1063,7 +1073,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
                              u32 tcc, u32 tfx, u32 cbp, u32 cpsm, u32 csm, u32 csa, u32 cld) {
      u64 value;
  
-@@ -1806,18 +1854,18 @@ static int GsPacket_AddTex0(s64 packet, u32 tbp0, u32 tbw, u32 psm, u32 tex_widt
+@@ -1806,18 +1855,18 @@ static int GsPacket_AddTex0(s64 packet, u32 tbp0, u32 tbw, u32 psm, u32 tex_widt
  }
  
  /* Adds a PRIM. */
@@ -1085,7 +1095,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      u64 low = ((u64)blue << 16) | ((u64)green << 8);
      u64 high = red | (q_value << 32);
  
-@@ -1825,12 +1873,12 @@ static int GsPacket_AddRgbaq(s64 packet, u32 red, u32 green, u32 blue, u32 alpha
+@@ -1825,12 +1874,12 @@ static int GsPacket_AddRgbaq(s64 packet, u32 red, u32 green, u32 blue, u32 alpha
  }
  
  /* Adds an XYZ2: a vertex, which draws. */
@@ -1100,7 +1110,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      u64 low = fbp | (fbmsk << 32);
      u64 high = ((u64)psm << 24) | ((u64)fbw << 16);
  
-@@ -1838,13 +1886,13 @@ static int GsPacket_AddFrame(s64 packet, u32 fbp, u32 fbw, u32 psm, u64 fbmsk) {
+@@ -1838,13 +1887,13 @@ static int GsPacket_AddFrame(s64 packet, u32 fbp, u32 fbw, u32 psm, u64 fbmsk) {
  }
  
  /* Adds a TEST_1: alpha, destination alpha and depth tests. */
@@ -1116,7 +1126,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      u64 low = scax0 | (scay1 << 48);
      u64 high = ((u64)scay0 << 32) | ((u64)scax1 << 16);
  
-@@ -1852,22 +1900,22 @@ static int GsPacket_AddScissor(s64 packet, u32 scax0, u32 scax1, u32 scay0, u64
+@@ -1852,22 +1901,22 @@ static int GsPacket_AddScissor(s64 packet, u32 scax0, u32 scax1, u32 scay0, u64
  }
  
  /* Adds an XYOFFSET_1. */
@@ -1143,7 +1153,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      u64 low = ((wms << 32) >> 32) | (maxv << 34);
      u64 middle = ((maxu << 32) >> 18) | ((minu << 32) >> 28);
      u64 high = ((wmt << 32) >> 30) | ((minv << 32) >> 8);
-@@ -1876,22 +1924,22 @@ static int GsPacket_AddClamp(s64 packet, u64 wms, u64 wmt, u64 minu, u64 maxu, u
+@@ -1876,22 +1925,22 @@ static int GsPacket_AddClamp(s64 packet, u64 wms, u64 wmt, u64 minu, u64 maxu, u
  }
  
  /* Adds a BITBLTBUF: destination buffer of a transfer. */
@@ -1170,7 +1180,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      return GsPacket_AddReg(packet, GS_REG_TRXDIR, (u64)direction);
  }
  
-@@ -1900,8 +1948,8 @@ static const char field_names[] = "EVEN\0ODD ";
+@@ -1900,8 +1949,8 @@ static const char field_names[] = "EVEN\0ODD ";
  static const char vblank_format[] = "GS_CSR=%s vbct=%d isvb%d\n";
  
  /* Starts the GIF DMA channel on a chain of packets. */
@@ -1181,7 +1191,7 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
      *D2_QWC = 0;
      *D2_CHCR = D_CHCR_STR | D_CHCR_DIR_FROM_MEMORY | D_CHCR_MOD_CHAIN;
  }
-@@ -1919,24 +1967,32 @@ static int Movie_VblankHandler(int cause) {
+@@ -1919,24 +1968,31 @@ static int Movie_VblankHandler(int cause) {
              tag = MovieOut_GetOldestTag(&movie_out_buffer);
              if (tag == NULL) {
                  movie_idle_vblanks++;
@@ -1203,7 +1213,6 @@ index 21ca77cb44b94d7856167204f85a294b52c8d4ab..822a8873c113f77aeb162f6cdc5b3bb1
 +                }
                  MovieDisplay_ShowField(&movie_thread.display, 1);
 -                Movie_SendGifChain((u32)tag->field_packets[0]);
-+                port_movie_replace_showing(movie_out_buffer.data + (tag - movie_out_buffer.tag)); /* PC */
 +                Movie_SendGifChain(tag->field_packets[0]);
                  tag->status = MOVIE_OUT_STATUS_SHOWN_EVEN;
              } else if (movie_start_field != 0 && tag->status == MOVIE_OUT_STATUS_SHOWN_EVEN) {

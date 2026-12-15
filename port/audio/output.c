@@ -115,7 +115,6 @@ static pthread_t vita_thread;
 static int vita_thread_started;
 static volatile int vita_stop;
 static int vita_port = -1; /* the sound output's port; -1: no output, the thread keeps time by the clock */
-static int vita_silent;    /* KF4_VITA_AUDIO_SILENT=1: the output is opened and paces the thread, and gets silence */
 static uint64_t vita_sent; /* the frames the thread made, and the time it ran: printed at the end */
 static double vita_seconds;
 /* How late its buffers were: one is due when the one before it has played (its length after the output took it, or
@@ -151,6 +150,19 @@ static void wav_header(uint8_t header[44], uint32_t frames) {
 /* ---- The player's volume -------------------------------------------------------------------------- */
 void port_audio_set_volume(float gain) {
     device_gain = gain <= 0.0f ? 0 : gain >= 1.0f ? 0x10000 : (int32_t)(gain * 65536.0f + 0.5f);
+}
+
+#ifdef __vita__
+static int vita_silent; /* KF4_VITA_AUDIO_SILENT=1: the output is opened and paces the thread, and gets silence */
+#endif
+
+int port_audio_device_gain(void) {
+#ifdef __vita__
+    if (vita_silent) {
+        return 0;
+    }
+#endif
+    return port_options.no_audio ? 0 : device_gain;
 }
 
 #if defined(KF4_HAVE_SDL) || defined(__vita__)

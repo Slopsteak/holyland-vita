@@ -8,10 +8,11 @@ extern "C" {
 #endif
 
 typedef struct {
-    const void *pixels;     /* RGBA, in the GPU's memory */
-    uint32_t width, height; /* the picture's */
-    uint32_t pitch;         /* pixels a row */
-    uint32_t number;        /* which of the movie's pictures it is */
+    const void *pixels;     /* YUV 4:2:0, the Y plane then the U and V pixels in pairs, in the GPU's memory */
+    uint32_t width, height; /* the picture's, without the decoder's padding to whole macroblocks */
+    uint32_t pitch, rows;   /* in memory: pixels a row, and rows (padded to 16) */
+    float shape;            /* width over height as shown (the MP4's display size: its pixels may not be square) */
+    uint32_t number;        /* how many pictures the player has given so far, this one the last */
 } PortVitaMovieFrame;
 
 /* 1 while a replacement plays and has a picture to show in place of the game's, with it in *frame */

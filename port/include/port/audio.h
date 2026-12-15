@@ -35,6 +35,9 @@ int port_audio_device_clock(void);
 /* The player's volume, 0 to 1 (the settings overlay): scales what the sound device plays, not the
    sound the game makes, nor --audio-dump */
 void port_audio_set_volume(float gain);
+/* That volume as the sound device gets it: 0 to 0x10000 (0 when the output is silent: --no-audio, or on a PS Vita
+   KF4_VITA_AUDIO_SILENT) */
+int port_audio_device_gain(void);
 /* The lock over the SPU2, libsd and the driver, taken by the game's calls and by the audio thread */
 void port_audio_lock(void);
 void port_audio_unlock(void);

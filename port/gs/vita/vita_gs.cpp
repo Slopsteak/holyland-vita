@@ -94,6 +94,13 @@ constexpr uint32_t SCREEN_W = VITA_GS_WIDTH, SCREEN_H = VITA_GS_HEIGHT, SCREEN_S
 constexpr float GS_W = 640.0f, GS_H = 448.0f; // the game's frame
 constexpr float VIEW_W = 726.0f;              // the frame's 4:3 on a screen 544 down
 constexpr int SCREENS = 3;
+// The sizes a frame can be drawn at (dynamic resolution: docs/port/VITA.md, "Dynamic resolution"): the whole screen, or
+// one of the smaller pictures the Vita's display scales up to it itself, at no cost to the chip
+struct ScreenSize {
+    uint32_t w, h;
+};
+constexpr ScreenSize SIZES[] = {{960, 544}, {720, 408}, {640, 368}};
+constexpr int NSIZES = 3;
 // (the buffers drawn into: the screens, then those the game draws into to read as textures, the last a copy of a
 // frame for a draw that reads the frame it is drawn into)
 constexpr int SURFACES = SCREENS + 9, SNAPSHOT = SURFACES - 1;
@@ -129,6 +136,7 @@ enum : uint32_t {
     T_STENCIL_FUNC, // | func << 8 | fail << 12 | zfail << 16 | zpass << 20
     T_DEPTH,        // | func << 8 | write << 31
     T_DRAW,         // the indices, their count
+    T_SPLIT,        // the world's end (dynamic resolution): what follows is drawn at the whole size, over the world scaled up
     T_MOVE,         // | flags: the VertexProgram, the camera's index, gw, gh, ofx, ofy, zmax, the vertex matrix (two
                     // with T_MOVE_SKIN): the uniforms just set are for this frame's camera
 };
@@ -802,6 +810,8 @@ struct Screen {
     SceGxmSyncObject *sync = nullptr;
     uint32_t fbp = 0xFFFFFFFFu;
     bool drawn = false; // a scene ended on it since it was last put on the screen
+    int size = 0;       // (a buffer of a screen's size) the size (SIZES) its surface is set to and its picture drawn at
+    int world = 0;      // (a screen, a picture between) the size its world was drawn at
     uint64_t used = 0;
     // The rest is for a buffer read as a texture as well: a screen, or one of the others the game draws into
     // (Renderer::surface_of: a scrolling texture's, the water's reflection, a frame's copy)
@@ -856,6 +866,9 @@ struct DisplayData {
     uint32_t serial;                   // ... and the buffer's last scene's
     int before;                        // the buffer this one takes the screen from (on_screen's index); -1: not counted
     uint32_t vblank;                   // the game's vblank it was put on the screen at
+    int size;                          // the size it was drawn at (SIZES)
+    int world;                         // the size its world was drawn at
+    int vblanks;                       // its time on the screen: 1 with pictures between, 2 while they rest
 };
 
 // Each frame on the screen for as many of its vblanks as it was the game's: two, at 30 a second. The chip is done with a
@@ -1127,10 +1140,99 @@ int watch_thread(SceSize, void *) {
     return 0;
 }
 
+// Dynamic resolution (docs/port/VITA.md, "Dynamic resolution"): the size the frames' worlds are drawn at, chosen from
+// how many pictures the chip was late with in each second (with pictures between: --frame-rate 60), by the display's
+// thread, and read by the renderer as each frame begins. KF4_VITA_DYNRES=0: always the whole size; KF4_VITA_SIZE=0, 1 or 2: always that size (SIZES), a test.
+std::atomic<int> dynres_want{0};
+std::atomic<uint64_t> dynres_steps_down{0}, dynres_steps_up{0}, dynres_pictures[NSIZES], dynres_busy_permille{0}, dynres_late_total{0};
+
+struct DynRes {
+    int pictures = 0, late = 0, resting = 0, windows_calm = 0, windows_since_up = -1;
+    int hold = 5; // (calm seconds before a bigger size is tried; twice as long after each try that was too much)
+
+    // A picture about to go on the screen, all of it drawn or being drawn (it is queued once its last scene is ended):
+    // how long the chip still took, from the picture before's turn on the screen. Late when that left it under 4 ms of
+    // its vblank, or of its two while the pictures between rest: the chip, and nothing else, is what holds it back.
+    void seen(uint64_t waited_us, int vblanks) {
+        static const bool on = !getenv("KF4_VITA_SIZE") && (!getenv("KF4_VITA_DYNRES") || atoi(getenv("KF4_VITA_DYNRES")) != 0);
+        const bool late_now = waited_us + 4000 > uint64_t(16683 * vblanks);
+        late += late_now;
+        dynres_late_total.fetch_add(late_now, std::memory_order_relaxed);
+        if (!on) {
+            late = 0;
+            return;
+        }
+        resting += vblanks > 1;
+        if (++pictures < 60) {
+            return;
+        }
+        int want = dynres_want.load(std::memory_order_relaxed);
+        dynres_busy_permille.store(uint64_t(late), std::memory_order_relaxed);
+        if (windows_since_up >= 0) {
+            windows_since_up++;
+        }
+        if (late >= 3 && want < NSIZES - 1) {
+            want++;
+            dynres_steps_down.fetch_add(1, std::memory_order_relaxed);
+            if (windows_since_up >= 0 && windows_since_up <= 2) {
+                hold = std::min(hold * 2, 60); // (the size up just tried was too much)
+            }
+            windows_since_up = -1;
+            windows_calm = 0;
+        } else if (late == 0 && resting < pictures / 2 && want > 0 && ++windows_calm >= hold) {
+            want--; // (tried while the pictures between are drawn: then the chip has a vblank for each)
+            dynres_steps_up.fetch_add(1, std::memory_order_relaxed);
+            windows_since_up = 0;
+            windows_calm = 0;
+        } else if (late != 0) {
+            windows_calm = 0;
+        }
+        if (windows_since_up > 10) {
+            hold = 5; // (a size up that held ten seconds: the next try is soon again)
+            windows_since_up = -1;
+        }
+        dynres_want.store(want, std::memory_order_relaxed);
+        pictures = late = resting = 0;
+    }
+} dynres;
+
+// A picture drawn at a smaller size (SIZES[size], in the top left of a buffer SCREEN_STRIDE across) as the whole
+// size's, as the display shows it: scaled up, each pixel of `out` (out_stride pixels across) the four nearest blended
+void upscale(const uint8_t *pixels, int size, uint32_t *out, size_t out_stride) {
+    const uint32_t *in = reinterpret_cast<const uint32_t *>(pixels);
+    const uint32_t w = SIZES[size].w, h = SIZES[size].h;
+    for (uint32_t y = 0; y < SCREEN_H; y++) {
+        const float fy = std::max(0.0f, (float(y) + 0.5f) * float(h) / float(SCREEN_H) - 0.5f);
+        const uint32_t y0 = std::min(uint32_t(fy), h - 1), y1 = std::min(y0 + 1, h - 1);
+        const uint32_t ty = uint32_t((fy - float(y0)) * 256.0f);
+        for (uint32_t x = 0; x < SCREEN_W; x++) {
+            const float fx = std::max(0.0f, (float(x) + 0.5f) * float(w) / float(SCREEN_W) - 0.5f);
+            const uint32_t x0 = std::min(uint32_t(fx), w - 1), x1 = std::min(x0 + 1, w - 1);
+            const uint32_t tx = uint32_t((fx - float(x0)) * 256.0f);
+            const uint32_t a = in[y0 * SCREEN_STRIDE + x0], b = in[y0 * SCREEN_STRIDE + x1];
+            const uint32_t c = in[y1 * SCREEN_STRIDE + x0], d = in[y1 * SCREEN_STRIDE + x1];
+            uint32_t r = 0;
+            for (int k = 0; k < 32; k += 8) {
+                const uint32_t top = ((a >> k & 0xFF) * (256 - tx) + (b >> k & 0xFF) * tx) >> 8;
+                const uint32_t bottom = ((c >> k & 0xFF) * (256 - tx) + (d >> k & 0xFF) * tx) >> 8;
+                r |= ((top * (256 - ty) + bottom * ty) >> 8) << k;
+            }
+            out[size_t(y) * out_stride + x] = r;
+        }
+    }
+}
+
 void display_callback(const void *data) {
     const DisplayData *d = static_cast<const DisplayData *>(data);
+    const uint64_t wait_from = now_us();
     for (int i = 0; d->done && i < 3000 && int32_t(*d->done - d->serial) < 0; i++) {
         sceKernelDelayThread(100); // (its last scene is still being drawn)
+    }
+    if (d->done) {
+        dynres.seen(now_us() - wait_from, d->vblanks);
+    }
+    if (d->world >= 0 && d->world < NSIZES) {
+        dynres_pictures[d->world].fetch_add(1, std::memory_order_relaxed);
     }
     static const bool even = !port_options.fast && (!getenv("KF4_VITA_EVEN") || atoi(getenv("KF4_VITA_EVEN")) != 0);
     if (even) {
@@ -1142,8 +1244,8 @@ void display_callback(const void *data) {
     buffer.base = d->address;
     buffer.pitch = SCREEN_STRIDE;
     buffer.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
-    buffer.width = SCREEN_W;
-    buffer.height = SCREEN_H;
+    buffer.width = SIZES[d->size].w; // (a smaller picture the display scales up to the screen)
+    buffer.height = SIZES[d->size].h;
     sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
     // (the screen takes the buffer at its next vblank, not now, and the one before is drawn into again as soon as this
     // returns: without the wait the next frame was drawn over the one still shown, for up to a vblank. How much of it
@@ -1500,6 +1602,7 @@ struct Kept {
 
 struct Counts {
     uint64_t redrawn = 0; // (frames shown that were drawn into the buffer on the screen: vsync)
+    uint64_t world_scaled = 0; // (dynamic resolution: worlds drawn smaller scaled up into their frames)
     uint64_t scenes = 0, shown = 0, draws = 0, runs = 0, triangles = 0, prim_batches = 0, prims = 0;
     uint64_t meshes = 0, mesh_bytes = 0, meshes_refused = 0, textures = 0, texture_bytes = 0, palettes = 0, resets = 0;
     uint64_t cld[8] = {}, clut_unnamed = 0, uploads_unnamed = 0;
@@ -1511,6 +1614,7 @@ struct Counts {
     uint64_t self_products = 0, self_products_none = 0; // (add_primitive: the menus' brightness)
     uint64_t us_scene_gpu = 0, scene_gpu_n = 0; // (KF4_VITA_SCENE_TIME: the chip's time for the screens' scenes)
     uint64_t us_small_gpu = 0, small_gpu_n = 0; // (and for the game's own buffers': the reflection's, at maps 8, 9 and 14)
+    uint64_t us_world_gpu = 0, world_gpu_n = 0, us_rest_gpu = 0, rest_gpu_n = 0; // (and of those: a world drawn smaller, the rest)
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
     uint64_t lists_merged = 0, merged_bytes = 0, merged_runs = 0, merged_blocks = 0;
@@ -1634,6 +1738,29 @@ public:
             fprintf(stderr, "[vita gs] sceGxmCreateRenderTarget: 0x%08x\n", unsigned(err));
             return false;
         }
+        targets_[0] = target_;
+        // (the smaller sizes', for dynamic resolution: the same buffers and depth, drawn into their top left)
+        sizes_ = 1;
+        for (int i = 1; i < NSIZES; i++) {
+            tp.width = SIZES[i].w;
+            tp.height = SIZES[i].h;
+            if ((err = sceGxmCreateRenderTarget(&tp, &targets_[i])) < 0) {
+                fprintf(stderr, "[vita gs] sceGxmCreateRenderTarget (%ux%u): 0x%08x; the whole size only\n", SIZES[i].w,
+                        SIZES[i].h, unsigned(err));
+                break;
+            }
+            sizes_ = i + 1;
+        }
+        if (msaa_ != SCE_GXM_MULTISAMPLE_NONE && !(getenv("KF4_VITA_REST_MSAA") && atoi(getenv("KF4_VITA_REST_MSAA")) != 0)) {
+            tp.width = SCREEN_W;
+            tp.height = SCREEN_H;
+            tp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+            if ((err = sceGxmCreateRenderTarget(&tp, &rest_target_)) < 0) {
+                fprintf(stderr, "[vita gs] sceGxmCreateRenderTarget (the rest, no multisampling): 0x%08x\n", unsigned(err));
+                rest_target_ = nullptr;
+            }
+            tp.multisampleMode = msaa_;
+        }
         for (int i = 0; i < SCREENS; i++) {
             Screen &s = screens_[i];
             if (!make_screen_pixels(s)) {
@@ -1756,7 +1883,7 @@ public:
         fragment_program(0, SCE_GXM_COLOR_MASK_ALL, 0, ms_for(0));
         front_.use_known_blocks(&process_known_blocks());
         // the screen: black until the game shows a frame
-        DisplayData shown = {screens_[0].pixels, nullptr, 0, -1};
+        DisplayData shown = {screens_[0].pixels, nullptr, 0, -1, 0, 0, 0, 2};
         display_callback(&shown);
         shown_ = 0;
         on_display_phys_ = 0;
@@ -1764,6 +1891,13 @@ public:
         if (between_on_) {
             if (!make_screen_pixels(spare_) || !make_screen_pixels(between_[0]) || !make_screen_pixels(between_[1])) {
                 return false;
+            }
+            // (dynamic resolution's worlds drawn smaller: none, and the world is always drawn whole, if the video memory
+            // is short)
+            static const bool dynres_on = !getenv("KF4_VITA_DYNRES") || atoi(getenv("KF4_VITA_DYNRES")) != 0;
+            if (dynres_on && !whole_size() && (!make_screen_pixels(world_[0]) || !make_screen_pixels(world_[1]))) {
+                fprintf(stderr, "[vita gs] no video memory for dynamic resolution's worlds: the whole size only\n");
+                world_[0].pixels = world_[1].pixels = nullptr; // (a block made is kept: 2 MB)
             }
             spare_.phys = PHYS_SPARE;
             between_[0].phys = PHYS_BETWEEN;
@@ -1799,8 +1933,8 @@ public:
     void set_view() {
         view_w_ = port_widescreen() ? float(SCREEN_W) : VIEW_W;
         auto view = [this](Screen &sc) {
-            sc.vw = view_w_;
-            sc.vx = (float(SCREEN_W) - view_w_) / 2.0f;
+            sc.vw = view_w_ * float(SIZES[sc.size].w) / float(SCREEN_W);
+            sc.vx = (float(SIZES[sc.size].w) - sc.vw) / 2.0f;
         };
         for (Screen &sc : screens_) {
             view(sc);
@@ -1808,6 +1942,8 @@ public:
         view(spare_);
         view(between_[0]);
         view(between_[1]);
+        view(world_[0]);
+        view(world_[1]);
         surface_bound_.clear(); // (each says where in its buffer the frame is)
     }
 
@@ -1977,6 +2113,9 @@ public:
             hud_frames_++; // (the game drew into the buffer on the screen, or put the other one there)
         }
         movie_over(slot); // (a replacement movie's picture: port/platform/vita_movie.c)
+        if (split_open_ && split_slot_ == slot) {
+            finish_split(); // (shown with no mark at the world's end)
+        }
         if (open_ == slot) {
             end_scene();
         }
@@ -2076,7 +2215,10 @@ public:
         // Without it --dump-frames gives the game's frames, as it does with no pictures between.)
         static const bool between = getenv("KF4_VITA_BETWEEN_DUMP") != nullptr;
         const Screen &on = between && on_display_phys_ >= PHYS_BETWEEN ? between_[on_display_phys_ - PHYS_BETWEEN] : screens_[shown_];
-        for (uint32_t y = 0; y < SCREEN_H; y++) {
+        if (on.size != 0) {
+            upscale(on.pixels, on.size, rgba, SCREEN_W); // (drawn at a smaller size: as the display shows it)
+        }
+        for (uint32_t y = 0; on.size == 0 && y < SCREEN_H; y++) {
             memcpy(rgba + size_t(y) * SCREEN_W, on.pixels + size_t(y) * SCREEN_STRIDE * 4, SCREEN_W * 4);
         }
         // (KF4_VITA_GS_DUMP_BUFFERS=1: with a picture of the screen, the small buffers the game draws into, as raw
@@ -2133,6 +2275,12 @@ public:
             fprintf(out, "[stats] vita gs (KF4_VITA_SCENE_TIME=1) the chip's time for a screen's scene: %.2f ms, of %llu\n",
                     double(c.us_scene_gpu) / 1000.0 / double(c.scene_gpu_n), (unsigned long long)c.scene_gpu_n);
         }
+        if (c.world_gpu_n || c.rest_gpu_n) {
+            fprintf(out, "[stats] vita gs (KF4_VITA_SCENE_TIME=1) of those, a world drawn smaller: %.2f ms, of %llu; the rest at the whole "
+                         "size, over it scaled up: %.2f ms, of %llu\n",
+                    double(c.us_world_gpu) / 1000.0 / double(std::max<uint64_t>(c.world_gpu_n, 1)), (unsigned long long)c.world_gpu_n,
+                    double(c.us_rest_gpu) / 1000.0 / double(std::max<uint64_t>(c.rest_gpu_n, 1)), (unsigned long long)c.rest_gpu_n);
+        }
         if (c.small_gpu_n) {
             fprintf(out, "[stats] vita gs (KF4_VITA_SCENE_TIME=1) the chip's time for a scene of the game's own buffers: %.2f ms, of %llu\n",
                     double(c.us_small_gpu) / 1000.0 / double(c.small_gpu_n), (unsigned long long)c.small_gpu_n);
@@ -2157,6 +2305,12 @@ public:
                 (unsigned long long)c.blended_tris[1], (unsigned long long)c.blended_runs[2], (unsigned long long)c.blended_tris[2],
                 (unsigned long long)c.blended_runs[3], (unsigned long long)c.blended_tris[3], (unsigned long long)c.blended_runs[4],
                 (unsigned long long)c.blended_tris[4]);
+        fprintf(out, "[stats] vita gs, dynamic resolution: pictures shown at %ux%u %llu, at %ux%u %llu, at %ux%u %llu; %llu steps down, "
+                     "%llu up (sizes there are targets for: %d); %llu worlds drawn smaller scaled up into their frames; pictures the chip was late with %llu, %.0f in the last second\n",
+                SIZES[0].w, SIZES[0].h, (unsigned long long)dynres_pictures[0].load(), SIZES[1].w, SIZES[1].h,
+                (unsigned long long)dynres_pictures[1].load(), SIZES[2].w, SIZES[2].h, (unsigned long long)dynres_pictures[2].load(),
+                (unsigned long long)dynres_steps_down.load(), (unsigned long long)dynres_steps_up.load(), sizes_,
+                (unsigned long long)c.world_scaled, (unsigned long long)dynres_late_total.load(), double(dynres_busy_permille.load()));
         fprintf(out, "[stats] vita gs, the chip's calls for a scene, in all: %.0f ms beginning the screens' scenes and %.0f ms ending them; "
                      "%.0f ms and %.0f ms the other buffers'\n",
                 double(c.us_begin_call[0]) / 1000.0, double(c.us_end_call[0]) / 1000.0, double(c.us_begin_call[1]) / 1000.0,
@@ -2778,6 +2932,11 @@ public:
         if (!between_on_) {
             return;
         }
+        if (uint32_t(value >> 32) == PORT_FRAME_INTERP_HEADER && uint32_t(value) == PORT_FRAME_INTERP_END) {
+            mark_seen_ = true;
+            finish_split(); // (the world is whole: the HUD and what follows at the whole size)
+            return;
+        }
         static const bool pieces = getenv("KF4_VITA_BETWEEN_PIECES") != nullptr; // (the pieces in the pictures too)
         if (uint32_t(value >> 32) == PORT_FRAME_INTERP_FRAME_ONLY && !pieces) {
             flush_prims();
@@ -3350,6 +3509,147 @@ private:
         return true;
     }
 
+    // A buffer of a screen's size set to be drawn at one of SIZES, in its top left: its surface, its texture (as tall
+    // as the picture, so that a read of it as a texture is as of the whole size's) and the frame's place across it
+    void resize(Screen &s, int size) {
+        if (s.size == size || !s.pixels) {
+            return;
+        }
+        s.size = size;
+        s.w = SIZES[size].w;
+        s.h = SIZES[size].h;
+        checked(sceGxmColorSurfaceInit(&s.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                                       msaa_ != SCE_GXM_MULTISAMPLE_NONE ? SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE
+                                                                         : SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                       SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, s.w, s.h, SCREEN_STRIDE, s.pixels),
+                "sceGxmColorSurfaceInit (a size)");
+        checked(sceGxmTextureInitLinear(&s.texture, s.pixels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, SCREEN_STRIDE, s.h, 1),
+                "sceGxmTextureInitLinear (a size)");
+        s.vw = view_w_ * float(s.w) / float(SCREEN_W);
+        s.vx = (float(s.w) - s.vw) / 2.0f;
+    }
+
+    // A surface over a screen-sized buffer's pixels with no multisampling (the rest's: rest_target_)
+    void flat_surface(SceGxmColorSurface &out, const Screen &s) {
+        checked(sceGxmColorSurfaceInit(&out, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                       SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, s.w, s.h, SCREEN_STRIDE, s.pixels),
+                "sceGxmColorSurfaceInit (flat)");
+    }
+
+    // The size the next frame is drawn at: the display's thread's choice (dynres), the whole size in a dialog
+    int frame_size() const {
+        static const int fixed = getenv("KF4_VITA_SIZE") ? std::max(0, std::min(atoi(getenv("KF4_VITA_SIZE")), NSIZES - 1)) : -1;
+        const int want = fixed >= 0 ? fixed : dynres_want.load(std::memory_order_relaxed);
+        if (!whole_size() && (!world_marked_ || !world_[0].pixels)) {
+            return 0; // (the world drawn smaller only where the game marks its end: a frame of play)
+        }
+        return want < sizes_ ? want : sizes_ - 1;
+    }
+    static bool whole_size() {
+        static const bool whole = getenv("KF4_VITA_SIZE_WHOLE") && atoi(getenv("KF4_VITA_SIZE_WHOLE")) != 0;
+        return whole;
+    }
+
+    static void swap_world(Screen &a, Screen &b) {
+        std::swap(a.pixels, b.pixels);
+        std::swap(a.surface, b.surface);
+        std::swap(a.texture, b.texture);
+        std::swap(a.size, b.size);
+        std::swap(a.w, b.w);
+        std::swap(a.h, b.h);
+        std::swap(a.vw, b.vw);
+        std::swap(a.vx, b.vx);
+    }
+
+    // What the chip was last told (programs, uniforms, texture, depth, stencil): told again by the next draw
+    void forget_state() {
+        last_vertex_ = nullptr;
+        last_fragment_ = nullptr;
+        texture_set_ = false;
+        last_z_ = 0xFFFFFFFFu;
+        last_stencil_ = 0xFF;
+        last_stream_ = nullptr;
+        fragment_uniforms_ = false;
+    }
+
+    // The world drawn at a smaller size (from, in its top left) scaled up over the whole of the scene that is open,
+    // which draws into `into` (ms: with multisampling), each pixel the four nearest blended; then
+    // what the chip was told is forgotten, so that the draws after it, and the tape, tell it all again
+    void composite(const Screen &from, const Screen &into, bool ms) {
+        Setup s;
+        s.draw = true;
+        s.variant = F_TME | 1 * F_TFX | F_TCC | F_SURF;
+        s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
+        FragmentProgram *f = fragment_program(s.variant, s.blend, 0, ms);
+        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        SceGxmTexture *texture = static_cast<SceGxmTexture *>(prims_[prim_arena_].take(sizeof(SceGxmTexture), 16));
+        if (!f || !v || !texture) {
+            return;
+        }
+        // (as wide as the picture, so that the last column's blend is with itself, not what lies past it)
+        checked(sceGxmTextureInitLinearStrided(texture, from.pixels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, from.w, from.h,
+                                               SCREEN_STRIDE * 4),
+                "sceGxmTextureInitLinearStrided (the world)");
+        sceGxmTextureSetMagFilter(texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMinFilter(texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmSetViewport(context_, into.vx + into.vw / 2.0f, into.vw / 2.0f, float(into.h) / 2.0f, -(float(into.h) / 2.0f), 0.5f, 0.5f);
+        sceGxmSetVertexProgram(context_, prim_program_.program);
+        sceGxmSetFragmentProgram(context_, f->program);
+        if (f->shader->uniforms) {
+            void *buffer = nullptr;
+            checked(sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer), "sceGxmReserveFragmentDefaultUniformBuffer");
+            set(buffer, f->shader->fogcol, 4, s.fogcol);
+            set(buffer, f->shader->alpha, 4, s.alpha);
+            set(buffer, f->shader->fogab, 4, fog_ab_);
+        }
+        sceGxmSetFragmentTexture(context_, 0, texture);
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+        sceGxmSetFrontStencilFunc(context_, SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                                  SCE_GXM_STENCIL_OP_KEEP, 0xFF, 0xFF);
+        const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+        const float edge = float(into.w) / into.vw; // (the whole buffer: the view is the middle of it)
+        for (int i = 0; i < 6; i++) {
+            float q[7] = {corner[i][0] ? edge : -edge, corner[i][1] ? -1.0f : 1.0f, 0.0f, 1.0f,
+                          corner[i][0] ? 1.0f : 0.0f, corner[i][1] ? 1.0f : 0.0f, 1.0f};
+            memcpy(v + i * PRIM_VERTEX, q, sizeof(q));
+            memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
+        }
+        sceGxmSetVertexStream(context_, 0, v);
+        checked(sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, prim_indices_, 6),
+                "sceGxmDraw (the world scaled up)");
+        forget_state();
+        counts_.world_scaled++;
+    }
+
+    // The frame's world is whole (the game's mark, or the frame's end without one): its scene ended, the frame's own
+    // buffer drawn into again at the whole size, the world scaled up into it first
+    void finish_split() {
+        if (!split_open_) {
+            return;
+        }
+        flush_prims();
+        if (tape_live_ && tape_slot_ == split_slot_ && !tape_done_) {
+            tape_.push_back(T_SPLIT); // (the picture between does the same there)
+        }
+        if (open_ >= 0) {
+            end_scene();
+        }
+        const int slot = split_slot_;
+        rest_slot_ = slot;
+        swap_world(screens_[slot], world_[0]);
+        split_open_ = false;
+        begin_scene(slot); // (the rest's: rest_slot_)
+        static const bool no_scale = getenv("KF4_VITA_SPLIT_NOSCALE") != nullptr; // (a test: the rest's cost alone)
+        if (!no_scale) {
+            composite(world_[0], screens_[slot], ms_for(slot));
+        }
+        sceGxmSetViewport(context_, screens_[slot].vx + screens_[slot].vw / 2.0f, screens_[slot].vw / 2.0f,
+                          float(screens_[slot].h) / 2.0f, -(float(screens_[slot].h) / 2.0f), 0.5f, 0.5f);
+    }
+
     static bool screen_frame(uint32_t fbp, uint32_t fbw) { return fbw == 10 && (fbp == 0 || fbp == 70 || fbp == 140); }
 
     // The buffer context c's FRAME names: a screen's, or one of the others the game draws into, made when first
@@ -3468,7 +3768,7 @@ private:
         uint32_t tw = 1u << std::min(bits(tex0, 26, 4), 10u), th = 1u << std::min(bits(tex0, 30, 4), 10u);
         uint32_t wms = bits(clamp, 0, 2), wmt = bits(clamp, 2, 2);
         uint64_t key = mix(mix(uint64_t(slot) | uint64_t(rows) << 8 | uint64_t(tw) << 24 | uint64_t(th) << 40, tex1 & 0x1E0),
-                           uint64_t(wms | wmt << 2) | uint64_t(uint32_t(sc.gh)) << 8);
+                           uint64_t(wms | wmt << 2) | uint64_t(uint32_t(sc.gh)) << 8 | uint64_t(sc.size) << 40);
         Bound &b = surface_bound_[key];
         sc.reads++;
         if (b.ok) {
@@ -3632,7 +3932,10 @@ private:
             dw = H * f.shape;
         }
         const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
-        sceGxmSetViewport(context_, W / 2.0f, W / 2.0f, H / 2.0f, -H / 2.0f, 0.5f, 0.5f); // (the whole screen)
+        {
+            const float fx = float(screens_[slot].w) / W, fy = float(screens_[slot].h) / H; // (a frame of a smaller size)
+            sceGxmSetViewport(context_, W * fx / 2.0f, W * fx / 2.0f, H * fy / 2.0f, -H * fy / 2.0f, 0.5f, 0.5f); // (the whole screen)
+        }
         bool drawn = false;
         Setup s;
         s.draw = true;
@@ -3857,6 +4160,12 @@ private:
     }
 
     void begin_scene(int slot) {
+        if (split_open_ && slot < SCREENS && slot != split_slot_ && !screens_[slot].drawn) {
+            finish_split(); // (a frame begun in another buffer with the last one's world never marked whole)
+            if (open_ >= 0) {
+                end_scene();
+            }
+        }
         if (slot < SCREENS) {
             show_swapped(slot);
             frame_slot_ = slot;
@@ -3909,6 +4218,11 @@ private:
             std::swap(sc.done_slot, spare_.done_slot);
             std::swap(sc.done_serial, spare_.done_serial);
             std::swap(sc.done_any, spare_.done_any);
+            std::swap(sc.size, spare_.size); // (the size goes with the surface: moved_in's copy is of spare_'s)
+            std::swap(sc.w, spare_.w);
+            std::swap(sc.h, spare_.h);
+            std::swap(sc.vw, spare_.vw);
+            std::swap(sc.vx, spare_.vx);
             // (what the game's buffer held is copied in, for the pixels the frame leaves as they were: the first
             // row, the cracks between some meshes. The chip draws the copy only where nothing solid of the frame
             // covers it, which costs it nothing that shows in a run. KF4_VITA_BETWEEN_COPY=0, a test: without.)
@@ -3918,11 +4232,41 @@ private:
         } else if (between_on_ && slot < SCREENS && on_display_phys_ != sc.phys && on_screen[sc.phys].load() > 0) {
             counts_.between_spare_busy++;
         }
+        if (slot < SCREENS && !sc.drawn && !split_open_) { // (a frame's first scene in it: the size its world is drawn at)
+            world_marked_ = mark_seen_;
+            mark_seen_ = false;
+            rest_slot_ = -1;
+            const int size = frame_size();
+            sc.world = size;
+            if (whole_size()) {
+                resize(sc, size);
+            } else if (size > 0) {
+                resize(world_[0], size);
+                swap_world(sc, world_[0]);
+                split_open_ = true;
+                split_slot_ = slot;
+            }
+        }
+        const bool rest = slot == rest_slot_;
+        SceGxmRenderTarget *target = sc.target ? sc.target : rest && rest_target_ ? rest_target_ : targets_[sc.size];
+        SceGxmColorSurface *surface = &sc.surface;
+        if (rest && rest_target_) {
+            flat_surface(rest_surface_, sc);
+            surface = &rest_surface_;
+        }
+        if (rest) { // (the world's depth is not the rest's: the scene neither reads it nor writes its own, 10 MB each way)
+            sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
+            sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+        }
         const uint64_t begin_from = now_us();
-        checked(sceGxmBeginScene(context_, sc.target ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0, sc.target ? sc.target : target_,
-                                 nullptr, nullptr, between_on_ && slot < SCREENS ? nullptr : sc.sync, &sc.surface,
+        checked(sceGxmBeginScene(context_, sc.target ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0, target,
+                                 nullptr, nullptr, between_on_ && slot < SCREENS ? nullptr : sc.sync, surface,
                                  sc.depth ? sc.depth : &depth_),
                 "sceGxmBeginScene");
+        if (rest) {
+            sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+            sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+        }
         counts_.us_begin_call[slot < SCREENS ? 0 : 1] += now_us() - begin_from;
         // the game's frame: 4:3 in the middle of a screen, the whole of another buffer
         sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
@@ -3950,6 +4294,7 @@ private:
                 tape_done_ = tape_bad_ = false;
                 tape_moves_ = 0;
                 tape_serial_ = 0xFFFFFFFFu;
+                tape_world_size_ = split_open_ && split_slot_ == slot ? screens_[slot].world : 0;
                 tape_live_ = between_active(); // (while the pictures rest, nothing is kept: a frame costs what it did)
             }
             tape_open_ = tape_live_;
@@ -4135,7 +4480,7 @@ private:
             if (proof) {
                 sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED);
             }
-            if (hud_ && !hud_hide_) {
+            if (hud_ && !hud_hide_ && !(split_open_ && open_ == split_slot_)) { // (over the world drawn smaller: later)
                 hud_draw();
             }
         }
@@ -4171,6 +4516,13 @@ private:
             sceGxmFinish(context_);
             (open_ < SCREENS ? counts_.us_scene_gpu : counts_.us_small_gpu) += now_us() - end_from;
             (open_ < SCREENS ? counts_.scene_gpu_n : counts_.small_gpu_n)++;
+            if (open_ < SCREENS && split_open_ && open_ == split_slot_) {
+                counts_.us_world_gpu += now_us() - end_from;
+                counts_.world_gpu_n++;
+            } else if (open_ < SCREENS && open_ == rest_slot_) {
+                counts_.us_rest_gpu += now_us() - end_from;
+                counts_.rest_gpu_n++;
+            }
         }
         tape_open_ = false;
         if (open_ < SCREENS && vis_[open_].asked) {
@@ -4455,10 +4807,15 @@ private:
                 dialog_backdrop_ = nullptr;
                 return false;
             }
-            memcpy(dialog_backdrop_, screens_[shown_].pixels, BYTES);
+            if (screens_[shown_].size != 0) { // (drawn at a smaller size: the dialog is over the whole size's)
+                upscale(screens_[shown_].pixels, screens_[shown_].size, reinterpret_cast<uint32_t *>(dialog_backdrop_), SCREEN_STRIDE);
+            } else {
+                memcpy(dialog_backdrop_, screens_[shown_].pixels, BYTES);
+            }
         }
         const int b = (shown_ + 1) % SCREENS;
         Screen &sc = screens_[b];
+        resize(sc, 0); // (the dialog draws the whole size)
         sceGxmDisplayQueueFinish(); // (it is not on the screen, nor queued for it)
         // (KF4_VITA_DIALOG_SHOT=N, a test: the dialog's picture after N vblanks to dialog.raw in the data folder,
         // SCREEN_STRIDE pixels across)
@@ -4527,12 +4884,11 @@ private:
         s.texture = &idol_;
         uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
         if (v && apply(s, prim_program_, 0)) {
-            const Screen &sc = screens_[shown_];
             // (the statue fills the middle half of its picture's width; the picture is kept at half height, so the
             // middle half is as tall again as it is wide)
             const float tall = 112.0f, wide = tall / 2.0f, right = 34.0f, bottom = 24.0f; // (the screen's pixels)
-            const float x1 = 1.0f - 2.0f * right / sc.vw, x0 = x1 - 2.0f * wide / sc.vw;
-            const float y0 = -1.0f + 2.0f * bottom / float(sc.h), y1 = y0 + 2.0f * tall / float(sc.h);
+            const float x1 = 1.0f - 2.0f * right / view_w_, x0 = x1 - 2.0f * wide / view_w_; // (the whole size's pixels)
+            const float y0 = -1.0f + 2.0f * bottom / float(SCREEN_H), y1 = y0 + 2.0f * tall / float(SCREEN_H);
             const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
             const uint8_t c = uint8_t(std::min(bright, 128));
             const uint8_t colour[4] = {c, c, c, 0x80};
@@ -4616,18 +4972,18 @@ private:
         }
         const Screen &to = screens_[open_];
         const Screen *from = shown_ >= 0 && shown_ < SCREENS && shown_ != open_ && screens_[shown_].pixels &&
-                             screens_[shown_].w == to.w && screens_[shown_].h == to.h ? &screens_[shown_] : nullptr;
+                             screens_[shown_].stride == to.stride ? &screens_[shown_] : nullptr;
         // (in the view's clip space, as the bars: a pixel is 2 / view_w_ across and 2 / SCREEN_H down)
         const float px = 2.0f / view_w_, py = 2.0f / float(SCREEN_H);
-        const float left = (float(SCREEN_W) - view_w_) / 2.0f; // the view's first column, in the buffer's pixels
+        const float left = from ? from->vx : 0.0f, fvw = from ? from->vw : view_w_; // the view's first column, its width, in the other frame's pixels
         const float box[2][4] = {{-1.0f, 1.0f - py, 1.0f, 1.0f}, {-1.0f, -1.0f, -1.0f + px, 1.0f}}; // x0 y0 x1 y1
         const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
         uint8_t *at = v;
         for (int side = 0; side < 2; side++) {
             for (int i = 0; i < 6; i++) {
                 // (the row: the other frame's row 1, each column its own; the column: its column 1, each row its own)
-                float u = side ? left + 1.5f : left + (corner[i][0] ? view_w_ : 0.0f);
-                float t = side ? (corner[i][1] ? 0.0f : float(SCREEN_H)) : 1.5f;
+                float u = side ? left + 1.5f : left + (corner[i][0] ? fvw : 0.0f);
+                float t = side ? (corner[i][1] ? 0.0f : float(from ? from->h : SCREEN_H)) : 1.5f;
                 float f[7] = {box[side][corner[i][0] * 2], box[side][corner[i][1] * 2 + 1], 0.0f, 1.0f,
                               from ? u / float(from->stride) : 0.0f, from ? t / float(from->h) : 0.0f, 1.0f};
                 memcpy(at, f, sizeof(f));
@@ -5072,6 +5428,7 @@ private:
                         return;
                     }
                     Screen &snap = screens_[SNAPSHOT];
+                    resize(snap, from < SCREENS ? screens_[from].size : 0); // (a copy of a frame of a smaller size: as small)
                     snap.gw = screens_[from].gw;
                     snap.gh = screens_[from].gh;
                     copy_surface(from, SNAPSHOT);
@@ -5507,6 +5864,25 @@ private:
     }
 
     // The tape given to the chip again, in the scene that is open
+    // A picture between's world is whole (T_SPLIT): the rest drawn into its own buffer at the whole size, over the
+    // world scaled up
+    void between_split() {
+        Screen &sc = *between_into_;
+        between_into_ = nullptr;
+        checked(sceGxmEndScene(context_, nullptr, nullptr), "sceGxmEndScene (a picture between's world)");
+        SceGxmColorSurface *surface = &sc.surface;
+        if (rest_target_) {
+            flat_surface(rest_surface_, sc);
+            surface = &rest_surface_;
+        }
+        checked(sceGxmBeginScene(context_, 0, rest_target_ ? rest_target_ : targets_[sc.size], nullptr, nullptr, nullptr, surface,
+                                 &between_depth_),
+                "sceGxmBeginScene (a picture between's rest)");
+        sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+        composite(world_[1], sc, rest_target_ == nullptr && msaa_ != SCE_GXM_MULTISAMPLE_NONE);
+        sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
+    }
+
     void tape_play(uint32_t draws = 0xFFFFFFFFu) { // (draws: only the first so many, for tape_profile)
         const uint32_t *w = tape_.data(), *const end = w + tape_.size();
         void *buffer = nullptr;
@@ -5559,6 +5935,12 @@ private:
             case T_DEPTH:
                 sceGxmSetFrontDepthFunc(context_, SceGxmDepthFunc((*w >> 8 & 0xF) << 22));
                 sceGxmSetFrontDepthWriteEnable(context_, *w >> 31 ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
+                w += 1;
+                break;
+            case T_SPLIT:
+                if (between_into_) {
+                    between_split();
+                }
                 w += 1;
                 break;
             case T_DRAW:
@@ -5641,7 +6023,7 @@ private:
         }
         auto timed = [&](uint32_t count, bool corner) {
             sceGxmFinish(context_);
-            checked(sceGxmBeginScene(context_, 0, target_, nullptr, nullptr, nullptr, &sc.surface, &between_depth_), "sceGxmBeginScene (profile)");
+            checked(sceGxmBeginScene(context_, 0, targets_[sc.size], nullptr, nullptr, nullptr, &sc.surface, &between_depth_), "sceGxmBeginScene (profile)");
             sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
             sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
             if (corner) {
@@ -5691,7 +6073,7 @@ private:
     // A buffer queued for the screen, after the one that is there
     void show(Screen &s) {
         if (!between_on_) {
-            DisplayData d = {s.pixels, nullptr, 0, -1, uint32_t(vblanks_)};
+            DisplayData d = {s.pixels, nullptr, 0, -1, uint32_t(vblanks_), s.size, s.world, 2};
             sceGxmPadHeartbeat(&s.surface, s.sync);
             checked(sceGxmDisplayQueueAddEntry(screens_[shown_].sync, s.sync, &d), "sceGxmDisplayQueueAddEntry");
             return;
@@ -5700,7 +6082,8 @@ private:
             return;
         }
         // (the comment at on_screen: the queue's own sync objects are two that no scene has)
-        DisplayData d = {s.pixels, s.done_any ? &notify_[s.done_slot] : nullptr, s.done_serial, on_display_phys_, uint32_t(vblanks_)};
+        DisplayData d = {s.pixels, s.done_any ? &notify_[s.done_slot] : nullptr, s.done_serial, on_display_phys_, uint32_t(vblanks_),
+                         s.size, s.world, between_active() ? 1 : 2};
         SceGxmSyncObject *from = flip_sync_[flips_ & 1], *to = flip_sync_[~flips_ & 1];
         flips_++;
         on_screen[s.phys].fetch_add(1);
@@ -5862,17 +6245,28 @@ private:
         const uint64_t t0 = now_us();
         cameras_at(0.5);
         Screen &sc = between_[b];
+        resize(sc, screens_[tape_slot_].size); // (KF4_VITA_SIZE_WHOLE: drawn at its frame's size)
+        Screen *into = &sc;
+        sc.world = whole_size() ? sc.size : tape_world_size_;
+        if (tape_world_size_ > 0 && world_[1].pixels) { // (its world drawn smaller as the frame's was, then the rest over it)
+            resize(world_[1], tape_world_size_);
+            into = &world_[1];
+            between_into_ = &sc;
+        }
         static const uint64_t profile_at = getenv("KF4_VITA_BETWEEN_PROFILE") ? strtoull(getenv("KF4_VITA_BETWEEN_PROFILE"), nullptr, 0) : 0;
         if (profile_at && counts_.between_drawn + 1 == profile_at) {
             tape_profile(sc);
         }
-        checked(sceGxmBeginScene(context_, 0, target_, nullptr, nullptr, nullptr, &sc.surface, &between_depth_),
+        checked(sceGxmBeginScene(context_, 0, targets_[into->size], nullptr, nullptr, nullptr, &into->surface, &between_depth_),
                 "sceGxmBeginScene (a picture between)");
-        sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
+        sceGxmSetViewport(context_, into->vx + into->vw / 2.0f, into->vw / 2.0f, float(into->h) / 2.0f, -(float(into->h) / 2.0f), 0.5f, 0.5f);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
         static const bool empty = getenv("KF4_VITA_BETWEEN_EMPTY") != nullptr; // (a test: a scene of nothing)
         if (!empty) {
             tape_play();
+        }
+        if (between_into_) {
+            between_split(); // (no mark on the tape: the world scaled up at its end)
         }
         between_serial_++;
         SceGxmNotification n = {&notify_[BETWEEN_NOTIFY], between_serial_};
@@ -7482,6 +7876,25 @@ private:
     TextureStore store_;
     SceGxmContext *context_ = nullptr;
     SceGxmRenderTarget *target_ = nullptr;
+    SceGxmRenderTarget *targets_[NSIZES] = {}; // (each size's: SIZES)
+    int sizes_ = 1;                            // the sizes there are targets for
+    // Dynamic resolution (docs/port/VITA.md): the world drawn at a smaller size into world_[0] (a frame's) or
+    // world_[1] (a picture between's), scaled up into the frame at the game's mark at the world's end, and the HUD,
+    // the menus and the text drawn over it at the whole size. KF4_VITA_SIZE_WHOLE=1, a test: the whole picture drawn
+    // smaller and scaled up by the display (no pass of its own, the HUD as soft as the world).
+    Screen world_[2];
+    bool split_open_ = false;      // a frame's world is being drawn into world_[0], swapped into split_slot_
+    int split_slot_ = -1;
+    int rest_slot_ = -1;           // the frame whose world was scaled up: its scenes after are the rest's
+    // (the rest, the HUD, the menus and the text, flat sprites with no edges of their own to smooth, drawn without
+    // multisampling, which is most of its time: the chip loads and resolves four of each pixel. KF4_VITA_REST_MSAA=1,
+    // a test: with it, as the world)
+    SceGxmRenderTarget *rest_target_ = nullptr;
+    SceGxmColorSurface rest_surface_;
+    bool mark_seen_ = false;       // the game marked the world's end in the frame being drawn
+    bool world_marked_ = false;    // ... in the frame before (the frames of play: not the title, not every menu)
+    int tape_world_size_ = 0;      // the size the tape's frame drew its world at (0: no split)
+    Screen *between_into_ = nullptr; // (a picture between's) the buffer the rest is drawn into, at its T_SPLIT
     SceGxmShaderPatcher *patcher_ = nullptr;
     SceGxmDepthStencilSurface depth_, between_depth_;
     Screen screens_[SURFACES];
@@ -7539,7 +7952,7 @@ private:
     // many samples a pixel, which their colour is resolved from as a scene ends, and the frames' depth buffers keep
     // them all; the other buffers the game draws into stay at one
     SceGxmMultisampleMode msaa_ = SCE_GXM_MULTISAMPLE_NONE;
-    bool ms_for(int screen) const { return msaa_ != SCE_GXM_MULTISAMPLE_NONE && screen >= 0 && screen <= SNAPSHOT && !screens_[screen].target; } // (the open scene has one: no bars beside the 4:3 frame) // (texture_written: TEX0 last written, but its CLD)
+    bool ms_for(int screen) const { return msaa_ != SCE_GXM_MULTISAMPLE_NONE && screen >= 0 && screen <= SNAPSHOT && !screens_[screen].target && !(screen == rest_slot_ && rest_target_); } // (the open scene has one: no bars beside the 4:3 frame) // (texture_written: TEX0 last written, but its CLD)
     int prim_arenas_ = 3;
     Screen between_[2], spare_;       // the buffers the pictures between are drawn into, in turn; the game's frames' spare
     SceGxmSyncObject *flip_sync_[2] = {nullptr, nullptr};

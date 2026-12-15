@@ -1254,6 +1254,35 @@ lower half's rows, which the copy (the field read back through the frame's 544 r
 the frame's own pixels times the colour. `KF4_VITA_SELF_PRODUCT=0` (a test): the copy, as before. `--stats` counts them
 ("frames times a colour read from themselves").
 
+### Dynamic resolution (2026-12-15)
+
+With `--frame-rate 60`, where the chip is late with pictures the world is drawn smaller, 720x408 or 640x368, as
+Killzone: Mercenary and WipEout 2048 did, and the HUD, the menus and the text stay at the whole size
+(`port/gs/vita/vita_gs.cpp`, `world_`, `finish_split`, `composite`, `DynRes`):
+
+- **The split.** The game marks the world's end (`FrameInterp_EndWorld`, after the hands, before `Hud_Draw`). A frame of
+  play's world is drawn into a buffer of its own (`world_[0]`, swapped into the frame's place, so that what reads the
+  frame reads it), in its top left at the smaller size; at the mark its scene ends, and the frame's own buffer is drawn
+  into at the whole size: the world scaled up (each pixel the four nearest blended), then the rest. A picture between
+  does the same at the tape's `T_SPLIT` (`world_[1]`). A frame with no mark (the title, a menu that draws no world)
+  is drawn whole.
+- **The rest** is drawn with no multisampling (its sprites have no edges of their own to smooth: the chip's time for
+  it at map 9 2.8 ms against 3.8) and neither reads nor writes the world's depth (10 MB each way with 4x).
+- **The choice** (`DynRes`, on the display's thread): a picture is late when the chip still drew it to within 4 ms of
+  the vblank it was due at (it is queued once all of it is sent, so only the chip holds it). Three late in a second: a
+  size smaller. A second with none, for 5 seconds while the pictures between are drawn: a size bigger tried, and if
+  that is late again at once, the next try waits twice as long (up to a minute).
+- Map 9 at 720x408: the chip's time for a frame 13.0 ms against 15.5 at the whole size (the world 10.2, the rest 2.8,
+  of which 0.5 the scaling up). With the pictures between always drawn (`KF4_VITA_BETWEEN_ALWAYS=1`), map 0's pictures
+  the chip was late with in the pace run: 302 at the whole size, 87 at 640x368, 99 chosen as it went. Map 0 is still
+  not at 60 (20 ms a vblank): its frames are the game's time, not the chip's. Map 9 and map 110 hold 60 at any size.
+- The two buffers take 4.4 MB of the video memory (11 MB was free); without it, the whole size only.
+- Switches: `KF4_VITA_DYNRES=0` (always the whole size), `KF4_VITA_SIZE=0|1|2` (always that size, a test),
+  `KF4_VITA_SIZE_WHOLE=1` (a test: the whole picture drawn smaller and scaled up by the display, HUD included, which costs
+  the chip nothing more), `KF4_VITA_REST_MSAA=1` (the rest with multisampling), `KF4_VITA_SPLIT_NOSCALE=1` (a test: the
+  rest's cost alone). `--stats`: the pictures at each size, the steps, the late pictures; with `KF4_VITA_SCENE_TIME=1`
+  the world's and the rest's scenes timed apart.
+
 ### Shadows, the reflection and the effects: the chip's time (2026-12-15)
 
 `KF4_VITA_SCENE_TIME=1` now also times the scenes of the game's own buffers. The pace run at 60 (walk_tour.pad from the

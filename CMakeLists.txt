@@ -394,7 +394,7 @@ if(APPLE)
 endif()
 # the Vita (port/include/port/vita.h, docs/port/VITA.md)
 if(KF4_VITA)
-    target_sources(kf4_port PRIVATE port/platform/vita.c port/audio/vita_ngs.c port/platform/vita_savedata.c
+    target_sources(kf4_port PRIVATE port/platform/vita.c port/audio/vita_ngs.c port/platform/vita_savedata.c port/platform/vita_save_dialog.c
         port/platform/vita_dialog.c port/platform/vita_movie.c)
     target_link_libraries(kf4_port PUBLIC SceSysmem_stub SceKernelModulemgr_stub ScePower_stub SceAudio_stub SceCtrl_stub
                           SceTouch_stub SceNgsUser_stub SceSysmodule_stub SceAppUtil_stub SceRtc_stub

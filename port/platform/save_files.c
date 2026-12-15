@@ -133,7 +133,7 @@ static int make_folder(const char *path) {
 }
 
 static int index_ok(int index) {
-    return index >= 0 && index < PORT_SAVE_COUNT;
+    return index >= 0 && index < PORT_SAVE_SLOTS;
 }
 
 /* ---- Reading ---------------------------------------------------------------------------------- */

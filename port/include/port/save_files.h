@@ -36,7 +36,13 @@
 extern "C" {
 #endif
 
-#define PORT_SAVE_COUNT 3
+#define PORT_SAVE_COUNT 3 /* the game's own screens' saves */
+/* the saves there can be: on a PS Vita the system's screen of saved data lists any number (port_saves_system_screen) */
+#ifdef __vita__
+#define PORT_SAVE_SLOTS 100
+#else
+#define PORT_SAVE_SLOTS PORT_SAVE_COUNT
+#endif
 #define PORT_SAVE_RECORD_SIZE 0x180u
 #define PORT_SAVE_DATA_MAX 0x20000u
 
@@ -69,6 +75,11 @@ PortSaveState port_save_read(int index, uint8_t record[PORT_SAVE_RECORD_SIZE], u
    disk under its name, 0 when not (the save it replaces, if any, is then as it was). */
 int port_save_write(int index, const uint8_t record[PORT_SAVE_RECORD_SIZE], const uint8_t *data, size_t size);
 
+/* (PS Vita) the system's screen of saved data in place of the game's three saves: its list, then `act` on the slot
+   chosen (index for port_save_write and port_save_read: 1 when it wrote or read the save). -1 when it is not shown
+   (the saves are not the system's saved data), 0 when it closed with nothing done, 1 when act did it. On the game's
+   thread: it returns when the dialog has gone. */
+int port_saves_system_screen(int load, int (*act)(int slot));
 /* The last thing a read or write did, for the log and the overlay */
 const char *port_saves_message(void);
 

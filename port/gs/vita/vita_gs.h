@@ -34,6 +34,9 @@ void vita_gs_read_fifo(void *dst, uint32_t qwords);
 void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank);
 /* (the DMA controller's thread, with no work) the loading screen, while the game's vblanks have stopped */
 void vita_gs_idle(void);
+/* A system dialog is up (1) or gone (0): from the next vblank the renderer draws it over the game's last picture, each
+   vblank, until it has gone (port/platform/vita_save_dialog.c) */
+void vita_gs_dialog(int up);
 /* The counts on the screen (KF4_VITA_HUD=1) left out of the frames drawn from here on, or drawn again: for the vblanks
    before a picture of the screen is written (--dump-frames) */
 void vita_gs_hud_hide(int hide);

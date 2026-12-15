@@ -21,6 +21,7 @@
 #include "vita_gs.h"
 
 #include <arm_neon.h>
+#include <psp2/common_dialog.h>
 #include <psp2/display.h>
 #include <psp2/gxm.h>
 #include <psp2/io/stat.h>
@@ -66,6 +67,7 @@ extern "C" {
 #include "port/signs.h"
 #include "port/interp_camera.h"
 #include "port/platform.h"
+#include "port/settings.h"
 #include "port/stage.h"
 #include "port/quicksave.h"
 }
@@ -86,6 +88,7 @@ using namespace pcr;
 // Whether the water of a map with a reflection was out of sight in the frames last shown (Renderer::water_unseen),
 // written at each vblank by the DMA thread and read by the game's (vita_gs_water_unseen)
 std::atomic<bool> water_unseen_now{false};
+std::atomic<bool> dialog_wanted{false}; // (vita_gs_dialog)
 
 constexpr uint32_t SCREEN_W = VITA_GS_WIDTH, SCREEN_H = VITA_GS_HEIGHT, SCREEN_STRIDE = 1024;
 constexpr float GS_W = 640.0f, GS_H = 448.0f; // the game's frame
@@ -1882,6 +1885,11 @@ public:
         Stage stage(ST_VSYNC);
         uint64_t pmode = privileged[0];
         vblanks_++;
+        if (dialog_wanted.load(std::memory_order_acquire) || dialog_backdrop_ != nullptr) {
+            if (dialog_vblank()) {
+                return;
+            }
+        }
         if ((port_extra(PORT_EXTRA_PERFORMANCE) != 0) != hud_) {
             hud_switch(!hud_); // (the System menu's Extras page: port/include/port/extras.h)
         }
@@ -4380,6 +4388,81 @@ private:
     // The loading screen (port_loading_brightness): the Idol of Sorrow's picture at the bottom right of the frame on
     // the screen, which is black while the game loads, drawn again each vblank at the brightness of the moment. Its
     // picture is over black already, so it is drawn without blending and covers the last vblank's.
+    // A system dialog (the saved data's list: port/platform/vita_save_dialog.c) over the last picture of the game: the
+    // game is stopped while it is up, its thread calling sceGsSyncV, so each vblank the picture that was on the screen
+    // as it opened is copied into a buffer not on the screen, the system draws its dialog over it
+    // (sceCommonDialogUpdate) and that buffer is put on the screen. False when the dialog has gone (the game's frames
+    // go on), the copy let go.
+    bool dialog_vblank() {
+        constexpr uint32_t BYTES = SCREEN_STRIDE * SCREEN_H * 4;
+        if (!dialog_wanted.load(std::memory_order_acquire)) {
+            sceGxmDisplayQueueFinish();
+            free(dialog_backdrop_);
+            dialog_backdrop_ = nullptr;
+            return false;
+        }
+        if (shown_ < 0 || shown_ >= SCREENS) {
+            return false;
+        }
+        if (dialog_backdrop_ == nullptr) {
+            flush_prims();
+            if (open_ >= 0) {
+                end_scene();
+            }
+            sceGxmFinish(context_);
+            sceGxmDisplayQueueFinish();
+            if (dialog_depth_ == nullptr) { // (kept: 2 MB of the main memory, the next dialog's too)
+                dialog_depth_ = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                                          ((SCREEN_W + 31) & ~31u) * ((SCREEN_H + 31) & ~31u) * 4,
+                                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
+            }
+            dialog_backdrop_ = static_cast<uint8_t *>(memalign(64, BYTES));
+            if (dialog_backdrop_ == nullptr || dialog_depth_ == nullptr) {
+                fprintf(stderr, "[vita gs] no memory for a dialog's pictures\n");
+                free(dialog_backdrop_);
+                dialog_backdrop_ = nullptr;
+                return false;
+            }
+            memcpy(dialog_backdrop_, screens_[shown_].pixels, BYTES);
+        }
+        const int b = (shown_ + 1) % SCREENS;
+        Screen &sc = screens_[b];
+        sceGxmDisplayQueueFinish(); // (it is not on the screen, nor queued for it)
+        // (KF4_VITA_DIALOG_SHOT=N, a test: the dialog's picture after N vblanks to dialog.raw in the data folder,
+        // SCREEN_STRIDE pixels across)
+        static int shot_at = getenv("KF4_VITA_DIALOG_SHOT") ? atoi(getenv("KF4_VITA_DIALOG_SHOT")) : 0;
+        if (shot_at > 0 && --shot_at == 0) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/dialog.raw", port_data_dir());
+            uint8_t *copy = static_cast<uint8_t *>(malloc(BYTES));
+            FILE *f = copy ? fopen(path, "wb") : nullptr;
+            if (f) {
+                memcpy(copy, screens_[shown_].pixels, BYTES);
+                fwrite(copy, 1, BYTES, f);
+                fclose(f);
+                fprintf(stderr, "[vita gs] the dialog's picture: %s\n", path);
+            }
+            free(copy);
+        }
+        sceDmacMemcpy(sc.pixels, dialog_backdrop_, BYTES);
+        SceCommonDialogUpdateParam update;
+        memset(&update, 0, sizeof(update));
+        update.renderTarget.colorFormat = SCE_GXM_COLOR_FORMAT_A8B8G8R8;
+        update.renderTarget.surfaceType = SCE_GXM_COLOR_SURFACE_LINEAR;
+        update.renderTarget.width = SCREEN_W;
+        update.renderTarget.height = SCREEN_H;
+        update.renderTarget.strideInPixels = SCREEN_STRIDE;
+        update.renderTarget.colorSurfaceData = sc.pixels;
+        update.renderTarget.depthSurfaceData = dialog_depth_;
+        update.displaySyncObject = between_on_ ? flip_sync_[~flips_ & 1] : sc.sync; // (the one show queues it with)
+        sceCommonDialogUpdate(&update);
+        show(sc);
+        shown_ = b;
+        sc.drawn = false;
+        sc.live = false;
+        return true;
+    }
+
     void loading_vblank() {
         const int bright = port_loading_brightness();
         if (bright < 0 || shown_ < 0 || shown_ >= SCREENS) {
@@ -7340,6 +7423,8 @@ private:
     int notice_kind_ = 0, notice_left_ = 0;
     Bound idol_;                               // the loading screen's picture (loading_vblank)
     bool idol_ready_ = false, idol_tried_ = false, idol_drawn_ = false;
+    uint8_t *dialog_backdrop_ = nullptr; // (dialog_vblank: the picture under a system dialog)
+    void *dialog_depth_ = nullptr;
     uint64_t last_vsync_us_ = 0, last_loading_us_ = 0;
     int edges_ = 0; // the brightness of the lines down the picture's sides, 0 to 128 (none)
     uint8_t bar_colour_[4] = {0, 0, 0, 255};
@@ -7565,6 +7650,10 @@ extern "C" void vita_gs_read_fifo(void *dst, uint32_t qwords) {
 extern "C" void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank) {
     (void)vblank;
     renderer->vsync(privileged);
+}
+
+extern "C" void vita_gs_dialog(int up) {
+    dialog_wanted.store(up != 0, std::memory_order_release);
 }
 
 extern "C" void vita_gs_idle(void) {

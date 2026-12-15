@@ -201,7 +201,26 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
 
 ## Saves (2026-12-14)
 
-The game's three saves are the Vita's own saved data (`port/platform/vita_savedata.c`): `savedata0:`, which the system
+**The system's screen of saved data** (2026-12-15, `port/platform/vita_save_dialog.c`): a save point's save and the
+title's and System menu's load show the Vita's own list (sceSaveDataDialog) in place of the game's three saves, so there
+can be up to 100 (`PORT_SAVE_SLOTS`). Saving lists "New Saved Data" (the first free slot) and every save, the newest
+first; then the system's overwrite question, its "saving" message while the save is written, and its "complete" one.
+Loading lists the saves, shows "loading" and the game loads it as after a card's load (no save: the system's "no saved
+data"). The game's screens open as before and, as they open, hand over (`Saves_SystemScreen`, game/saves.c; patched in
+ui/trade.c's `SaveScreen_UpdateCardSelect` and ui/menu_screens.c's `Menu_UpdateCardSlot`), then leave as Circle would.
+
+- The SDK has no header for the dialog: its types are in vita_save_dialog.c, as the system takes them (the layouts
+  the Vita3K emulator has).
+- While it is up the game's thread waits a vblank at a time; the renderer copies the picture that was on the screen
+  into the buffer that is not, the system draws its dialog there (`sceCommonDialogUpdate`) and that buffer goes on
+  the screen (`dialog_vblank`, `vita_gs_dialog`). `KF4_VITA_DIALOG_SHOT=N` (a test) writes its picture after N
+  vblanks to `dialog.raw` in the data folder (1024 pixels across).
+- A slot's words are UTF-8 (the SDK's header has them as 16-bit characters): the builds before wrote them as 16-bit
+  characters, which the list showed as their first letter; a start describes those slots again (their date then
+  the start's). A slot with no save in it is not listed.
+- Not tried by a script: choosing in the list (the system's own buttons), so a save and a load through it.
+
+The saves are the Vita's own saved data (`port/platform/vita_savedata.c`): `savedata0:`, which the system
 keeps in `ux0:user/00/savedata/HOLY00001`, one of the system's slots a save, so the Content Manager copies them as an
 official game's. The files are the PC's
 (`port/include/port/save_files.h`): `saveN.kf4save`, with `saveN.kf4save.bak`, the save it replaced.

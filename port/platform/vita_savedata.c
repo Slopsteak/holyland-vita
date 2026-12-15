@@ -97,12 +97,16 @@ static void place_name(int area, char *out, size_t room) {
     out[n] = '\0';
 }
 
-static void put_wide(SceWChar16 *to, size_t room, const char *from) {
+/* The slot's words are UTF-8 (the SDK's header has them as 16-bit characters, the same bytes: 64 for the title, 128
+   the subtitle, 512 the detail), which the system's screens show; ours are ASCII */
+static void put_text(SceWChar16 *to, size_t characters, const char *from) {
+    char *bytes = (char *)to;
+    const size_t room = characters * sizeof(SceWChar16);
     size_t i = 0;
     for (; from[i] != '\0' && i + 1 < room; i++) {
-        to[i] = (SceWChar16)(unsigned char)from[i];
+        bytes[i] = from[i];
     }
-    to[i] = 0;
+    memset(bytes + i, 0, room - i);
 }
 
 static int32_t word(const uint8_t *record, int at) {
@@ -114,20 +118,20 @@ static int32_t word(const uint8_t *record, int at) {
 static void describe(SceAppUtilSaveDataSlotParam *param, int index, const uint8_t *record) {
     char text[256], place[96];
     memset(param, 0, sizeof(*param));
-    put_wide(param->title, 32, "King's Field: The Ancient City");
+    put_text(param->title, 32, "King's Field: The Ancient City");
     place_name(word(record, 0x04), place, sizeof(place));
     if (place[0] != '\0') {
-        put_wide(param->subTitle, 64, place);
+        put_text(param->subTitle, 64, place);
     } else {
         snprintf(text, sizeof(text), "Save %d", index + 1);
-        put_wide(param->subTitle, 64, text);
+        put_text(param->subTitle, 64, text);
     }
     const uint8_t *time = record + 0x178;
     const int hours = time[3] + time[5] * 99;
     snprintf(text, sizeof(text), "Level %d   HP %d/%d   MP %d/%d   Gold %d\nPlay time %d:%02d:%02d", word(record, 0x0C),
              word(record, 0x10), word(record, 0x14), word(record, 0x18), word(record, 0x1C), word(record, 0x28), hours,
              time[2], time[1]);
-    put_wide(param->detail, 256, text);
+    put_text(param->detail, 256, text);
     sceRtcGetCurrentClockLocalTime(&param->modifiedTime);
 }
 
@@ -282,7 +286,7 @@ int port_vita_saves_open(void) {
     }
     // a save put in import/ replaces that save; the replaced one is exported first, the file renamed .imported
     folder_path(old, sizeof(old), "import");
-    for (int i = 0; i < PORT_SAVE_COUNT; i++) {
+    for (int i = 0; i < PORT_SAVE_SLOTS; i++) {
         snprintf(path, sizeof(path), "%s/save%d.kf4save", old, i + 1);
         if (!exists(path)) {
             continue;
@@ -298,8 +302,22 @@ int port_vita_saves_open(void) {
             sceIoRename(path, done);
         }
     }
+    // the slots written by the builds before this one, whose words the system showed as their first letter (written as
+    // 16-bit characters), described again from their saves' records, their dates kept
+    for (int i = 0; i < PORT_SAVE_SLOTS; i++) {
+        static SceAppUtilSaveDataSlotParam was, param;
+        static uint8_t record[PORT_SAVE_RECORD_SIZE];
+        if (sceAppUtilSaveDataSlotGetParam((unsigned)i, &was, NULL) < 0 || ((const char *)was.title)[1] != '\0' ||
+            port_save_record(i, record) != PORT_SAVE_OK) {
+            continue;
+        }
+        describe(&param, i, record);
+        param.modifiedTime = was.modifiedTime;
+        const int err = sceAppUtilSaveDataSlotSetParam((unsigned)i, &param, NULL);
+        fprintf(stderr, "[saves] save %d described again for the system's screens%s\n", i + 1, err < 0 ? " (failed)" : "");
+    }
     // the export folder has each save
-    for (int i = 0; i < PORT_SAVE_COUNT; i++) {
+    for (int i = 0; i < PORT_SAVE_SLOTS; i++) {
         folder_path(path, sizeof(path), "export");
         snprintf(path + strlen(path), sizeof(path) - strlen(path), "/save%d.kf4save", i + 1);
         if (!exists(path) && port_save_record(i, NULL) == PORT_SAVE_OK) {

@@ -536,3 +536,53 @@ s32 SaveCard_HasAnySave(void) {
     }
     return 0;
 }
+
+/* ---- The PS Vita's own screen of saved data (port_saves_system_screen) -------------------------------- */
+#ifdef __vita__
+void Game_WriteSaveImage(void);
+void PlayTime_Update(void);
+extern u8 save_image[0x20000];
+
+static SaveInfo system_record;
+
+/* a slot of the system's: the game written there (as the save screen writes it, ui/trade.c) */
+static int system_write(int slot) {
+    PlayTime_Update();
+    Game_WriteSaveImage();
+    fill_record(&system_record);
+    if (!port_save_write(slot, (const uint8_t *)&system_record, save_image, *(const u32 *)save_image)) {
+        return 0;
+    }
+    if (slot < PORT_SAVE_COUNT) {
+        infos[slot] = system_record;
+    }
+    port_automap_save_file(slot + 1, 1);
+    port_hands_save_file(slot + 1, 1);
+    port_mod_save_file(slot + 1, 1); /* the mods' plugins: HL_EVENT_SAVE_WRITTEN (port/include/port/mod_api.h) */
+    return 1;
+}
+
+/* a slot of the system's read into save_image, the game to load it as after a card's load */
+static int system_read(int slot) {
+    SaveInfo record;
+    size_t size;
+
+    memset(save_image, 0, sizeof(save_image));
+    if (port_save_read(slot, (uint8_t *)&record, save_image, sizeof(save_image), &size) != PORT_SAVE_OK) {
+        return 0;
+    }
+    port_automap_save_file(slot + 1, 0);
+    port_hands_save_file(slot + 1, 0);
+    port_mod_save_file(slot + 1, 0); /* the mods' plugins: HL_EVENT_SAVE_LOADED */
+    save_loaded = 1;
+    game_status.bit9 = 1;
+    return 1;
+}
+
+/* (the save and load screens, ui/trade.c and ui/menu_screens.c, as they open) the system's screen in place of the
+   game's three saves: 1 when it was shown (the screen then leaves as Circle would; after a load the game loads it as
+   after a card's), 0 when the game's own screen goes on */
+int Saves_SystemScreen(int save) {
+    return port_saves_system_screen(!save, save ? system_write : system_read) >= 0;
+}
+#endif

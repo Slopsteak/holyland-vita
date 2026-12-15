@@ -1283,6 +1283,18 @@ Killzone: Mercenary and WipEout 2048 did, and the HUD, the menus and the text st
   rest's cost alone). `--stats`: the pictures at each size, the steps, the late pictures; with `KF4_VITA_SCENE_TIME=1`
   the world's and the rest's scenes timed apart.
 
+### The fires' glow at half size: not done (2026-12-15)
+
+Tried for map 9's glow (draws 64 to 112 of a picture, 6.6 ms of its 15): light added (blend `141f`, the GS's sprites)
+and taken away (`143f`, the effect models' quads) could be gathered apart, at half size, and added and taken from the
+frame after, were the draws free of the world. They are not: counted at map 9, the added light's draws test the depth
+(GEQUAL) 16,000 times to 3,700 not, the light taken away's 15,000 to none, and left out (those that do not test it)
+they cost 0.4 ms. A buffer of half the size has no depth of the world to test against: the glow would show through the
+walls and the hands, or each glow program would test a depth buffer read as a texture and throw its pixels away, which
+turns off the chip's own hidden surface removal for those draws and costs about what the smaller size saves. Dynamic
+resolution draws the glow smaller with the rest of the world where the chip is late. `KF4_VITA_BETWEEN_PROFILE` now
+shows each draw's depth test (`z`: the function, 6 GEQUAL, 7 always; 0x10 written).
+
 ### Shadows, the reflection and the effects: the chip's time (2026-12-15)
 
 `KF4_VITA_SCENE_TIME=1` now also times the scenes of the game's own buffers. The pace run at 60 (walk_tour.pad from the

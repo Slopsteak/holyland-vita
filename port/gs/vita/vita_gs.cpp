@@ -6001,6 +6001,7 @@ private:
         };
         std::vector<Draw> draws;
         uint64_t key = 0;
+        uint32_t depth = 0; // (the depth test's function, and whether it writes: in the key's top byte)
         for (const uint32_t *w = tape_.data(), *const end = w + tape_.size(); w < end;) {
             switch (*w & 0xFF) {
             case T_VERTEX: case T_STREAM: case T_STENCIL_REF: w += 2; break;
@@ -6013,10 +6014,12 @@ private:
                 }
                 w += 2;
                 break;
-            case T_RESERVE_V: case T_RESERVE_F: case T_STENCIL_FUNC: case T_DEPTH: w += 1; break;
+            case T_RESERVE_V: case T_RESERVE_F: case T_STENCIL_FUNC: w += 1; break;
+            case T_DEPTH: depth = (*w >> 8 & 0xF) | (*w >> 31) << 4; w += 1; break;
             case T_UNIFORM: w += 2 + (*w >> 8); break;
             case T_TEXTURE: w += 1 + TEXTURE_WORDS; break;
-            case T_DRAW: draws.push_back({w[2], key}); w += 3; break;
+            case T_SPLIT: w += 1; break;
+            case T_DRAW: draws.push_back({w[2], key | uint64_t(depth) << 56}); w += 3; break;
             case T_MOVE: w += 8 + ((*w & T_MOVE_SKIN) ? 32 : 16); break;
             default: return;
             }
@@ -6062,8 +6065,8 @@ private:
             fprintf(stderr, "[vita gs]   the first %u draws: %.2f ms; added:", count, ms);
             for (const auto &k : kinds) {
                 // (the pixel program's variant, its blend as blend_of made it, 1 for a mesh's; draws, triangles)
-                fprintf(stderr, " [v%x b%x %u: %u draws %u tris]", unsigned(k.first & 0xFFFF), unsigned(k.first >> 16 & 0xFFFFFFFF),
-                        unsigned(k.first >> 48), k.second.first, k.second.second);
+                fprintf(stderr, " [v%x b%x %u z%x: %u draws %u tris]", unsigned(k.first & 0xFFFF), unsigned(k.first >> 16 & 0xFFFFFFFF),
+                        unsigned(k.first >> 48 & 0xFF), unsigned(k.first >> 56), k.second.first, k.second.second);
             }
             fprintf(stderr, "\n");
             before = count;

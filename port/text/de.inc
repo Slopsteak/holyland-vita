@@ -268,6 +268,8 @@
 {"Smith repairs and upgrades finish instantly. Also shows the stat changes.", "Reparaturen und Aufwertungen beim Schmied sind sofort fertig. Zeigt auch die Änderungen der Werte."},
 {"Smith Job Timers", "Schmied-Restzeit"},
 {"Receive at the smith lists every item he holds. Items not ready are greyed, with the time left.", "Beim Schmied zeigt die Abholliste alles, was er hat. Nicht fertige Gegenstände sind ausgegraut, mit der Restzeit."},
+{"Smith Works While Away", "Schmied arbeitet weiter"},
+{"The smith's work goes on in real time: while the game is paused or closed, and while the system sleeps.", "Die Arbeit des Schmieds läuft in Echtzeit weiter: wenn das Spiel pausiert oder geschlossen ist und während das System schläft."},
 {"Difficulty", "Schwierigkeit"},
 {"Attack Tracking", "Angriffsverfolgung"},
 {"How fast enemies turn to track you while winding up an attack. Auto uses 3x with a mouse and, with a controller, the Stick Turn Speed.", "Wie schnell sich Gegner beim Ausholen zu einem Angriff zu dir drehen. Auto verwendet 3x mit einer Maus und mit einem Controller die Stick-Drehgeschwindigkeit."},

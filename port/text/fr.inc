@@ -268,6 +268,8 @@
 {"Smith repairs and upgrades finish instantly. Also shows the stat changes.", "Les réparations et améliorations du forgeron sont instantanées. Montre aussi les changements de stats."},
 {"Smith Job Timers", "Minuteur du forgeron"},
 {"Receive at the smith lists every item he holds. Items not ready are greyed, with the time left.", "Chez le forgeron, la liste des objets à reprendre montre tout ce qu'il garde. Ceux qui ne sont pas prêts sont grisés, avec le temps restant."},
+{"Smith Works While Away", "Le forgeron travaille en votre absence"},
+{"The smith's work goes on in real time: while the game is paused or closed, and while the system sleeps.", "Le travail du forgeron avance en temps réel : quand le jeu est en pause ou fermé, et pendant la veille du système."},
 {"Difficulty", "Difficulté"},
 {"Attack Tracking", "Suivi des attaques"},
 {"How fast enemies turn to track you while winding up an attack. Auto uses 3x with a mouse and, with a controller, the Stick Turn Speed.", "La vitesse à laquelle les ennemis se tournent pour vous suivre en préparant une attaque. Auto utilise 3x avec une souris et, avec une manette, la vitesse de rotation du stick."},

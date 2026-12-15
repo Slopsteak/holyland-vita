@@ -268,6 +268,8 @@
 {"Smith repairs and upgrades finish instantly. Also shows the stat changes.", "Las reparaciones y mejoras del herrero terminan al instante. También muestra los cambios de estadísticas."},
 {"Smith Job Timers", "Tiempo del herrero"},
 {"Receive at the smith lists every item he holds. Items not ready are greyed, with the time left.", "En el herrero, la lista de objetos para recoger muestra todo lo que tiene. Los que no están listos aparecen en gris, con el tiempo restante."},
+{"Smith Works While Away", "El herrero trabaja en tu ausencia"},
+{"The smith's work goes on in real time: while the game is paused or closed, and while the system sleeps.", "El trabajo del herrero sigue en tiempo real: con el juego en pausa o cerrado, y mientras el sistema está en reposo."},
 {"Difficulty", "Dificultad"},
 {"Attack Tracking", "Seguimiento de ataques"},
 {"How fast enemies turn to track you while winding up an attack. Auto uses 3x with a mouse and, with a controller, the Stick Turn Speed.", "Lo rápido que giran los enemigos para seguirte mientras preparan un ataque. Auto usa 3x con ratón y, con mando, la velocidad de giro del stick."},

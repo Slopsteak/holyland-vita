@@ -268,6 +268,8 @@
 {"Smith repairs and upgrades finish instantly. Also shows the stat changes.", "Riparazioni e miglioramenti del fabbro finiscono subito. Mostra anche le variazioni delle statistiche."},
 {"Smith Job Timers", "Timer del fabbro"},
 {"Receive at the smith lists every item he holds. Items not ready are greyed, with the time left.", "Dal fabbro, l'elenco degli oggetti da ritirare mostra tutto ciò che tiene. Quelli non pronti sono in grigio, con il tempo rimanente."},
+{"Smith Works While Away", "Il fabbro lavora in tua assenza"},
+{"The smith's work goes on in real time: while the game is paused or closed, and while the system sleeps.", "Il lavoro del fabbro prosegue in tempo reale: con il gioco in pausa o chiuso, e mentre il sistema è in standby."},
 {"Difficulty", "Difficoltà"},
 {"Attack Tracking", "Inseguimento negli attacchi"},
 {"How fast enemies turn to track you while winding up an attack. Auto uses 3x with a mouse and, with a controller, the Stick Turn Speed.", "Quanto in fretta i nemici si girano per seguirti mentre preparano un attacco. Auto usa 3x con il mouse e, con un controller, la velocità di rotazione della leva."},

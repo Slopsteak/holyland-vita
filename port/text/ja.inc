@@ -268,6 +268,8 @@
 {"Smith repairs and upgrades finish instantly. Also shows the stat changes.", "鍛冶屋の修理と強化がすぐに終わります。能力の変化も表示します。"},
 {"Smith Job Timers", "鍛冶の残り時間"},
 {"Receive at the smith lists every item he holds. Items not ready are greyed, with the time left.", "鍛冶屋で品を受け取るとき、預けた品をすべて表示します。まだできていない品は暗く表示され、残り時間が付きます。"},
+{"Smith Works While Away", "留守中も鍛冶が進む"},
+{"The smith's work goes on in real time: while the game is paused or closed, and while the system sleeps.", "鍛冶屋の仕事が実際の時間で進みます。ゲームの一時停止中や終了中、本体のスリープ中も進みます。"},
 {"Difficulty", "難易度"},
 {"Attack Tracking", "攻撃の追尾"},
 {"How fast enemies turn to track you while winding up an attack. Auto uses 3x with a mouse and, with a controller, the Stick Turn Speed.", "敵が攻撃の溜めの間にあなたを追って向きを変える速さです。自動では、マウスなら3x、コントローラーならスティックの旋回速度に合わせます。"},

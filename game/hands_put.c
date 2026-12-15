@@ -12,6 +12,7 @@
 #include "ui/menu.h"
 #include "ui/menu_draw.h"
 #include "ui/menu_point.h"
+#include "port/console.h"
 #include "port/hands.h"
 #include "port/platform.h"
 #include "hands_put.h"
@@ -233,15 +234,20 @@ static void draw_line(int lines, int line, const Hand *hand) {
     const u16 *name = Hands_ValueName(box.kind, hand->slots[line]);
     char number[4];
 
+    /* (a console's: the shortcut's button, as its Key Config has it) */
+    const int console = port_console() && box.kind == HAND_HOTKEY;
+    const int name_x = console ? 76 : NAME_X;
+
     number[0] = (char)('1' + line);
     number[1] = '\0';
-    ascii_at(BOX_LEFT + NUMBER_X, top, faded(0x80, 0x80, 0x80, box.alpha), number);
+    ascii_at(BOX_LEFT + NUMBER_X, top, faded(0x80, 0x80, 0x80, box.alpha),
+             console ? port_button_name(port_action_button((PortConsoleAction)(PORT_ACTION_SHORTCUT_1 + line))) : number);
     if (name != NULL) {
-        text_at(BOX_LEFT + NAME_X, top, faded(0x80, 0x80, 0x80, box.alpha), (u16 *)name, NAME_GLYPHS);
+        text_at(BOX_LEFT + name_x, top, faded(0x80, 0x80, 0x80, box.alpha), (u16 *)name, NAME_GLYPHS);
     } else {
-        ascii_at(BOX_LEFT + NAME_X, top, faded(0x50, 0x50, 0x50, box.alpha), "-");
+        ascii_at(BOX_LEFT + name_x, top, faded(0x50, 0x50, 0x50, box.alpha), "-");
     }
-    if (line == hand->out) {
+    if (line == hand->out && !console) {
         ascii_at(BOX_LEFT + MARK_X, top, faded(0x80, 0x80, 0x3C, box.alpha), "E");
     }
 }

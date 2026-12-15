@@ -31,6 +31,38 @@ void port_title_row_step(PortTitleRow row, int by);
 void port_picture_edges_show(int brightness);
 int port_picture_edges(void); /* (the renderer, once a vblank) */
 
+/* ---- The buttons (a console's own Key Config page, game/key_page.c) ------------------------------------------
+   In play the sticks walk, turn and look; every button but START (the pause) does one of these, and each does one.
+   A button's value is the PS2 pad's bit the Vita reads it as (L and R as L1 and R1). */
+typedef enum {
+    PORT_ACTION_ATTACK,
+    PORT_ACTION_MAGIC,
+    PORT_ACTION_EVENT,
+    PORT_ACTION_RUN,
+    PORT_ACTION_QUICK_TURN,
+    PORT_ACTION_MENU,
+    PORT_ACTION_SHORTCUT_1, /* to _5: the shortcuts' slots, the fifth the game's own (Select) */
+    PORT_ACTION_SHORTCUT_2,
+    PORT_ACTION_SHORTCUT_3,
+    PORT_ACTION_SHORTCUT_4,
+    PORT_ACTION_SHORTCUT_5,
+    PORT_ACTION_COUNT
+} PortConsoleAction;
+
+#define PORT_BUTTON_COUNT 11 /* the buttons there are to choose from: as many as the actions */
+extern const unsigned short port_buttons[PORT_BUTTON_COUNT];
+const char *port_button_name(unsigned short bit); /* "L", "Up", ... */
+
+unsigned short port_action_button(PortConsoleAction action);
+const char *port_action_name(PortConsoleAction action);
+/* `action` to the next (step 1) or the one before (step -1) button; the action that had that button takes this
+   one's */
+void port_action_step(PortConsoleAction action, int step);
+void port_actions_default(void);
+int port_actions_are_default(void);
+void port_actions_read(const void *object); /* settings.json's "vita_buttons" (a cJSON *) */
+void port_actions_write(void *object);
+
 /* (the Vita's renderer's thread, as the GS's vblank comes, before the renderer has it) what waits for the end of a frame */
 void port_console_vblank(void);
 

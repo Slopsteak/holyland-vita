@@ -15,6 +15,7 @@
 
 #include "cJSON.h"
 #include "port/file_replace.h"
+#include "port/console.h"
 #include "port/hands.h"
 #include "port/platform.h"
 #include "port/settings.h"
@@ -100,6 +101,9 @@ void port_hands_settings_read(const void *mods_json) {
     found = named(cJSON_GetObjectItemCaseSensitive(mods, "hands_cards"), port_hands_cards_names, PORT_HANDS_CARDS_COUNT);
     if (found >= 0) {
         port_hands.cards = (PortHandsCards)found;
+    }
+    if (port_console()) { /* (a console's five shortcuts are its hotkeys) */
+        port_hands.enabled = 1;
     }
 }
 

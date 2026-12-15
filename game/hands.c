@@ -22,6 +22,7 @@
 #include "player/player.h"
 #include "sound/sound.h"
 #include "ui/menu.h"
+#include "port/console.h"
 #include "port/hands.h"
 #include "port/platform.h"
 #include "hands_cross.h"
@@ -297,6 +298,9 @@ static void follow_game(void) {
     int kind;
     int slot;
 
+    if (port_console()) { /* (Shortcut 5, Select, is the game's own shortcut: the others are used, not swapped to) */
+        state->hands[HAND_HOTKEY].out = HAND_SLOTS_MAX - 1;
+    }
     for (kind = 0; kind < HAND_COUNT; kind++) {
         Hand *hand = &state->hands[kind];
         int held = rules[kind].held();
@@ -492,6 +496,9 @@ void Hands_Poll(void) {
     int key;
 
     last_poll = now;
+    if (port_console()) {
+        port_hands.enabled = 1;
+    }
     if (Quick_WhyNotInPlay() == NULL && port_hands_new_game() && port_hands.enabled) {
         memset(&port_hands_state, 0, sizeof(port_hands_state));
         port_hands_changed();
@@ -564,6 +571,10 @@ const u16 *Hands_ValueName(HandKind kind, int value) {
    box itself let this Cross through to equip (0, as on the rows without slots: the game equips) */
 int Hands_Choose(MenuItemList *list, MenuItem *item) {
     int kind = port_hands.enabled ? kind_of_row(list) : -1;
+
+    if (port_console() && kind != HAND_HOTKEY) { /* (a console's has the shortcuts only) */
+        kind = -1;
+    }
 
     if (HandsPut_TakeEquip() || kind < 0) {
         return 0;

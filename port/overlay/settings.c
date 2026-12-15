@@ -662,6 +662,7 @@ void port_settings_load(void) {
     port_stats_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the extended stats mod */
     port_automap_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the automap mod */
     port_hands_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the hands mod */
+    port_actions_read(cJSON_GetObjectItemCaseSensitive(document, "vita_buttons")); /* a console's Key Config */
     port_hud_fade_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the HUD's fade when idle */
     {
         const char *language = read_string(cJSON_GetObjectItemCaseSensitive(document, "game"), "language");
@@ -1014,6 +1015,9 @@ void port_settings_save(void) {
     port_stats_settings_write(section("mods")); /* the extended stats mod */
     port_automap_settings_write(section("mods")); /* the automap mod */
     port_hands_settings_write(section("mods")); /* the hands mod */
+    if (port_console()) {
+        port_actions_write(section("vita_buttons"));
+    }
     port_hud_fade_settings_write(section("mods")); /* the HUD's fade when idle */
     if (s->language[0] != 0) {
         put(section("game"), "language", cJSON_CreateString(s->language));

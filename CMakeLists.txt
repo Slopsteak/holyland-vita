@@ -830,7 +830,7 @@ target_sources(game_data PRIVATE game/hands.c game/hands_cross.c game/hands_put.
 target_sources(game_data PRIVATE game/recollection_scroll.c)
 target_sources(game_data PRIVATE game/menu_sounds.c)
 # the Extras page of the System menu (port/include/port/extras.h; ui.patch, player.patch)
-target_sources(game_data PRIVATE game/extras.c game/menu_page.c)
+target_sources(game_data PRIVATE game/extras.c game/menu_page.c game/key_page.c game/console_controls.c)
 # a console's rows of the title screen's Settings, and the HUD's size (port/include/port/console.h; ui.patch)
 target_sources(game_data PRIVATE game/title_options.c game/hud_size.c)
 # Smith Job Timers: the smith's Receive list with the time left (game/smith_jobs.c; ui.patch)

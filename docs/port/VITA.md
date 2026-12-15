@@ -159,16 +159,17 @@ another can show as `__call_exitprocs`.
 
 A start from the home screen with no `args.txt` plays the game: the title, sound, saves in `ux0:data/holyland/saves/`.
 
-- **Buttons** (`port/sdk/libpad.c`, `vita_read`): the Vita's buttons are the PS2 pad's of the same name, L and R are L1
-  and R1, both sticks are read. The front screen stands for what a Vita has no button for: its top-left corner is L2,
-  top-right R2, bottom-left L3, bottom-right R3 (`KF4_VITA_TOUCH=0`: the screen is not read). The game's own controls
-  are unchanged (d-pad to walk and turn, L1/R1 to step aside, square to attack, triangle for magic, cross to act, circle
-  for the menu, start to pause), and twin-stick is on by default there (the right stick looks), as a Vita has no L2 and
-  R2 to look up and down with.
-- **Quick saves**: the middle of the front screen held for a second saves (its top) or loads (its bottom) the quick
-  save. There is no text to say how it went, so the bars beside the picture (at 16:9, 10 pixels at each edge) go green
-  for saved, blue for loaded, red for neither, and fade (`port_quick_outcome`). Save states are not available (game RAM
-  has no fixed address there).
+- **Buttons** (`port/sdk/libpad.c`, `vita_read`; `game/console_controls.c`, `game/key_page.c`): the Vita's buttons
+  are the PS2 pad's of the same name (L and R are L1 and R1), both sticks are read, and the front screen is not
+  (`KF4_VITA_TOUCH=1` reads it as before: its corners L2, R2, L3, R3, its middle held the quick saves). In play the
+  sticks walk, turn and look (twin-stick, on by default here) and each button does one thing, as the game's Key Config
+  page (the System menu's and the title's Configuration, redrawn for a console) sets it, in `settings.json`'s
+  `vita_buttons`: Attack Square, Magic Triangle, Event Cross, Run L (held), Quick Turn R (half a turn in nine game
+  frames, eased), Menu Circle, Shortcuts 1 to 4 the d-pad's Up, Right, Down, Left, Shortcut 5 Select (the game's own
+  shortcut); Start pauses. A button chosen for an action that has one already swaps with it. The game's own button
+  settings are set from these each frame of play (a save loaded writes its own over them); the walking buttons keep
+  the game's usual bits unless an action has one, so the game's other screens read them as before. Run, Quick Turn and
+  Shortcuts 1 to 4 the port does itself. Only with twin-stick on, so a pad script (twin-stick off) plays as the PS2's.
 - **Settings**: `ux0:data/holyland/settings.json`, the other hosts' file, read by a start with no pad script and
   written with the defaults when it is not there; edit it by hand (there is no menu). The Vita's own defaults: the
   picture 16:9 (`"widescreen": "off"` for 4:3 with bars), the sky `"modern"`, twin-stick on. What only a PC has (the

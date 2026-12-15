@@ -537,11 +537,14 @@ static int use_sdl;
 /* The Vita has every button of the PS2's pad but L2, R2, L3 and R3: those are the corners of the front screen
    (L2 top left, R2 top right, L3 bottom left, R3 bottom right), each a third of its width and two fifths of its
    height. With a controller that has them (a PlayStation TV's), its own count too. The buttons' bits are the PS2
-   pad's own (the system's "2" reads give L and R as L1 and R1). KF4_VITA_TOUCH=0: the screen is not read.
+   pad's own (the system's "2" reads give L and R as L1 and R1).
 
    The middle third of the screen is the quick saves' (port/include/port/quicksave.h), held for a second: its top
    saves, its bottom loads. The renderer says how it went with the bars beside the picture (port/gs/vita/vita_gs.cpp:
-   green saved, blue loaded, red neither). */
+   green saved, blue loaded, red neither).
+
+   Since 2026-12-14 the screen is read only with KF4_VITA_TOUCH=1: the game is played with the Vita's own buttons, as
+   its Key Config page sets them (game/key_page.c), and the sticks. */
 static int vita_touch = 1;
 #define VITA_HOLD_VBLANKS 60
 
@@ -549,7 +552,7 @@ static void vita_pad_start(void) {
     const char *touch = getenv("KF4_VITA_TOUCH");
 
     sceCtrlSetSamplingModeExt(SCE_CTRL_MODE_ANALOG_WIDE);
-    vita_touch = touch == NULL || atoi(touch) != 0;
+    vita_touch = touch != NULL && atoi(touch) != 0; /* (off: the game is played with the buttons alone) */
     if (vita_touch) {
         sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
     }

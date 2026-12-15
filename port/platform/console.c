@@ -1,5 +1,8 @@
 /* What a machine with only the game's own menus adds to them (port/include/port/console.h) */
 #include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
 
 #include "port/console.h"
 #include "port/host.h"
@@ -147,4 +150,121 @@ void port_title_row_step(PortTitleRow row, int by) {
     port_event("title: %s %s", rows[row].name, choices[place].label);
     port_settings_changed();
     port_settings_save(); /* (now: the player leaves a Vita's program by the home button) */
+}
+
+/* ---- The buttons ------------------------------------------------------------------------------------------- */
+
+#define BIT_SELECT 0x0001
+#define BIT_UP 0x0010
+#define BIT_RIGHT 0x0020
+#define BIT_DOWN 0x0040
+#define BIT_LEFT 0x0080
+#define BIT_L 0x0400
+#define BIT_R 0x0800
+#define BIT_TRIANGLE 0x1000
+#define BIT_CIRCLE 0x2000
+#define BIT_CROSS 0x4000
+#define BIT_SQUARE 0x8000
+
+const unsigned short port_buttons[PORT_BUTTON_COUNT] = {BIT_SQUARE, BIT_TRIANGLE, BIT_CROSS, BIT_CIRCLE, BIT_L,  BIT_R,
+                                                        BIT_UP,     BIT_RIGHT,    BIT_DOWN,  BIT_LEFT,   BIT_SELECT};
+static const char *const button_names[PORT_BUTTON_COUNT] = {"square", "triangle", "cross", "circle", "l",     "r",
+                                                            "up",     "right",    "down",  "left",   "select"};
+static const char *const button_shown[PORT_BUTTON_COUNT] = {"Square", "Triangle", "Cross", "Circle", "L",     "R",
+                                                            "Up",     "Right",    "Down",  "Left",   "Select"};
+static const unsigned short default_buttons[PORT_ACTION_COUNT] = {
+    BIT_SQUARE, BIT_TRIANGLE, BIT_CROSS, BIT_L, BIT_R, BIT_CIRCLE, BIT_UP, BIT_RIGHT, BIT_DOWN, BIT_LEFT, BIT_SELECT};
+static const char *const action_names[PORT_ACTION_COUNT] = {"attack",     "magic",      "event",      "run",
+                                                            "quick_turn", "menu",       "shortcut_1", "shortcut_2",
+                                                            "shortcut_3", "shortcut_4", "shortcut_5"};
+static const char *const action_shown[PORT_ACTION_COUNT] = {"Attack",     "Magic",      "Event",      "Run",
+                                                            "Quick Turn", "Menu",       "Shortcut 1", "Shortcut 2",
+                                                            "Shortcut 3", "Shortcut 4", "Shortcut 5"};
+static unsigned short buttons[PORT_ACTION_COUNT] = {
+    BIT_SQUARE, BIT_TRIANGLE, BIT_CROSS, BIT_L, BIT_R, BIT_CIRCLE, BIT_UP, BIT_RIGHT, BIT_DOWN, BIT_LEFT, BIT_SELECT};
+
+static int button_index(unsigned short bit) {
+    int i;
+
+    for (i = 0; i < PORT_BUTTON_COUNT; i++) {
+        if (port_buttons[i] == bit) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+const char *port_button_name(unsigned short bit) {
+    int i = button_index(bit);
+
+    return i >= 0 ? button_shown[i] : "";
+}
+
+unsigned short port_action_button(PortConsoleAction action) {
+    return action >= 0 && action < PORT_ACTION_COUNT ? buttons[action] : 0;
+}
+
+const char *port_action_name(PortConsoleAction action) {
+    return action >= 0 && action < PORT_ACTION_COUNT ? action_shown[action] : "";
+}
+
+void port_action_step(PortConsoleAction action, int step) {
+    int now, next, other;
+
+    if (action < 0 || action >= PORT_ACTION_COUNT) {
+        return;
+    }
+    now = button_index(buttons[action]);
+    next = (now + PORT_BUTTON_COUNT + (step < 0 ? -1 : 1)) % PORT_BUTTON_COUNT;
+    for (other = 0; other < PORT_ACTION_COUNT; other++) {
+        if (buttons[other] == port_buttons[next]) {
+            buttons[other] = buttons[action];
+        }
+    }
+    buttons[action] = port_buttons[next];
+}
+
+void port_actions_default(void) {
+    memcpy(buttons, default_buttons, sizeof(buttons));
+}
+
+int port_actions_are_default(void) {
+    return memcmp(buttons, default_buttons, sizeof(buttons)) == 0;
+}
+
+/* (any button once only, every action one: otherwise the defaults) */
+void port_actions_read(const void *object) {
+    const cJSON *json = (const cJSON *)object;
+    unsigned short read[PORT_ACTION_COUNT];
+    unsigned used = 0;
+    int action, i;
+
+    if (!cJSON_IsObject(json)) {
+        return;
+    }
+    for (action = 0; action < PORT_ACTION_COUNT; action++) {
+        const cJSON *item = cJSON_GetObjectItemCaseSensitive(json, action_names[action]);
+
+        read[action] = 0;
+        for (i = 0; cJSON_IsString(item) && i < PORT_BUTTON_COUNT; i++) {
+            if (strcmp(item->valuestring, button_names[i]) == 0 && !(used & (1u << i))) {
+                read[action] = port_buttons[i];
+                used |= 1u << i;
+            }
+        }
+        if (read[action] == 0) {
+            return;
+        }
+    }
+    memcpy(buttons, read, sizeof(buttons));
+}
+
+void port_actions_write(void *object) {
+    cJSON *json = (cJSON *)object;
+    int action;
+
+    for (action = 0; action < PORT_ACTION_COUNT; action++) {
+        cJSON_DeleteItemFromObjectCaseSensitive(json, action_names[action]);
+        cJSON_AddItemToObject(json, action_names[action], cJSON_CreateString(button_names[button_index(buttons[action])]));
+    }
 }

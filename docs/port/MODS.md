@@ -110,6 +110,8 @@ mods/
     movies/             a PS Vita only: the movies, picture and sound, in place of the disc's
       KF4OP.mp4         the opening (KF4ED the ending, KF4STAFF the staff roll)
       KF4OP-4x3.mp4     the same for a 4:3 picture (widescreen off), if it is not the one file
+    buttons/            a PS Vita only: the controller's buttons the menus and the shortcuts show, finer
+      sheet.png
 ```
 
 **`files/`**: any member of `KF4.DAT`, at its path in the archive (the names are listed in the log, or by the
@@ -149,6 +151,16 @@ there is, if it is that one).
 START skips the opening as it does the original. H.264 (Main or High, up to the Vita's 960 by 544 for smooth play)
 and AAC, as the Vita's movie player takes them; any shape, kept, with black beside or above it (a 4:3 picture is
 best 726 by 544, a 16:9 one 960 by 540), its colours BT.709. The rest is in docs/port/VITA.md, "Movies".
+
+**`buttons/sheet.png`** (a PS Vita only): the game's sheet of the controller's buttons (`menu/menu.tmx`'s block 12,
+128 x 64, cells 23 texels across) 2 to 8 times as wide and as tall, 8 bits a channel, not interlaced: the cross,
+circle, square, triangle and the d-pad's Right on the first row; its Down, L, Select and R on the second, where the
+PS2's sheet has L1, L2, R1 and R2, and Start in R2's place (unused so far). Each button stays in its cell. The PS
+Vita's renderer draws it wherever the game or the shortcuts' HUD (`game/shortcuts_hud.c`) draws the sheet, and the
+HUD then shows Select's cell for the Select button: over the Select shortcut's box in place of the word SELECT, and by
+a shortcut moved onto Select. The log: `[buttons] .../buttons/sheet.png: 256x128, 2 times as fine`. How: as the finer
+sign pictures (below), `port_buttons_finer` in `port/platform/signs.c`, the sheet known by its indices or, the HUD's
+copy, its colours.
 
 ## How it works
 

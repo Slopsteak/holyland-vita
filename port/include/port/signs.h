@@ -27,6 +27,20 @@ uint64_t port_sign_fingerprint(const uint8_t *indices, size_t count);
    top down, the GS's alpha: 0x80 opaque; kept until the program ends) and *scale, 0 none */
 int port_sign_finer(uint64_t fingerprint, const uint32_t **rgba, uint32_t *scale);
 
+/* The controller's buttons' sheet finer: the game's 128 x 64 picture of them (menu/menu.tmx's block 12; cells 23
+   texels across: the cross, circle, square, triangle and the d-pad's Right on the first row, its Down, L1, L2, R1 and
+   R2 on the second) as a mod's buttons/sheet.png has it, 2 to 8 times as wide and as tall, the same buttons in the
+   same places, but for the PS Vita's: L2's cell is Select's, R2's Start's. Only the PS Vita's renderer draws it.
+   (renderer) a texture's finer picture: texels its indices (unit 1) or its colours (unit 4, as the shortcuts' HUD
+   sends it: port_buttons_sheet_sent), rows top down; 1 with *rgba (the GS's alpha; kept until the program ends) and
+   *scale, 0 when it is not the sheet or no mod has one */
+int port_buttons_finer(const void *texels, uint32_t unit, uint32_t width, uint32_t height, const uint32_t **rgba,
+                       uint32_t *scale);
+/* (game/shortcuts_hud.c) the sheet's colours as it sends them (128 x 64, the GS's alpha) */
+void port_buttons_sheet_sent(const uint32_t *rgba);
+/* 1 when the sheet drawn is a mod's, whose L2 cell is the Select button (game/shortcuts_hud.c draws it for Select) */
+int port_buttons_has_select(void);
+
 #ifdef __cplusplus
 }
 #endif

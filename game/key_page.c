@@ -15,6 +15,7 @@
 #include "ui/menu.h"
 #include "ui/menu_draw.h"
 #include "ui/menu_point.h"
+#include "port/signs.h"
 #include "port/console.h"
 #include "port/platform.h"
 #include "port/settings.h"
@@ -119,6 +120,8 @@ static int glyph_of(unsigned short bit) {
     case 0x8000: return 9;
     case 0x0400: return 4;  /* (the PS2's L1 and R1: the game's own glyphs, for L and R) */
     case 0x0800: return 10;
+    case 0x0001: return port_buttons_has_select() ? 5 : -1;  /* (a mod's sheet has Select as L2: port/signs.h) */
+    case 0x0008: return port_buttons_has_select() ? 11 : -1; /* (and Start as R2) */
     default: return -1;
     }
 }

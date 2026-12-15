@@ -19,6 +19,7 @@
 #include "port/hud_fade.h"
 #include "port/host.h"
 #include "port/platform.h"
+#include "port/signs.h"
 #include "hands_cross.h"
 #include "hud_packet.h"
 #include "shortcuts_hud.h"
@@ -52,6 +53,9 @@ void Widescreen_Mark(int what);
 #define SHEET "menu/menu.tmx" /* its block 12: the sheet of buttons, 128 x 64, cells 23 texels across */
 #define SHEET_BLOCK 12
 #define CELL 23
+#define LABEL_W 24.0f      /* Select's own glyph over its box (a mod's sheet: port_buttons_has_select), its width */
+#define LABEL_TOP 6        /* and the rows of its cell it is drawn from (the sheet's L2 cell, a wide label) */
+#define LABEL_BOTTOM 17
 
 typedef struct {
     int key;
@@ -141,6 +145,7 @@ static void read_sheet(void) {
     }
     free(file);
     sheet_state = 1;
+    port_buttons_sheet_sent(sheet); /* (so a mod's finer sheet is drawn for it: port/include/port/signs.h) */
 }
 
 /* where a button's glyph is on the sheet, and whether it is drawn mirrored (the d-pad's Up and Left are its Down
@@ -158,6 +163,8 @@ static int glyph_cell(unsigned short bit, int *x, int *y, int *flip_u, int *flip
     case 0x0010: *x = 0, *y = CELL, *flip_v = 1; return 1;
     case 0x0400: *x = CELL, *y = CELL; return 1;    /* L: the PS2's L1 */
     case 0x0800: *x = 3 * CELL, *y = CELL; return 1; /* R: R1 */
+    case 0x0001: *x = 2 * CELL, *y = CELL; return port_buttons_has_select(); /* Select: a mod's sheet has it as L2 */
+    case 0x0008: *x = 4 * CELL, *y = CELL; return port_buttons_has_select(); /* Start: as R2 */
     default: return 0;
     }
 }
@@ -347,14 +354,14 @@ static void draw_names(HudPacket *g, int select_box, float alpha) {
     int slot;
 
     if (select_box) {
-        if (moved_button(4) == 0) {
+        if (moved_button(4) == 0 && !port_buttons_has_select()) {
             HudPacket_Text(g, "SELECT", BOX - hud_text_width("SELECT", LABEL_SIZE), -HUD_GLYPH_H * LABEL_SIZE - 1.0f,
                            LABEL_SIZE, brown);
         }
         return;
     }
     for (slot = 0; slot < 4; slot++) {
-        if (moved_button(slot) == 0x0001) {
+        if (moved_button(slot) == 0x0001 && !port_buttons_has_select()) {
             HudBox b = glyph_box(slot);
             float width = hud_text_width("SELECT", LABEL_SIZE);
 
@@ -386,7 +393,7 @@ void ShortcutsHud_Draw(void) {
     if (!HudPacket_Fits(CLUSTER_QUADWORDS + SELECT_QUADWORDS)) {
         return;
     }
-    if (sheet_state == 0 && any_glyph()) {
+    if (sheet_state == 0 && (any_glyph() || port_buttons_has_select())) {
         read_sheet();
     }
     glyphs = sheet_state > 0 && any_glyph();
@@ -422,6 +429,13 @@ void ShortcutsHud_Draw(void) {
     if (glyphs && moved_button(4) != 0) {
         use_sheet(&g);
         draw_glyph(&g, 4, alpha);
+    } else if (sheet_state > 0 && moved_button(4) == 0 && port_buttons_has_select()) {
+        /* (Select's own glyph over the box, in place of the word) */
+        const float tall = LABEL_W * (float)(LABEL_BOTTOM - LABEL_TOP) / (float)CELL;
+
+        use_sheet(&g);
+        HudPacket_Texels(&g, (float)(2 * CELL), (float)(CELL + LABEL_TOP), (float)(3 * CELL), (float)(CELL + LABEL_BOTTOM),
+                         (HudBox){BOX - LABEL_W, -1.0f - tall, BOX, -1.0f}, hud_rgba(0x80, 0x80, 0x80, (int)(0x80 * alpha)));
     }
     HudPacket_UseFont(&g);
     draw_count(&g, 4, alpha);

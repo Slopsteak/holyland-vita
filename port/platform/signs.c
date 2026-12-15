@@ -106,8 +106,9 @@ static int paeth(int a, int b, int c) {
     return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
 }
 
-/* The PNG at path as RGBA (r in the low byte, the GS's alpha), *w x *h; NULL if it cannot be read */
-static uint32_t *read_png(const char *path, uint32_t *w, uint32_t *h) {
+/* The PNG at path as RGBA (r in the low byte, the GS's alpha), *w x *h, a picture base_w wide and half as tall 1 to 8
+   times as fine; NULL if it cannot be read or is another size */
+static uint32_t *read_png(const char *path, uint32_t base_w, uint32_t *w, uint32_t *h) {
     static const uint8_t magic[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     struct stat info;
     /* (only a plain file: opening a pipe would wait for ever) */
@@ -170,9 +171,9 @@ static uint32_t *read_png(const char *path, uint32_t *w, uint32_t *h) {
         fprintf(stderr, "[signs] %s: not an 8-bit, not interlaced PNG\n", path);
         goto done;
     }
-    /* the sizes a sign can be (port_sign_finer), known before anything is unpacked */
-    if (width % SIGN_W != 0 || width / SIGN_W < 1 || width / SIGN_W > 8 || height != width / 2) {
-        fprintf(stderr, "[signs] %s: %ux%u is not 512 x 256 times 1 to 8\n", path, width, height);
+    /* the sizes it can be (a sign's, the buttons' sheet's), known before anything is unpacked */
+    if (width % base_w != 0 || width / base_w < 1 || width / base_w > 8 || height != width / 2) {
+        fprintf(stderr, "[signs] %s: %ux%u is not %u x %u times 1 to 8\n", path, width, height, base_w, base_w / 2);
         goto done;
     }
     stride = width * channels;
@@ -246,7 +247,7 @@ int port_sign_finer(uint64_t fingerprint, const uint32_t **rgba, uint32_t *scale
         snprintf(member, sizeof member, "msg/m%04d.tm2", known[k].id);
         path = port_mods_find_with(name, member); /* (the one made with the picture in use) */
         if (path != NULL) {
-            uint32_t w = 0, h = 0, *picture = read_png(path, &w, &h);
+            uint32_t w = 0, h = 0, *picture = read_png(path, SIGN_W, &w, &h);
 
             if (picture != NULL && w % SIGN_W == 0 && h == w / 2 && w / SIGN_W >= 1 && w / SIGN_W <= 8) {
                 known[k].rgba = picture;
@@ -264,6 +265,89 @@ int port_sign_finer(uint64_t fingerprint, const uint32_t **rgba, uint32_t *scale
         *rgba = known[k].rgba;
         *scale = known[k].scale;
         found = 1;
+    }
+    pthread_mutex_unlock(&lock);
+    return found;
+}
+
+/* The controller's buttons the menus show, finer (port/include/port/signs.h): the game's sheet of them, menu/menu.tmx's
+   128 x 64 palette picture (the North American and European discs' one, and the Japanese), known by the FNV-1a of its
+   indices as port/gs/shared/button_pictures_data.h lists them, or of its colours as the shortcuts' HUD sends them */
+static uint64_t sheet_colours_hash;
+static int buttons_tried;
+static uint32_t *buttons_picture, buttons_scale;
+
+static void buttons_load(void) { /* (with the lock) */
+    const char *path;
+
+    if (buttons_tried) {
+        return;
+    }
+    buttons_tried = 1;
+#ifdef __vita__ /* (the other renderers draw the game's sheet, or their own buttons: Glyphs) */
+    path = port_mods_find_with("buttons/sheet.png", "menu/menu.tmx");
+#else
+    path = NULL;
+#endif
+    if (path != NULL) {
+        uint32_t w = 0, h = 0, *p = read_png(path, 128, &w, &h);
+
+        if (p != NULL && w % 128 == 0 && h == w / 2 && w / 128 >= 1 && w / 128 <= 8) {
+            buttons_picture = p;
+            buttons_scale = w / 128;
+            fprintf(stderr, "[buttons] %s: %ux%u, %u times as fine\n", path, w, h, buttons_scale);
+        } else {
+            if (p != NULL) {
+                fprintf(stderr, "[buttons] %s: %ux%u is not 128 x 64 times 1 to 8\n", path, w, h);
+            }
+            free(p);
+        }
+    }
+}
+
+void port_buttons_sheet_sent(const uint32_t *rgba) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    size_t i;
+
+    for (i = 0; i < 128 * 64; i++) {
+        h = (h ^ rgba[i]) * 0x100000001b3ull;
+    }
+    pthread_mutex_lock(&lock);
+    sheet_colours_hash = h;
+    pthread_mutex_unlock(&lock);
+}
+
+int port_buttons_has_select(void) {
+    int has;
+
+    pthread_mutex_lock(&lock);
+    buttons_load();
+    has = buttons_picture != NULL;
+    pthread_mutex_unlock(&lock);
+    return has;
+}
+
+int port_buttons_finer(const void *texels, uint32_t unit, uint32_t width, uint32_t height, const uint32_t **rgba,
+                       uint32_t *scale) {
+    static const uint64_t sheets[] = {0x8a6cfb7851a3a950ull, 0x9926de7dce105186ull};
+    uint64_t h = 0xcbf29ce484222325ull;
+    size_t i;
+    int found = 0;
+
+    if (width != 128 || height != 64 || (unit != 1 && unit != 4)) {
+        return 0;
+    }
+    for (i = 0; i < (size_t)width * height; i++) {
+        h = (h ^ (unit == 1 ? ((const uint8_t *)texels)[i] : ((const uint32_t *)texels)[i])) * 0x100000001b3ull;
+    }
+    pthread_mutex_lock(&lock);
+    if (unit == 1 ? h == sheets[0] || h == sheets[1] : sheet_colours_hash != 0 && h == sheet_colours_hash) {
+        buttons_load();
+        if (buttons_picture != NULL) {
+            *rgba = buttons_picture;
+            *scale = buttons_scale;
+            found = 1;
+        }
     }
     pthread_mutex_unlock(&lock);
     return found;

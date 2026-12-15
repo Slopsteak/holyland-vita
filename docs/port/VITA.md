@@ -240,9 +240,10 @@ settings.json).
 
 A mod's `movies/<NAME>.mp4` (`KF4OP`, `KF4ED`, `KF4STAFF`: the disc's `<NAME>.PSS`) plays in place of the disc's movie,
 its picture and its sound both, on the Vita's movie player (sceAvPlayer: H.264 and AAC on the media hardware, on its
-own clock), to the file's own end (`port/platform/vita_movie.c`). Without one, or if the player cannot start it, the
+own clock), to the file's own end (`port/platform/vita_movie.c`); with widescreen off, `<NAME>-4x3.mp4` where there
+is one (either name serves when it is the only one). Without one, or if the player cannot start it, the
 game's own movie plays as before. The owner's 16:9 and 4:3 sets (made from 1280 by 720 and 1280 by 896 masters) are game
-data, never in the repo; the 16:9 set is the mod `widescreen-movies` on their Vita.
+data, never in the repo; both are the mod `widescreen-movies` on their Vita, the 4:3 files as `<NAME>-4x3.mp4`.
 
 - **The game's player does not run**: gfx/movie.c's `Movie_Play` calls `port_movie_replace_play`, which plays the
   whole movie a vblank at a time (`sceGsSyncV`, so the game's display goes on) and returns 1; the PSS is not read and
@@ -1091,6 +1092,38 @@ units under the world. The last boss was not tried.
 
 `KF4_SYSTEM_EXTRAS=1` gives any host the page (the overlay is then the frame-rate counter), and
 `KF4_EXTRAS=performance,invincibility,one_hit` turns any of them on for a run.
+
+### 4x MSAA, and where the frames' depth buffer is (2026-12-15)
+
+`KF4_VITA_MSAA=4` (or 2; a test, off by default) multisamples the screens' scenes: their render target takes 4
+samples a pixel, their colour surfaces resolve them as a scene ends (`SCALE_MSAA_DOWNSCALE`), the frames' depth buffers
+(`depth_`, `between_depth_`) keep all of them, and each pixel program is made for its scene's mode (`ms_for`). The
+other buffers the game draws into (the scrolling textures', the reflection's) stay at one sample. Edges are smoothed
+(the HUD frame's diagonals, the meshes' outlines). A scene taken up again (the frame copied for a draw into it, 111 of
+about 1200 frames at map 9) loads the resolved colour back, so those edges lose their samples there; the depth's are
+kept.
+
+`KF4_VITA_DEPTH_CDRAM=1` (a test) puts the frames' depth buffer in video memory instead of the main memory's. It is
+loaded and stored whole at every scene, four times the bytes with MSAA. ms a vblank at real speed, `--frame-rate 60`,
+the walk of `walk_tour.pad` from the tour's quick saves (four stretches of 300; 16.68 is full speed):
+
+| map | depth in main memory | with 4x MSAA | depth in video memory | with 4x MSAA |
+| --- | --- | --- | --- | --- |
+| 9 | 17.75 16.84 16.90 17.03 | 18.26 18.22 18.31 18.34 | 17.68 16.74 16.85 17.30 | 18.02 17.13 16.85 17.58 |
+| 110 | 18.94 19.07 20.10 20.16 | 21.48 21.53 22.60 22.64 | 18.34 18.46 19.50 19.59 | 18.50 18.61 19.66 19.73 |
+| 0 | 21.93 21.95 19.73 19.24 | 23.98 24.14 21.98 21.19 | 22.14 22.03 19.46 18.76 | 21.75 21.78 19.54 18.84 |
+
+So MSAA's cost is the depth buffer's traffic in main memory (8 to 12% slower there), and with the depth in video
+memory it is about nothing, and that alone is 0.6 ms a vblank faster at map 110. What it costs is video memory: free
+after everything is opened, 22.5 MB as things are, 20.5 with the depth there, 12.3 with MSAA too (main memory: 22.5,
+25.6, 15.4). Not checked: every map with that little video memory left (the tour), a person looking at it, and the
+movies' player, which then takes the main memory's contiguous part.
+
+The vertex work, at the same time: the maps' meshes and the skinned models are placed, lit and skinned by the chip's
+vertex programs (the native draws: 600,000 of them in 1190 frames at map 0, 17.5 million triangles); what VU1 still
+runs on the CPU, by its HLE, is 0.9 ms a vblank at map 9 and 1.3 at map 0. What the CPU spends on the draws is handing
+them to the chip: 10 to 13.5 ms a vblank there (the out-of-view tests, the set-up from the registers, uniforms and the
+draw calls: "Where the game's thread's time goes").
 
 ### Crash dumps
 

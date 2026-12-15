@@ -1614,7 +1614,10 @@ public:
         // (how many scenes of the screens' size the chip may have in hand at once: with pictures between, a frame's
         // and its picture's; KF4_VITA_SCENES=N)
         tp.scenesPerFrame = uint16_t(getenv("KF4_VITA_SCENES") ? atoi(getenv("KF4_VITA_SCENES")) : port_frame_interp() ? 8 : 2);
-        tp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+        if (const char *ms = getenv("KF4_VITA_MSAA")) {
+            msaa_ = atoi(ms) >= 4 ? SCE_GXM_MULTISAMPLE_4X : atoi(ms) >= 2 ? SCE_GXM_MULTISAMPLE_2X : SCE_GXM_MULTISAMPLE_NONE;
+        }
+        tp.multisampleMode = msaa_;
         tp.driverMemBlock = -1;
         if ((err = sceGxmCreateRenderTarget(&tp, &target_)) < 0) {
             fprintf(stderr, "[vita gs] sceGxmCreateRenderTarget: 0x%08x\n", unsigned(err));
@@ -1630,14 +1633,20 @@ public:
         }
         // (one depth buffer for every frame, as the GS's: kept from scene to scene; and a stencil, which stands for
         // the top bit of the frame's alpha where the game tests it: make_setup's DATE)
-        void *depth = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * SCREEN_W * SCREEN_H, rw);
-        void *stencil = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCREEN_W * SCREEN_H, rw);
+        // (multisampled: 2 by 2 samples a pixel at 4x, 2 by 1 at 2x)
+        const uint32_t sx = msaa_ != SCE_GXM_MULTISAMPLE_NONE ? 2 : 1, sy = msaa_ == SCE_GXM_MULTISAMPLE_4X ? 2 : 1;
+        const uint32_t samples = sx * SCREEN_W * sy * SCREEN_H;
+        // (KF4_VITA_DEPTH_CDRAM=1, a test: in video memory)
+        static const SceKernelMemBlockType depth_kind =
+            getenv("KF4_VITA_DEPTH_CDRAM") ? SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW : SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE;
+        void *depth = gpu_block(depth_kind, 4 * samples, rw);
+        void *stencil = gpu_block(depth_kind, samples, rw);
         if (!depth || !stencil) {
             return false;
         }
-        memset(stencil, 0, SCREEN_W * SCREEN_H);
+        memset(stencil, 0, samples);
         checked(sceGxmDepthStencilSurfaceInit(&depth_, SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8,
-                                              SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, SCREEN_W, depth, stencil),
+                                              SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, sx * SCREEN_W, depth, stencil),
                 "sceGxmDepthStencilSurfaceInit");
         sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
         sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
@@ -1646,13 +1655,13 @@ public:
             // (the pictures between have a depth buffer of their own, which starts each one at the farthest and is
             // not kept after it: the frames' is as the game's frames left it, and the chip neither reads the one
             // nor writes the other for a picture, 2 MB each way)
-            void *depth2 = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * SCREEN_W * SCREEN_H, rw);
-            void *stencil2 = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCREEN_W * SCREEN_H, rw);
+            void *depth2 = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * samples, rw);
+            void *stencil2 = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, samples, rw);
             if (!depth2 || !stencil2) {
                 return false;
             }
             checked(sceGxmDepthStencilSurfaceInit(&between_depth_, SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8,
-                                                  SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, SCREEN_W, depth2, stencil2),
+                                                  SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, sx * SCREEN_W, depth2, stencil2),
                     "sceGxmDepthStencilSurfaceInit");
             sceGxmDepthStencilSurfaceSetForceLoadMode(&between_depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
             sceGxmDepthStencilSurfaceSetForceStoreMode(&between_depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
@@ -1723,7 +1732,7 @@ public:
             return false;
         }
         // (the first pixel shaders: the flat fill and the plain textured ones, before the first frame needs them)
-        fragment_program(0, SCE_GXM_COLOR_MASK_ALL, 0);
+        fragment_program(0, SCE_GXM_COLOR_MASK_ALL, 0, ms_for(0));
         front_.use_known_blocks(&process_known_blocks());
         // the screen: black until the game shows a frame
         DisplayData shown = {screens_[0].pixels, nullptr, 0, -1};
@@ -3293,8 +3302,9 @@ private:
         }
         memset(s.pixels, 0, 4 * SCREEN_STRIDE * SCREEN_H);
         checked(sceGxmColorSurfaceInit(&s.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
-                                       SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCREEN_W, SCREEN_H,
-                                       SCREEN_STRIDE, s.pixels),
+                                       msaa_ != SCE_GXM_MULTISAMPLE_NONE ? SCE_GXM_COLOR_SURFACE_SCALE_MSAA_DOWNSCALE
+                                                                         : SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                       SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, SCREEN_W, SCREEN_H, SCREEN_STRIDE, s.pixels),
                 "sceGxmColorSurfaceInit");
         checked(sceGxmTextureInitLinear(&s.texture, s.pixels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, SCREEN_STRIDE, SCREEN_H, 1),
                 "sceGxmTextureInitLinear (a screen)");
@@ -3713,8 +3723,8 @@ private:
     }
 
     // blend: SceGxmBlendInfo's fields packed (blend_of); which: 0 the primitives' vertex program, 1 the meshes'
-    FragmentProgram *fragment_program(uint32_t variant, uint32_t blend, uint32_t which) {
-        uint64_t key = uint64_t(variant) | uint64_t(blend) << 16 | uint64_t(which) << 48;
+    FragmentProgram *fragment_program(uint32_t variant, uint32_t blend, uint32_t which, bool ms) {
+        uint64_t key = uint64_t(variant) | uint64_t(blend) << 16 | uint64_t(which) << 48 | uint64_t(ms) << 56;
         if (FragmentProgram *recent = programs_recent_.find(key)) {
             return recent->program ? recent : nullptr;
         }
@@ -3738,7 +3748,7 @@ private:
         info.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
         const SceGxmProgram *vertex = which ? mesh_programs_[0].gxp : prim_program_.gxp;
         int err = sceGxmShaderPatcherCreateFragmentProgram(patcher_, p.shader->id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
-                                                           SCE_GXM_MULTISAMPLE_NONE, &info, vertex, &p.program);
+                                                           ms ? msaa_ : SCE_GXM_MULTISAMPLE_NONE, &info, vertex, &p.program);
         if (err < 0) {
             fprintf(stderr, "[vita gs] sceGxmShaderPatcherCreateFragmentProgram (variant 0x%x, blend 0x%x): 0x%08x\n",
                     variant, blend, unsigned(err));
@@ -4528,7 +4538,7 @@ private:
     void clear_stencil() {
         uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
         FragmentProgram *f = fragment_program(0, blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE,
-                                                          SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_NONE), 0);
+                                                          SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_NONE), 0, ms_for(open_));
         if (!v || !f) {
             return;
         }
@@ -5087,7 +5097,7 @@ private:
 
     // The scene, the programs and the pixel state of a draw set, each only when it changed. False: not drawn
     bool apply(const Setup &s, const VertexProgram &vertex, uint32_t which) {
-        FragmentProgram *f = fragment_program(s.variant, s.blend, which);
+        FragmentProgram *f = fragment_program(s.variant, s.blend, which, ms_for(s.screen));
         if (!f) {
             counts_.shader_misses++;
             return false;
@@ -7326,7 +7336,12 @@ private:
     uint64_t tex0_seen_[2] = {~uint64_t(0), ~uint64_t(0)};
     uint32_t movie_number_ = ~0u; // (movie_over: the replacement's picture last drawn, and where)
     int movie_slot_ = -1;
-    bool movie_in_scene_ = false; // (the open scene has one: no bars beside the 4:3 frame) // (texture_written: TEX0 last written, but its CLD)
+    bool movie_in_scene_ = false;
+    // 4x (or 2x) multisampling of the screens' scenes (KF4_VITA_MSAA=4|2, a test): their render target takes that
+    // many samples a pixel, which their colour is resolved from as a scene ends, and the frames' depth buffers keep
+    // them all; the other buffers the game draws into stay at one
+    SceGxmMultisampleMode msaa_ = SCE_GXM_MULTISAMPLE_NONE;
+    bool ms_for(int screen) const { return msaa_ != SCE_GXM_MULTISAMPLE_NONE && screen >= 0 && screen <= SNAPSHOT && !screens_[screen].target; } // (the open scene has one: no bars beside the 4:3 frame) // (texture_written: TEX0 last written, but its CLD)
     int prim_arenas_ = 3;
     Screen between_[2], spare_;       // the buffers the pictures between are drawn into, in turn; the game's frames' spare
     SceGxmSyncObject *flip_sync_[2] = {nullptr, nullptr};

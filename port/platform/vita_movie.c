@@ -31,6 +31,7 @@
 #include "libgraph.h"
 #include "libmpeg.h"
 #include "port/audio.h"
+#include "port/host.h"
 #include "port/mods.h"
 #include "port/platform.h"
 #include "port/settings.h"
@@ -402,9 +403,14 @@ int port_movie_replace_play(const char *path, int (*skip_requested)(void), unsig
         n++;
     }
     movie.name[n] = '\0';
-    char file[96];
-    snprintf(file, sizeof(file), "movies/%s.mp4", movie.name);
-    const char *found = port_mods_find(file);
+    /* (a 4:3 picture's own file, <NAME>-4x3.mp4, when the picture is 4:3, and the other when there is only one) */
+    char wide[96], narrow[96];
+    snprintf(wide, sizeof(wide), "movies/%s.mp4", movie.name);
+    snprintf(narrow, sizeof(narrow), "movies/%s-4x3.mp4", movie.name);
+    const char *found = port_mods_find(port_widescreen() ? wide : narrow);
+    if (found == NULL) {
+        found = port_mods_find(port_widescreen() ? narrow : wide);
+    }
     if (found == NULL) {
         return 0; /* (the game's own movie) */
     }

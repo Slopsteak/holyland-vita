@@ -108,6 +108,9 @@ void GifFrontEnd::feed(int path, std::span<const uint8_t> bytes) {
             i += n;
             continue;
         }
+        if (poll_ != nullptr && (i & 31) == 0) {
+            poll_(); // (set_poll)
+        }
         if (tag.mode == TagMode::packed) {
             const uint32_t descriptor = uint32_t(bits(tag.registers, tag.next_register * 4, 4));
             tag.next_register = tag.next_register + 1 == tag.register_count ? 0 : tag.next_register + 1;

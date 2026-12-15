@@ -839,17 +839,27 @@ int port_gs_path_idle(int path) {
     return !gif_paths[path].in_packet;
 }
 
+static const void *gif_copied_from; /* port_gs_gif_copy's: where the bytes were in the game's memory */
+
+void port_gs_gif_copy(int path, const void *copy, size_t bytes, const void *from) {
+    gif_copied_from = from;
+    port_gs_gif(path, copy, bytes);
+    gif_copied_from = NULL;
+}
+
 void port_gs_gif(int path, const void *data, size_t bytes) {
     uint64_t start = port_options.stats ? port_ticks() : 0;
+    const void *named_by = gif_copied_from != NULL ? gif_copied_from : data; /* (the address the uploads are named by) */
     uint32_t ee_address = 0;
     const void *original = data; /* (as it is in EE RAM: the widescreen's copy may be without its IMAGE data) */
 #ifdef KF4_HAVE_VITA_GS
     int data_named;
 #endif
+    gif_copied_from = NULL; /* (a packet this one's reading sends on, PATH3 let go at its end, is the game's own) */
     PORT_STAGE_IN(ST_GIF);
 
     image_run_count = 0;
-    noting_image_runs = (have_pc || have_vita) && known_uploads_wanted() && ee_ram_address_of(data, bytes, &ee_address);
+    noting_image_runs = (have_pc || have_vita) && known_uploads_wanted() && ee_ram_address_of(named_by, bytes, &ee_address);
 #ifdef KF4_HAVE_VITA_GS
     /* (a Vita's: from the program's own memory too, as the menu heap's font page, sent with the texture tables' packets
        and with sceGsExecLoadImage, 128 KB hashed whole twice a frame without a name: 1.4 ms a vblank) */
@@ -858,7 +868,7 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
         from_program = getenv("KF4_VITA_NAME_PROGRAM") == NULL || atoi(getenv("KF4_VITA_NAME_PROGRAM")) != 0;
     }
     if (!noting_image_runs && have_vita && from_program && path != 1 && known_uploads_wanted()) { /* (not VIF1's buffer of VU1's output) */
-        noting_image_runs = program_address_of(data, bytes, &ee_address);
+        noting_image_runs = program_address_of(named_by, bytes, &ee_address);
     }
 #endif
 #ifdef KF4_HAVE_VITA_GS

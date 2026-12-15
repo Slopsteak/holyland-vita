@@ -256,6 +256,8 @@ public:
     };
     State state() const;
     void set_state(const State &state); // (restore(file) stays for save states)
+    // (the Vita's) Called every 32 qwords as feed reads: port_dmac_gif_poll, which may take the game's next packet
+    void set_poll(void (*poll)()) { poll_ = poll; }
 
 private:
     void read_tag(PathTag &tag, uint64_t low, uint64_t high);
@@ -288,6 +290,7 @@ private:
     KnownBlocks *known_ = nullptr;
     uint64_t unknown_blocks_ = 0;
     uint32_t st_src_ = no_kick, rgba_src_ = no_kick, q_src_ = no_kick, rgba_q_src_ = no_kick, uv_src_ = no_kick;
+    void (*poll_)() = nullptr;
 };
 
 } // namespace pcr

@@ -597,6 +597,12 @@ void port_gs_interp_frame(void *frame);
 void port_gs_interp_picture(const void *picture);
 /* A GIF packet by PATH1, 2 or 3, in whole qwords. */
 void port_gs_gif(int path, const void *data, size_t bytes);
+/* The same for a copy of bytes the game had at `from` (the DMA controller's of a small GIF channel transfer, which lets
+   the game go on before the GS has it): named for the renderer's known uploads by `from`'s address, read from `copy`. */
+void port_gs_gif_copy(int path, const void *copy, size_t bytes, const void *from);
+/* (the DMA controller's thread) Called by the renderer's packet reader as it reads: while the GS is given those copies,
+   the game's next GIF channel start is read and copied at once, so the game need not wait for the GS to draw them. */
+void port_dmac_gif_poll(void);
 /* PATH1's packet when it is one PACKED tag of A+D registers, whole, with EOP and no PRE (a register packet of the
    game's, as Packet_EndGsRegisters makes it): port_gs_gif(1, ...), without the walk where the renderer has its own
    entry for it. The caller has looked at the tag. */

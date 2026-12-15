@@ -1283,6 +1283,23 @@ Killzone: Mercenary and WipEout 2048 did, and the HUD, the menus and the text st
   rest's cost alone). `--stats`: the pictures at each size, the steps, the late pictures; with `KF4_VITA_SCENE_TIME=1`
   the world's and the rest's scenes timed apart.
 
+### The menus' packets, and the Equipment page (2026-12-15)
+
+The Equipment page ran at 20.6 ms a frame (48 pictures a second; the menus ask for 60, the first page holds them). The
+world is not drawn behind a menu: the backdrop is a picture of the last frame, and no native draw is made while one is
+open. The page's cost is its figure: about 2,400 primitives in 350 draws a frame, each body part twice (flat, then its
+texture over it), sent by the game as about 330 packets (222 KB) on the GIF channel, a packet at a time, each waited
+for (`menu_draw.c`'s `send_packet`, `pc_wait_packet_sent`). The DMA controller finished each transfer, the renderer's
+work on it included, before clearing STR, so the game and the renderer took turns: in the profiling build the game's
+thread waited 55% of the time. Now (`port/platform/dmac.c`, "The GIF channel's small transfers, copied") a channel 2
+transfer is copied as it is read and the game let go, and while the renderer is given the copies the game's next start
+is read too, between pieces and every 32 qwords the renderer's reader reads. The Equipment page is 19.0 to 19.6 ms
+(about 52 pictures a second); its pictures are the same, byte for byte, with `KF4_DMA_GIF_COPY=0` (as before) and
+without. What is left is the renderer's own time on that thread, all but 1.4 ms of the frame: 7.4 ms reading the
+packets and 7.7 ms making the primitives, spread over the GIF front end and `add_primitive` with no one place most of
+it (a profile of the renderer's functions: `-DKF4_VITA_PROFILE_RENDERER=ON` with `KF4_VITA_PROFILE`, in a build
+folder of its own). Writing the vertices into cached memory and copying them out whole changed nothing.
+
 ### The fires' glow at half size: not done (2026-12-15)
 
 Tried for map 9's glow (draws 64 to 112 of a picture, 6.6 ms of its 15): light added (blend `141f`, the GS's sprites)

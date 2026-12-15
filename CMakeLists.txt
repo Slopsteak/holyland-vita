@@ -494,6 +494,7 @@ if(KF4_TESTS)
 endif()
 add_subdirectory(third_party/ico-audio)
 option(KF4_VITA_PROFILE "Vita: count the time of the game's functions (slower; below, at the game's targets)" OFF)
+option(KF4_VITA_PROFILE_RENDERER "Vita, with KF4_VITA_PROFILE: count the renderer's thread's functions in place of the game's" OFF)
 if(KF4_ARM32)
     include(cmake/ico_audio_edits.cmake)
     kf4_ico_audio_edits(ico_audio)
@@ -894,11 +895,20 @@ if(KF4_VITA AND KF4_VITA_PROFILE)
         "-finstrument-functions-exclude-file-list=math/vu0.h,port/vu_float.h,port/host.h,port/clip_quick.h"
         # (the return of a function inlined into another would name the other's caller)
         -fno-inline-functions -fno-inline-small-functions -fno-inline-functions-called-once -fno-partial-inlining)
-    foreach(target ${KF4_GAME_TARGETS} game_host)
-        target_compile_options(${target} PRIVATE ${KF4_PROFILE_FLAGS})
-    endforeach()
-    set_property(SOURCE port/math/libvu0.c port/sdk/libm_ps2.c port/audio/output.c port/audio/fsiopsnd.c
-        port/audio/modhsyn.c port/audio/sd.c APPEND PROPERTY COMPILE_OPTIONS ${KF4_PROFILE_FLAGS})
+    if(KF4_VITA_PROFILE_RENDERER)
+        # (the DMA thread's: the renderer, the GIF front end, the GS and the DMA controller, inlined as they are; the
+        # last function to start or return counts, so the thread's waits count for the one before them)
+        set(KF4_PROFILE_RENDERER_FLAGS -finstrument-functions "-finstrument-functions-exclude-file-list=include/c++,psp2")
+        target_compile_options(kf4_vita_gs PRIVATE ${KF4_PROFILE_RENDERER_FLAGS})
+        set_property(SOURCE port/gs/shared/pcr_gif.cpp port/platform/gs.c port/platform/dmac.c APPEND PROPERTY COMPILE_OPTIONS
+            ${KF4_PROFILE_RENDERER_FLAGS})
+    else()
+        foreach(target ${KF4_GAME_TARGETS} game_host)
+            target_compile_options(${target} PRIVATE ${KF4_PROFILE_FLAGS})
+        endforeach()
+        set_property(SOURCE port/math/libvu0.c port/sdk/libm_ps2.c port/audio/output.c port/audio/fsiopsnd.c
+            port/audio/modhsyn.c port/audio/sd.c APPEND PROPERTY COMPILE_OPTIONS ${KF4_PROFILE_FLAGS})
+    endif()
     set_property(SOURCE port/platform/vita.c APPEND PROPERTY COMPILE_DEFINITIONS KF4_VITA_PROFILE)
 endif()
 

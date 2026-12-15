@@ -1638,7 +1638,7 @@ Renderer *renderer_for_handler;
 
 class Renderer final : public GifEvents {
 public:
-    Renderer() : front_(*this), store_(limits()) {}
+    Renderer() : front_(*this), store_(limits()) { front_.set_poll(port_dmac_gif_poll); }
 
     static TextureStoreLimits limits() {
         TextureStoreLimits l;
@@ -6453,25 +6453,30 @@ private:
         // a screen pass, a fade, the under-water picture's grid, is drawn from half a pixel of the GS's before it,
         // which covers them. A picture of the frame read by it is read from as much before.
         const bool surface = textured && s.texture && (s.variant & F_SURF);
+        // (the set-up's numbers once a primitive, not at each corner: the vertices' stores may be the set-up's, to the
+        // compiler, so it reads them and divides again after each)
+        const float ofx = s.ofx, ofy = s.ofy, to_x = 2.0f / s.gw, to_y = 2.0f / s.gh, zmax = s.zmax;
+        const bool on_screen = s.screen < SCREENS, z32 = z32_steps && s.zmax > 16777215.0f;
+        const float half_u = surface ? 0.5f * s.texture->ux : 0.0f, half_v = surface ? 0.5f * s.texture->uy : 0.0f;
         auto put = [&](const GifVertex &g, float xg, float yg, float tu, float tv) {
             float f[7];
-            if (s.screen < SCREENS && xg == s.ofx) {
+            if (on_screen && xg == ofx) {
                 xg -= 0.5f;
-                tu -= surface ? 0.5f * s.texture->ux : 0.0f;
+                tu -= half_u;
             }
-            if (s.screen < SCREENS && yg == s.ofy) {
+            if (on_screen && yg == ofy) {
                 yg -= 0.5f;
-                tv -= surface ? 0.5f * s.texture->uy : 0.0f;
+                tv -= half_v;
             }
             float w = 1.0f;
             if (p.shape == PrimitiveShape::triangle && textured && !fst && g.q > 0.0f && std::isfinite(g.q)) {
                 w = 1.0f / g.q;
             }
-            float z = std::min(float(p.shape == PrimitiveShape::sprite ? last.z : g.z), s.zmax);
-            f[0] = ((xg - s.ofx + 0.5f) * (2.0f / s.gw) - 1.0f) * w;
-            f[1] = (1.0f - (yg - s.ofy + 0.5f) * (2.0f / s.gh)) * w;
-            f[2] = (z / s.zmax * 2.0f - 1.0f) * w;
-            if (z32_steps && s.zmax > 16777215.0f) {
+            float z = std::min(float(p.shape == PrimitiveShape::sprite ? last.z : g.z), zmax);
+            f[0] = ((xg - ofx + 0.5f) * to_x - 1.0f) * w;
+            f[1] = (1.0f - (yg - ofy + 0.5f) * to_y) * w;
+            f[2] = (z / zmax * 2.0f - 1.0f) * w;
+            if (z32) {
                 // A depth of 32 bits (the title's and the menus' screens; the game's own is of 16). The chip's depth
                 // has 2^24 steps here, so a Z under 256 was the same step as 0: the menus draw their backdrop at Z 1
                 // and its shade at Z 2 with a test of "greater than", over a depth cleared to 0, and neither passed.
@@ -6479,7 +6484,7 @@ private:
                 // is left, still in their order.
                 const uint32_t zi = p.shape == PrimitiveShape::sprite ? last.z : g.z;
                 const double step = zi < 4096u ? double(zi) : 4096.0 + double(zi - 4096u) * (16773119.0 / 4294963199.0);
-                f[2] = (float(std::floor(step)) * (1.0f / 8388608.0f) - 1.0f) * w;
+                f[2] = (float(uint32_t(step)) * (1.0f / 8388608.0f) - 1.0f) * w; // (a whole number of steps: floor, as step >= 0)
             }
             f[3] = w;
             f[4] = tu;

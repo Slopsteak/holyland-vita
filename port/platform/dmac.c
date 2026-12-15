@@ -157,6 +157,102 @@ static const uint8_t *dma_ptr(uint32_t address) {
     return ee_ptr_of(address);
 }
 
+/* ---- The GIF channel's small transfers, copied --------------------------------------------------
+   The menus send their pictures as hundreds of small packets a frame on channel 2 (a glyph, a frame's edge, a part of
+   the figure on the Equipment page), and wait for each start's STR to clear before writing the next (menu_draw.c's
+   send_packet). Done whole before STR clears, each made the game wait for the renderer to draw it: the game and the
+   renderer took turns, the Equipment page 20.6 ms a frame on a Vita (48 pictures a second, where it asks for 60). So a
+   transfer's pieces under COPY_MOST bytes are copied as they are read, STR clears as soon as all of it is read, and
+   the GS is given the copies after, in their order, before anything else in the queue; and while it is given them,
+   the game's next start on the channel, if it is the next thing to do, is read and copied too (between pieces, and
+   every 32 qwords the renderer's reader reads, port_dmac_gif_poll), its pieces after the others. The GS gets what it
+   got before, in the same order; only the game goes on sooner, as the PS2's did once its DMA had read a packet (the
+   Equipment page 19.3 ms, the renderer's thread then busy all but 1.4 ms of it). A larger piece (a picture's pixels)
+   is still given at once, after the copies before it, named by where it is (port_gs_gif_copy names the copies'
+   uploads by where they were too). KF4_DMA_GIF_COPY=0: none copied. */
+#define COPY_MOST 65536
+/* The copies' memory, which never moves while the GS reads a copy (a piece past it has a block of its own) */
+#define COPIES_BYTES (1u << 20)
+
+typedef struct {
+    const uint8_t *copy;
+    size_t bytes;
+    const void *from;
+    int own; /* (its own block, let go once given) */
+} CopiedPiece;
+
+static uint8_t *copies;           /* this thread: the copies of the transfers' pieces */
+static size_t copies_used;
+static CopiedPiece *pieces;
+static size_t piece_count, piece_cap;
+static int copying;               /* run_transfer: channel 2's pieces are copied */
+static int copy_all;              /* take_next_start: all of them, whatever their size */
+static int giving;                /* copies_given is giving the GS the copies */
+
+static int take_next_start(void);
+
+static void copies_given(void) {
+    size_t i;
+
+    giving = 1;
+    for (i = 0; i < piece_count; i++) {
+        CopiedPiece piece;
+
+        take_next_start(); /* (the game's next packet, read while the GS has this one: the two go on side by side) */
+        piece = pieces[i]; /* (a copy: a start taken while the GS reads it, port_dmac_gif_poll, may move the list) */
+        port_gs_gif_copy(3, piece.copy, piece.bytes, piece.from);
+        if (piece.own) {
+            free((void *)piece.copy);
+        }
+    }
+    giving = 0;
+    piece_count = 0;
+    copies_used = 0;
+}
+
+/* (kf4-dma, the renderer's packet reader) while the GS is given copies: the game's next packet taken now */
+void port_dmac_gif_poll(void) {
+    if (giving) {
+        take_next_start();
+    }
+}
+
+static int copy_piece(const uint8_t *data, size_t bytes) {
+    uint8_t *copy;
+    int own = 0;
+
+    if (piece_count == piece_cap) {
+        size_t cap = piece_cap ? piece_cap * 2 : 256;
+        CopiedPiece *more = realloc(pieces, cap * sizeof(*pieces));
+
+        if (more == NULL) {
+            return 0;
+        }
+        pieces = more;
+        piece_cap = cap;
+    }
+    if (copies == NULL) {
+        copies = malloc(COPIES_BYTES);
+    }
+    if (copies != NULL && copies_used + bytes <= COPIES_BYTES) {
+        copy = copies + copies_used;
+        copies_used += (bytes + 15) & ~(size_t)15;
+    } else {
+        copy = malloc(bytes);
+        own = 1;
+        if (copy == NULL) {
+            return 0;
+        }
+    }
+    memcpy(copy, data, bytes);
+    pieces[piece_count].copy = copy;
+    pieces[piece_count].bytes = bytes;
+    pieces[piece_count].from = data;
+    pieces[piece_count].own = own;
+    piece_count++;
+    return 1;
+}
+
 /* The memory side of a transfer of qwords. */
 static void channel_send(int channel, uint32_t address, uint32_t qwords) {
     const uint8_t *data;
@@ -165,6 +261,15 @@ static void channel_send(int channel, uint32_t address, uint32_t qwords) {
         return;
     }
     data = dma_ptr(address);
+    if (channel == 2 && copying) {
+        if ((copy_all || (size_t)qwords * 16 < COPY_MOST) && copy_piece(data, (size_t)qwords * 16)) {
+            return;
+        }
+        if (copy_all) {
+            PORT_FATAL("out of memory for the GIF channel's copies");
+        }
+        copies_given(); /* (the pieces before it first) */
+    }
     if (channel == 1) {
         port_vif1_feed((const uint32_t *)data, (size_t)qwords * 4);
     } else {
@@ -449,6 +554,56 @@ static void finish(int channel, int value) {
     __atomic_store_n(&ends[channel], ends[channel] + 1, __ATOMIC_RELEASE);
 }
 
+/* A channel's transfer read (and for 1 and 2, given on or copied): CHCR's value at its end */
+static int read_transfer(int channel, int value) {
+    if ((channel == 1 || channel == 2) && ((value >> CHCR_MOD_SHIFT) & 3) == 1) {
+        uint32_t tag = run_chain(channel, value);
+
+        /* STR and ASP clear, and TAG the last tag's upper half */
+        return (int)((value & 0xFFCF & ~CHCR_STR) | (tag << 16));
+    }
+    if (channel == 1 || channel == 2) {
+        run_normal(channel, value);
+    }
+    return value & ~CHCR_STR;
+}
+
+/* While the GS is given a transfer's copies: the GIF channel's next start, if it is the next thing to do, read and
+   copied now (its pieces after the others), and the game let go */
+static int take_next_start(void) {
+    int value;
+    int taken = 0;
+
+    if (copying) { /* (given the pieces before a large one, mid-transfer) */
+        return 0;
+    }
+    /* (most pieces: nothing started since, and nothing queued; read without the lock, which the game's thread wants) */
+    if (!(__atomic_load_n(chcr[2], __ATOMIC_ACQUIRE) & CHCR_STR) &&
+        __atomic_load_n(&queue_tail, __ATOMIC_ACQUIRE) == __atomic_load_n(&queue_head, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
+    if (path3_masked()) {
+        return 0;
+    }
+    claim_starts(NULL);
+    lock_queue();
+    if (queue_tail != queue_head && queue[queue_tail % QUEUE_SIZE].kind == WORK_CHANNEL &&
+        queue[queue_tail % QUEUE_SIZE].channel == 2) {
+        queue_tail++;
+        taken = 1;
+    }
+    unlock_queue();
+    if (!taken) {
+        return 0;
+    }
+    value = __atomic_load_n(chcr[2], __ATOMIC_ACQUIRE);
+    copying = copy_all = 1;
+    value = read_transfer(2, value);
+    copying = copy_all = 0;
+    finish(2, value);
+    return 1;
+}
+
 /* A started channel's transfer, all of it. Channel 2 waits while PATH3 is masked, as the GIF stops
    taking it: its STR stays set, and the rest of the queue goes on (port_gif_path3_poll). */
 static void run_transfer(int channel) {
@@ -458,16 +613,19 @@ static void run_transfer(int channel) {
         path3_parked = 1;
         return;
     }
-    if ((channel == 1 || channel == 2) && ((value >> CHCR_MOD_SHIFT) & 3) == 1) {
-        uint32_t tag = run_chain(channel, value);
+    static int copy_on = -1;
 
-        /* STR and ASP clear, and TAG the last tag's upper half */
-        value = (int)((value & 0xFFCF & ~CHCR_STR) | (tag << 16));
-    } else {
-        if (channel == 1 || channel == 2) {
-            run_normal(channel, value);
-        }
-        value &= ~CHCR_STR;
+    if (copy_on < 0) {
+        copy_on = getenv("KF4_DMA_GIF_COPY") == NULL || atoi(getenv("KF4_DMA_GIF_COPY")) != 0;
+    }
+    /* (not while the copies of another are given: a transfer let go then is given whole, in its place) */
+    copying = channel == 2 && copy_on && !giving && piece_count == 0;
+    value = read_transfer(channel, value);
+    if (copying) {
+        copying = 0;
+        finish(channel, value); /* (the game goes on: what it sent is all read) */
+        copies_given();
+        return;
     }
     finish(channel, value);
 }

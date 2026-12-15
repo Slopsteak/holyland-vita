@@ -107,7 +107,13 @@ void sceGsResetGraph(short mode, short inter, short omode, short ffmd) {
     switch (mode) {
     case 0:
         g = sceGsGetGParam();
-        /* (the GS reset, CSR 0x200) */
+        /* (the GS reset, CSR 0x200: what the paths were sending is done first. The DMA controller's thread can still
+           be sending the game's last frame when a caller goes on to start channel 2 by its registers, as the movies'
+           player does at once, PS2 hardware having finished long before: the transfer's end then cleared the new
+           STR, the packet setting the movie's XYOFFSET to 0 was never sent, and at 30 pictures a second, where the
+           timing let that happen, the movies were black with their sound) */
+        port_dmac_wait(1);
+        port_dmac_wait(2);
         g->inter = inter;
         g->omode = omode;
         g->version = (short)((*GS_CSR >> 16) & 0xFF);

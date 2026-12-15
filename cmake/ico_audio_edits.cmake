@@ -84,6 +84,23 @@ static void voice_load_block(voice *v)
     return vget_lane_s32(vpadd_s32(half, half), 0);")
     edit("#include <stddef.h>" "#include <arm_neon.h>
 #include <stddef.h>")
+    # (a test: KF4_AUDIO_REVERB_SKIP=1 leaves the reverb out, its output silence, to time what it costs)
+    edit("static void reverb_frame(core *c, const rv_plan *p, const int32_t wet[2], int32_t out[2])
+{"
+         "extern char *getenv(const char *);
+static int reverb_skip = -1;
+
+static void reverb_frame(core *c, const rv_plan *p, const int32_t wet[2], int32_t out[2])
+{
+    if (reverb_skip != 0) {
+        if (reverb_skip < 0) {
+            reverb_skip = getenv(\"KF4_AUDIO_REVERB_SKIP\") != NULL;
+        }
+        if (reverb_skip) {
+            out[0] = out[1] = 0;
+            return;
+        }
+    }")
     if(KF4_VITA_PROFILE) # (each stage tells the profiler the line it starts at: port/platform/vita.c)
         edit("/* --- State ---" "extern volatile uintptr_t port_profile_now;
 #undef SPU2_LAP

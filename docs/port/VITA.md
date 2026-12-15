@@ -482,6 +482,13 @@ has no sound on the Vita.
 - `KF4_VITA_AUDIO_SILENT=1`: the output opened at volume 0 and given silence, to test at night.
 - `--audio-dump FILE` with `KF4_AUDIO_DEVICE_CLOCK=1`: what the thread makes, to a WAV (writing it holds the thread up).
 
+What native sound (the Vita's NGS) could gain, measured 2026-12-14 (1500 vblanks at a map's quick save, output
+silenced): the sound thread renders the SPU2 for 36% of one core (Village Ruins 11.5 s of 31.7, Lower Mines 10.7 of 29.3,
+the Old Battlefield 10.9 of 28.3), the reverb 2.6 to 3.0 s of it, about a tenth of a core. With the reverb left out
+(`KF4_AUDIO_REVERB_SKIP=1`, a test: `cmake/ico_audio_edits.cmake`) the game ran no faster (Lower Mines 29.34 s against
+29.31, the Old Battlefield 28.52 against 28.28): the sound thread has a core of its own, so what NGS could take off it
+is that core's time, not the game's speed.
+
 Measured with the output silenced: map 9 went from 23.5 to 17.5 ms a vblank; the thread made 74.6 s of sound in a
 74.8 s run; the first second of sound in its WAV is the Mac's sample for sample. Nobody has listened to it yet. While
 the game runs slower than the PS2 (the opening's logos), a sound the game stops after a number of frames plays for

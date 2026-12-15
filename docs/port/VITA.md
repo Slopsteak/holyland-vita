@@ -1283,6 +1283,14 @@ Killzone: Mercenary and WipEout 2048 did, and the HUD, the menus and the text st
   rest's cost alone). `--stats`: the pictures at each size, the steps, the late pictures; with `KF4_VITA_SCENE_TIME=1`
   the world's and the rest's scenes timed apart.
 
+### The clocks after the Vita sleeps (2026-12-15)
+
+The game asks for the fastest clocks at its start (processor 444 MHz, bus 222, GPU 222). The system puts its own back
+when the Vita wakes from its sleep, and nothing asked again: a session reported at 12 to 15 frames a second, where every
+map tried (0, 9, 12, 27, 99, 110, the village, with the player's settings and the overlay) played at 30. Now
+`port_vita_stay_awake` looks at them once a second and sets them again where they are lower, with a line in the log
+("the clocks were lowered").
+
 ### The menus' packets, and the Equipment page (2026-12-15)
 
 The Equipment page ran at 20.6 ms a frame (48 pictures a second; the menus ask for 60, the first page holds them). The

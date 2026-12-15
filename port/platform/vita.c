@@ -96,6 +96,31 @@ static void print_end(void) {
     sceKernelExitProcess(0);
 }
 
+/* The fastest clocks a program may ask for. The system puts its own back when the Vita wakes from its sleep (the
+   processor's 333 MHz, the GPU's 111), so they are looked at again every second (port_vita_stay_awake). */
+static void set_clocks(void) {
+    scePowerSetArmClockFrequency(444);
+    scePowerSetBusClockFrequency(222);
+    scePowerSetGpuClockFrequency(222);
+    scePowerSetGpuXbarClockFrequency(166);
+}
+
+static void clocks_kept(void) {
+    static unsigned vblanks;
+    int arm, bus, gpu;
+
+    if (++vblanks % 60 != 0) {
+        return;
+    }
+    arm = scePowerGetArmClockFrequency();
+    bus = scePowerGetBusClockFrequency();
+    gpu = scePowerGetGpuClockFrequency();
+    if (arm < 444 || bus < 222 || gpu < 222) {
+        fprintf(stderr, "[vita] the clocks were lowered (CPU %d MHz, bus %d, GPU %d; the Vita woke?): set again\n", arm, bus, gpu);
+        set_clocks();
+    }
+}
+
 void port_vita_start(int *argc, char ***argv) {
     mkdir("ux0:data", 0777);
     mkdir(PORT_VITA_DATA, 0777);
@@ -117,11 +142,7 @@ void port_vita_start(int *argc, char ***argv) {
             sceKernelDelayThread(1000000);
         }
     }
-    /* the fastest clocks a program may ask for */
-    scePowerSetArmClockFrequency(444);
-    scePowerSetBusClockFrequency(222);
-    scePowerSetGpuClockFrequency(222);
-    scePowerSetGpuXbarClockFrequency(166);
+    set_clocks();
     fprintf(stderr, "[vita] CPU %d MHz, bus %d MHz\n", scePowerGetArmClockFrequency(), scePowerGetBusClockFrequency());
     port_vita_print_memory("at the start");
 }
@@ -285,6 +306,7 @@ static void stage_vblank_passed(void) {
 
 void port_vita_stay_awake(void) {
     sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+    clocks_kept();
     stage_vblank_passed();
 #ifdef KF4_VITA_PROFILE
     profile_vblank_passed();

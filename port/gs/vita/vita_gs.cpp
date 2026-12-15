@@ -2510,8 +2510,16 @@ public:
     // (Not exact in two cases, neither met in the game: an upload over the palette between TEX0's write and the
     // draw of a texture not met before, counted as late; and a 16-entry load whose part of the buffer a later TEX0
     // that loads nothing reads after another part was loaded.)
-    void texture_written(uint32_t, uint64_t tex0, uint64_t texclut) override {
+    void texture_written(uint32_t context, uint64_t tex0, uint64_t texclut) override {
         Stage stage(ST_TEXW);
+        // (a draw's set-up kept reads the texture it was made with: TEX0 is not among register_written's, so a new
+        // one ends it here, whatever its format. Only a palette's load did: the game-over screen's grave, 24 bits,
+        // drawn after the 8-bit "Quit to Title", was drawn with that, stretched over the grave's square)
+        const uint64_t texture = tex0 & ~(uint64_t(7) << 61); // (CLD: a palette's load, not another texture)
+        if (texture != tex0_seen_[context & 1]) {
+            tex0_seen_[context & 1] = texture;
+            state_changed();
+        }
         uint32_t psm = bits(tex0, 20, 6), cld = bits(tex0, 61, 3);
         if (!indexed_psm(psm) || cld == 0 || cld > 5) {
             return; // (as TextureStore::load_clut: nothing loaded)
@@ -7215,6 +7223,7 @@ private:
     // (pictures between: the comment at T_VERTEX)
     bool leaving_ = false; // (show_swapped)
     bool between_on_ = false;
+    uint64_t tex0_seen_[2] = {~uint64_t(0), ~uint64_t(0)}; // (texture_written: TEX0 last written, but its CLD)
     int prim_arenas_ = 3;
     Screen between_[2], spare_;       // the buffers the pictures between are drawn into, in turn; the game's frames' spare
     SceGxmSyncObject *flip_sync_[2] = {nullptr, nullptr};

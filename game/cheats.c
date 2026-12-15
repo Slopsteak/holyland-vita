@@ -138,6 +138,28 @@ static void test_ailments(void) {
     }
 }
 
+/* KF4_TEST_HP=N: for tests, the player's HP set to N once, the first frame in play (0: the death, then the game-over
+   screen) */
+static void test_hp(void) {
+    static int done;
+    const char *spec;
+
+    if (done) {
+        return;
+    }
+    spec = getenv("KF4_TEST_HP");
+    if (spec == NULL) {
+        done = 1;
+        return;
+    }
+    if (Quick_WhyNotInPlay() != NULL) {
+        return;
+    }
+    done = 1;
+    player_state.hp_now = (s32)strtol(spec, NULL, 0);
+    port_event("cheat: HP set to %ld (KF4_TEST_HP)", (long)player_state.hp_now);
+}
+
 void Cheat_Poll(void) {
     char text[320];
     int cheats, n;
@@ -145,6 +167,7 @@ void Cheat_Poll(void) {
     size_t at = 0;
 
     test_ailments();
+    test_hp();
     if (port_cheat_pending() == 0) {
         return;
     }

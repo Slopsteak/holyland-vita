@@ -558,6 +558,17 @@ static void vita_pad_start(void) {
     }
 }
 
+/* (after a system dialog, which leaves the controller read without its sticks: port/platform/vita_save_dialog.c) */
+void port_pad_vita_sticks(void) {
+    SceCtrlPadInputMode was = SCE_CTRL_MODE_ANALOG_WIDE;
+    sceCtrlGetSamplingMode(&was);
+    if (was != SCE_CTRL_MODE_ANALOG_WIDE) {
+        fprintf(stderr, "[pad] the sticks read again (the controller was left in mode %d)\n", (int)was);
+    }
+    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
+    sceCtrlSetSamplingModeExt(SCE_CTRL_MODE_ANALOG_WIDE);
+}
+
 static void vita_read(void) {
     static int held, wanted;
     SceCtrlData data;

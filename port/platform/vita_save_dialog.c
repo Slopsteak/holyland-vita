@@ -19,6 +19,7 @@
 #include "../gs/vita/vita_gs.h"
 
 void sceGsSyncV(int mode);
+void port_pad_vita_sticks(void); /* port/sdk/libpad.c */
 
 /* ---- The dialog's types (no SDK header) ----------------------------------------------------------------- */
 enum {
@@ -336,6 +337,7 @@ int port_saves_system_screen(int load, int (*act)(int slot)) {
         }
     }
     sceSaveDataDialogTerm();
+    port_pad_vita_sticks(); /* (the dialog left the controller read without its sticks) */
     vita_gs_dialog(0);
     sceGsSyncV(0); /* (the game's own picture back) */
     return done;

@@ -221,6 +221,9 @@ ui/trade.c's `SaveScreen_UpdateCardSelect` and ui/menu_screens.c's `Menu_UpdateC
 - The spinning "saving"/"loading" message is closed (`sceSaveDataDialogSubClose`) before the next page: without it
   the system refuses the "complete" message (0x80020410) and the spinner stays. After a load the title's and System
   menu's screens are told the load happened (`card_screen_state.save_loaded`), as their own list does.
+- The system's dialogs leave the controller read without its sticks (mode 0, buttons only: no walking or looking
+  after a save or a load, or after the load list was only opened): as each closes the sticks are read again
+  (`port_pad_vita_sticks`, port/sdk/libpad.c; the log says "[pad] the sticks read again").
 - A script cannot press the system's buttons: `KF4_VITA_DIALOG_SLOT=N` (a test) skips the list as if slot N were
   chosen (on the load screen it loads it), and `KF4_VITA_DIALOG_FINISHED=1` shows the "complete" message after a
   load too.

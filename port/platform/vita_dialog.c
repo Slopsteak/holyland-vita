@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+void port_pad_vita_sticks(void);
+
 #include <psp2/appmgr.h>
 #include <psp2/common_dialog.h>
 #include <psp2/display.h>
@@ -180,6 +182,7 @@ static int ask(const char *text, SceMsgDialogButtonType type, SceMsgDialogButton
     memset(&result, 0, sizeof(result));
     sceMsgDialogGetResult(&result);
     sceMsgDialogTerm();
+    port_pad_vita_sticks(); /* (port/sdk/libpad.c: the dialog leaves the controller read without its sticks) */
     return result.result == SCE_COMMON_DIALOG_RESULT_OK ? (int)result.buttonId : 0;
 }
 

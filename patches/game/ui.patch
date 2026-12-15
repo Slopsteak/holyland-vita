@@ -2820,7 +2820,7 @@ index 0000000000000000000000000000000000000000..882f07b65bf6bab2936fe88998ef3f83
 +
 +#endif
 diff --git a/src/game/ui/menu_screens.c b/src/game/ui/menu_screens.c
-index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740ed15c33f3 100644
+index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..805954ec0fa69aec51563eff130534928a52bd05 100644
 --- a/src/game/ui/menu_screens.c
 +++ b/src/game/ui/menu_screens.c
 @@ -4,6 +4,7 @@
@@ -4528,7 +4528,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
              case 0:
                  card_screen_state.save_loaded = 0;
                  card_screen_state.card_saves_found = 0;
-@@ -5595,32 +5973,59 @@ static s32 Menu_MoveAllItemsCursor(void) {
+@@ -5595,32 +5973,62 @@ static s32 Menu_MoveAllItemsCursor(void) {
      return FALSE;
  }
  
@@ -4571,6 +4571,9 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
 +#ifdef __vita__
 +        if (Saves_SystemScreen(0)) {
 +            pc_cross = 0; /* PC: the PS Vita's own screen loaded (game/saves.c); the screen leaves as Circle would */
++            if (game_status.bit9) {
++                card_screen_state.save_loaded = 1; /* (as the save list leaves after a load: the menu ends with it) */
++            }
          }
 +#endif
      }
@@ -4593,7 +4596,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
              }
              break;
          case 3:
-@@ -5629,67 +6034,67 @@ static void Menu_UpdateCardSlot(void) {
+@@ -5629,67 +6037,67 @@ static void Menu_UpdateCardSlot(void) {
              case 5:
              case 9:
              case 10:
@@ -4677,7 +4680,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
              break;
          }
          SET_PART_MODE(0);
-@@ -5728,35 +6133,38 @@ static void Menu_UpdateCardSlot(void) {
+@@ -5728,35 +6136,38 @@ static void Menu_UpdateCardSlot(void) {
          card_screen_state.dialog_id = 10;
          SaveCard_StartCheck(1);
      } else if (card_screen_state.card_op_running == 0 && card_screen_state.input_locked == 0) {
@@ -4727,7 +4730,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
                      if (card_screen_state.dialog_id != -1) {
                          card_screen_state.dialog_id = -1;
                      } else {
-@@ -5861,10 +6269,13 @@ static void Menu_UpdateSaveList(void) {
+@@ -5861,10 +6272,13 @@ static void Menu_UpdateSaveList(void) {
      u8 kind;
      s32 slot;
      s32 group;
@@ -4742,7 +4745,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
  
      info[0] = (CardSaveInfo *)SaveCard_GetSaveInfo(0);
      D_00446DF4 = info[0]->level;
-@@ -5962,27 +6373,46 @@ static void Menu_UpdateSaveList(void) {
+@@ -5962,27 +6376,46 @@ static void Menu_UpdateSaveList(void) {
          }
      }
  
@@ -4793,7 +4796,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
              break;
          }
          SET_PART_MODE(0);
-@@ -5993,7 +6423,9 @@ static void Menu_UpdateSaveList(void) {
+@@ -5993,7 +6426,9 @@ static void Menu_UpdateSaveList(void) {
      for (i = 0; i < 3; i++) {
          entry = ((s32 *)table)[info[i]->save_area + 1];
          MenuText_SetPen(word);
@@ -4804,7 +4807,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
          if (entry != 0) {
              MenuText_DrawWrapped((u16 *)(table + entry), 0x18);
          }
-@@ -6006,19 +6438,19 @@ static void Menu_UpdateSaveList(void) {
+@@ -6006,19 +6441,19 @@ static void Menu_UpdateSaveList(void) {
          if (kind == 3) {
              switch (card_screen_state.list_step) {
              case 8:
@@ -4829,7 +4832,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
                  break;
              }
          } else {
-@@ -6028,14 +6460,17 @@ static void Menu_UpdateSaveList(void) {
+@@ -6028,14 +6463,17 @@ static void Menu_UpdateSaveList(void) {
              case 8:
              case 10:
              case 23:
@@ -4849,7 +4852,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
          bar.first.f.lo16 = 0x7490;
          bar.first.f.mid16 = card_screen_state.confirm_choice * 0xC0 + 0x80A0;
          bar.first.f.mid24 = 0x5F370;
-@@ -6269,6 +6704,10 @@ static void Menu_UpdateSaveList(void) {
+@@ -6269,6 +6707,10 @@ static void Menu_UpdateSaveList(void) {
          }
          break;
      }
@@ -4860,7 +4863,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
  }
  
  /* The options screen: moves the cursor over its seven lines, changes the option under it, draws the parts, and
-@@ -6277,6 +6716,8 @@ static void Menu_UpdateOptions(MenuScreenContext *context) {
+@@ -6277,6 +6719,8 @@ static void Menu_UpdateOptions(MenuScreenContext *context) {
      u32 i;
      u8 kind;
      u32 full_alpha;
@@ -4869,7 +4872,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
  
      if ((menu_buttons & PAD_UP) && menu_input_enabled != 0) {
          context->selection--;
-@@ -6285,8 +6726,18 @@ static void Menu_UpdateOptions(MenuScreenContext *context) {
+@@ -6285,8 +6729,18 @@ static void Menu_UpdateOptions(MenuScreenContext *context) {
          context->selection++;
          Sound_PlayMenu(1);
      }
@@ -4890,7 +4893,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
  
      switch (context->selection) {
      case 0:
-@@ -6367,15 +6818,27 @@ static void Menu_UpdateOptions(MenuScreenContext *context) {
+@@ -6367,15 +6821,27 @@ static void Menu_UpdateOptions(MenuScreenContext *context) {
          }
          game_options[8] = (s8)(game_options[8] + 3) % 3;
          break;
@@ -4919,7 +4922,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
      if ((menu_buttons & PAD_CIRCLE) && menu_input_enabled != 0) {
          Sound_PlayMenu(2);
          menu_input_enabled = 0;
-@@ -6527,7 +6990,18 @@ static void Menu_UpdateButtonConfig(void) {
+@@ -6527,7 +6993,18 @@ static void Menu_UpdateButtonConfig(void) {
      s32 is_shared;
      s32 other;
      u32 full_alpha;
@@ -4938,7 +4941,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
      if ((menu_buttons & PAD_UP) && menu_input_enabled != 0) {
          if (button_prompt == 0) {
              Sound_PlayMenu(1);
-@@ -6553,6 +7027,11 @@ static void Menu_UpdateButtonConfig(void) {
+@@ -6553,6 +7030,11 @@ static void Menu_UpdateButtonConfig(void) {
      line_count = choice_count + 1;
      button_line += line_count;
      button_line %= line_count;
@@ -4950,7 +4953,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
  
      wrap = choice_count; // match: a second variable, set here, is what retail keeps in $16 for the two divisions
      for (i = 0; i < wrap; i++) {
-@@ -6602,9 +7081,12 @@ static void Menu_UpdateButtonConfig(void) {
+@@ -6602,9 +7084,12 @@ static void Menu_UpdateButtonConfig(void) {
      for (i = 0; i < keyconf_part_count; i++) {
          kind = keyconf_parts[i].handler_index;
          slot = keyconf_parts[i].slot;
@@ -4964,7 +4967,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
                  bar.first.f.lo16 = 0x6FE0;
                  bar.first.f.mid16 = button_line * 0xB0 + 0x7BE0;
                  bar.first.f.mid24 = bar_mid24;
-@@ -6625,14 +7107,14 @@ static void Menu_UpdateButtonConfig(void) {
+@@ -6625,14 +7110,14 @@ static void Menu_UpdateButtonConfig(void) {
          switch (kind) {
          case 2:
              if (button_prompt != 0) {
@@ -4982,7 +4985,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
              }
              break;
          case 0x18:
-@@ -6656,7 +7138,7 @@ static void Menu_UpdateButtonConfig(void) {
+@@ -6656,7 +7141,7 @@ static void Menu_UpdateButtonConfig(void) {
                  D_00446DF4 = 0;
                  D_00446DF8 = 0;
              }
@@ -4991,7 +4994,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
              break;
          case 0x21:
              if (D_00446E00 == 0) {
-@@ -6664,16 +7146,22 @@ static void Menu_UpdateButtonConfig(void) {
+@@ -6664,16 +7149,22 @@ static void Menu_UpdateButtonConfig(void) {
              }
              D_00446E04 = button_choices_shown[D_00446E00];
              // match: called as returning a value, which keeps $2 out of the count's increment
@@ -5016,7 +5019,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
      if ((menu_buttons & PAD_CIRCLE) && menu_input_enabled != 0) {
          Sound_PlayMenu(2);
          if (button_prompt != 0) {
-@@ -6712,6 +7200,7 @@ static void Menu_UpdateButtonConfig(void) {
+@@ -6712,6 +7203,7 @@ static void Menu_UpdateButtonConfig(void) {
          }
      }
  
@@ -5024,7 +5027,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
      switch (system_screen_state) {
      case 0:
          screen_part_alphas[0xFF] += 12.8f;
-@@ -6891,16 +7380,16 @@ static void Menu_UpdateCardCheck(void) {
+@@ -6891,16 +7383,16 @@ static void Menu_UpdateCardCheck(void) {
              ((void (*)(u8))Menu_SetBlendMode)(mc_mess_parts[i].blend_mode); // match: called as returning nothing, which frees $2 for the switch
              switch (card_screen_state.dialog_id) {
              case 0x10:
@@ -5045,7 +5048,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
                  break;
              }
              Menu_SetBlendMode(0);
-@@ -6908,6 +7397,9 @@ static void Menu_UpdateCardCheck(void) {
+@@ -6908,6 +7400,9 @@ static void Menu_UpdateCardCheck(void) {
      }
  
      if (card_screen_state.skip_drawing == 0) {
@@ -5055,7 +5058,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
          bar.first.f.lo16 = 0x75D0;
          bar.first.f.mid16 = card_screen_state.selected_card * 0xE0 + 0x8250;
          bar.first.f.mid24 = 0xDBBA0;
-@@ -7043,7 +7535,7 @@ static void Menu_UpdateBrightness(void) {
+@@ -7043,7 +7538,7 @@ static void Menu_UpdateBrightness(void) {
      for (i = 0; i < bright_part_count; i++) {
          kind = bright_parts[i].handler_index;
          Menu_SetBlendMode(bright_parts[i].blend_mode);
@@ -5064,7 +5067,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
          Menu_SetBlendMode(0);
      }
      switch (system_screen_state) {
-@@ -7097,7 +7589,7 @@ static void Menu_WaitForCancel(void) {
+@@ -7097,7 +7592,7 @@ static void Menu_WaitForCancel(void) {
     text drawer returns, nothing without a text. */
  static int Menu_DrawEquipItemText(s32 index) {
      DataNode *node;
@@ -5073,7 +5076,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
      s32 slot;
      s32 entry;
      GsPackedWord word;
-@@ -7110,8 +7602,9 @@ static int Menu_DrawEquipItemText(s32 index) {
+@@ -7110,8 +7605,9 @@ static int Menu_DrawEquipItemText(s32 index) {
      MenuText_SetPen(word);
      if (entry != 0) {
          MenuDraw_SetGsRegister(GS_REG_TEST_1, 0x30000);
@@ -5084,7 +5087,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..090df5ba85baac7968bd2b5f7f5c740e
  }
  
  /* If the item list has anything: names its five models and chains the five load nodes for them. */
-@@ -7461,7 +7954,7 @@ void Menu_DrawBrightness(s32 level) {
+@@ -7461,7 +7957,7 @@ void Menu_DrawBrightness(s32 level) {
      cursor[1].as_int = 0xFFFFF;
      while ((*D2_CHCR & D_CHCR_STR) || (*GIF_STAT & GIF_STAT_APATH));
      *D2_QWC = 5;

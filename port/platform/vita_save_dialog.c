@@ -109,9 +109,10 @@ SceCommonDialogStatus sceSaveDataDialogGetSubStatus(void);
 int sceSaveDataDialogGetResult(DialogResult *result);
 int sceSaveDataDialogFinish(const FinishParam *param);
 int sceSaveDataDialogTerm(void);
+int sceSaveDataDialogSubClose(void);
 
 /* ---- The pages --------------------------------------------------------------------------------------------- */
-enum { PAGE_LIST, PAGE_OVERWRITE, PAGE_WORKING, PAGE_DONE, PAGE_CLOSING };
+enum { PAGE_LIST, PAGE_OVERWRITE, PAGE_WORKING, PAGE_WORKED, PAGE_DONE, PAGE_CLOSING };
 
 static struct {
     DialogParam param; /* (static: its common part's check is made from its address) */
@@ -216,7 +217,10 @@ static void show_text(const char *text, int slot) {
 static void finish(void) {
     FinishParam f;
     memset(&f, 0, sizeof(f));
-    sceSaveDataDialogFinish(&f);
+    const int err = sceSaveDataDialogFinish(&f);
+    if (err < 0) {
+        fprintf(stderr, "[saves] the system's screen not closed: 0x%08x\n", (unsigned)err);
+    }
 }
 
 int port_saves_system_screen(int load, int (*act)(int slot)) {
@@ -228,7 +232,19 @@ int port_saves_system_screen(int load, int (*act)(int slot)) {
     const int count = fill_list();
     int page = PAGE_LIST, slot = -1, waited = 0, done = 0;
 
-    if (count == 0) { /* (nothing to load) */
+    const char *test = getenv("KF4_VITA_DIALOG_SLOT"); /* (a test: as if that slot were chosen in the list) */
+    if (test != NULL) {
+        slot = atoi(test);
+        begin_param(MODE_SYSTEM_MSG);
+        d.message.sysMsgType = SYSMSG_PROGRESS;
+        d.message.targetSlot.id = (SceAppUtilSaveDataSlotId)slot;
+        d.message.targetSlot.emptyParam = &d.empty;
+        d.param.sysMsgParam = &d.message;
+        page = PAGE_WORKING;
+        if (sceSaveDataDialogInit(&d.param) < 0) {
+            return -1;
+        }
+    } else if (count == 0) { /* (nothing to load) */
         begin_param(MODE_SYSTEM_MSG);
         d.message.sysMsgType = SYSMSG_NODATA;
         d.message.targetSlot.emptyParam = &d.empty;
@@ -256,7 +272,23 @@ int port_saves_system_screen(int load, int (*act)(int slot)) {
             }
             done = act(slot);
             fprintf(stderr, "[saves] %s slot %d: %s\n", load ? "load from" : "save in", slot, done ? "done" : "failed");
-            if (done && load) {
+            /* (the spinning message is closed before another page can take its place) */
+            const int err = sceSaveDataDialogSubClose();
+            if (err < 0) {
+                fprintf(stderr, "[saves] the system's message not closed: 0x%08x\n", (unsigned)err);
+            }
+            page = PAGE_WORKED;
+            continue;
+        }
+        if (sceSaveDataDialogGetSubStatus() != SCE_COMMON_DIALOG_STATUS_FINISHED || page == PAGE_CLOSING) {
+            continue;
+        }
+        DialogResult r;
+        memset(&r, 0, sizeof(r));
+        sceSaveDataDialogGetResult(&r);
+        switch (page) {
+        case PAGE_WORKED: /* (the spinning message closed) */
+            if (done && load && getenv("KF4_VITA_DIALOG_FINISHED") == NULL) { /* (a test: the save's "complete" after) */
                 finish();
                 page = PAGE_CLOSING;
             } else if (done) {
@@ -270,15 +302,7 @@ int port_saves_system_screen(int load, int (*act)(int slot)) {
                 }
                 page = PAGE_DONE;
             }
-            continue;
-        }
-        if (sceSaveDataDialogGetSubStatus() != SCE_COMMON_DIALOG_STATUS_FINISHED || page == PAGE_CLOSING) {
-            continue;
-        }
-        DialogResult r;
-        memset(&r, 0, sizeof(r));
-        sceSaveDataDialogGetResult(&r);
-        switch (page) {
+            break;
         case PAGE_LIST:
             if (r.result != SCE_COMMON_DIALOG_RESULT_OK) {
                 finish();

@@ -218,7 +218,12 @@ ui/trade.c's `SaveScreen_UpdateCardSelect` and ui/menu_screens.c's `Menu_UpdateC
 - A slot's words are UTF-8 (the SDK's header has them as 16-bit characters): the builds before wrote them as 16-bit
   characters, which the list showed as their first letter; a start describes those slots again (their date then
   the start's). A slot with no save in it is not listed.
-- Not tried by a script: choosing in the list (the system's own buttons), so a save and a load through it.
+- The spinning "saving"/"loading" message is closed (`sceSaveDataDialogSubClose`) before the next page: without it
+  the system refuses the "complete" message (0x80020410) and the spinner stays. After a load the title's and System
+  menu's screens are told the load happened (`card_screen_state.save_loaded`), as their own list does.
+- A script cannot press the system's buttons: `KF4_VITA_DIALOG_SLOT=N` (a test) skips the list as if slot N were
+  chosen (on the load screen it loads it), and `KF4_VITA_DIALOG_FINISHED=1` shows the "complete" message after a
+  load too.
 
 The saves are the Vita's own saved data (`port/platform/vita_savedata.c`): `savedata0:`, which the system
 keeps in `ux0:user/00/savedata/HOLY00001`, one of the system's slots a save, so the Content Manager copies them as an

@@ -112,6 +112,7 @@ mods/
       KF4OP-4x3.mp4     the same for a 4:3 picture (widescreen off), if it is not the one file
     buttons/            a PS Vita only: the controller's buttons the menus and the shortcuts show, finer
       sheet.png
+      hints.png
 ```
 
 **`files/`**: any member of `KF4.DAT`, at its path in the archive (the names are listed in the log, or by the
@@ -158,7 +159,9 @@ circle, square, triangle and the d-pad's Right on the first row; its Down, L, Se
 PS2's sheet has L1, L2, R1 and R2, and Start in R2's place (unused so far). Each button stays in its cell. The PS
 Vita's renderer draws it wherever the game or the shortcuts' HUD (`game/shortcuts_hud.c`) draws the sheet, and the
 HUD then shows Select's cell for the Select button: over the Select shortcut's box in place of the word SELECT, and by
-a shortcut moved onto Select. The log: `[buttons] .../buttons/sheet.png: 256x128, 2 times as fine`. How: as the finer
+a shortcut moved onto Select. **`buttons/hints.png`** likewise: the menus' hints (block 1, 512 x 512: the face buttons
+beside their words, the d-pad's arms, the controller and the memory card's pictures) 2 to 8 times as fine; used on the
+English discs only, as its words are in it. The log: `[buttons] .../buttons/sheet.png: 256x128, 2 times as fine`. How: as the finer
 sign pictures (below), `port_buttons_finer` in `port/platform/signs.c`, the sheet known by its indices or, the HUD's
 copy, its colours.
 

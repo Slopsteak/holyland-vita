@@ -4683,8 +4683,9 @@ private:
         auto it = texels_.find(texels_key);
         const uint32_t *finer = nullptr;
         uint32_t finer_scale = 1;
-        if (it == texels_.end() && t.level_width(0) == 128 && t.level_height(0) == 64 && (indexed || psm == 0x00) &&
-            port_buttons_finer(indexed ? static_cast<const void *>(t.indices.data()) : t.rgba.data(), indexed ? 1 : 4, 128, 64,
+        const uint32_t tw0 = t.level_width(0), th0 = t.level_height(0);
+        if (it == texels_.end() && ((tw0 == 128 && th0 == 64 && (indexed || psm == 0x00)) || (tw0 == 512 && th0 == 512 && indexed)) &&
+            port_buttons_finer(indexed ? static_cast<const void *>(t.indices.data()) : t.rgba.data(), indexed ? 1 : 4, tw0, th0,
                                &finer, &finer_scale)) {
             // (the controller's buttons' sheet as a mod draws it, finer: port/include/port/signs.h)
             const uint32_t w = t.level_width(0) * finer_scale, h = t.level_height(0) * finer_scale;

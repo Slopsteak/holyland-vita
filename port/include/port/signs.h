@@ -30,8 +30,10 @@ int port_sign_finer(uint64_t fingerprint, const uint32_t **rgba, uint32_t *scale
 /* The controller's buttons' sheet finer: the game's 128 x 64 picture of them (menu/menu.tmx's block 12; cells 23
    texels across: the cross, circle, square, triangle and the d-pad's Right on the first row, its Down, L1, L2, R1 and
    R2 on the second) as a mod's buttons/sheet.png has it, 2 to 8 times as wide and as tall, the same buttons in the
-   same places, but for the PS Vita's: L2's cell is Select's, R2's Start's. Only the PS Vita's renderer draws it.
-   (renderer) a texture's finer picture: texels its indices (unit 1) or its colours (unit 4, as the shortcuts' HUD
+   same places, but for the PS Vita's: L2's cell is Select's, R2's Start's; and the menus' hints (block 1, 512 x 512:
+   the face buttons beside their words, the controller, the memory card), a mod's buttons/hints.png, as fine, used on
+   the English discs only (its words are in it). Only the PS Vita's renderer draws them.
+   (renderer) a texture's finer picture: texels its indices (128 x 64 or 512 x 512) (unit 1) or its colours (unit 4, as the shortcuts' HUD
    sends it: port_buttons_sheet_sent), rows top down; 1 with *rgba (the GS's alpha; kept until the program ends) and
    *scale, 0 when it is not the sheet or no mod has one */
 int port_buttons_finer(const void *texels, uint32_t unit, uint32_t width, uint32_t height, const uint32_t **rgba,

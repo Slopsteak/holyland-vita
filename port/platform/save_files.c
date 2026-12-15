@@ -16,6 +16,9 @@
 #endif
 
 #include "port/save_files.h"
+#ifdef __vita__
+#include "vita_savedata.h"
+#endif
 
 #define SAVE_MAGIC "KF4SAVE"
 #define SAVE_VERSION 1u
@@ -249,21 +252,27 @@ static int sync_file(FILE *file) {
 #endif
 }
 
-/* The whole save written to `path` and on the disk: 1, or 0 with the file removed */
-static int write_whole(const char *path, const uint8_t *record, const uint8_t *data, size_t size) {
-    uint8_t header[SAVE_HEADER_SIZE] = {0};
-    FILE *file = fopen(path, "wb");
-    int ok;
-
-    if (file == NULL) {
-        return 0;
-    }
+/* A save file's header for this record and data */
+static void make_header(uint8_t header[SAVE_HEADER_SIZE], const uint8_t *record, const uint8_t *data, size_t size) {
+    memset(header, 0, SAVE_HEADER_SIZE);
     memcpy(header, SAVE_MAGIC, 8);
     put32(header + 8, SAVE_VERSION);
     put32(header + 12, SAVE_HEADER_SIZE);
     put32(header + 16, PORT_SAVE_RECORD_SIZE);
     put32(header + 20, (uint32_t)size);
     put64(header + 32, save_hash(record, data, size));
+}
+
+/* The whole save written to `path` and on the disk: 1, or 0 with the file removed */
+static int write_whole(const char *path, const uint8_t *record, const uint8_t *data, size_t size) {
+    uint8_t header[SAVE_HEADER_SIZE];
+    FILE *file = fopen(path, "wb");
+    int ok;
+
+    if (file == NULL) {
+        return 0;
+    }
+    make_header(header, record, data, size);
     ok = fwrite(header, sizeof(header), 1, file) == 1 && fwrite(record, PORT_SAVE_RECORD_SIZE, 1, file) == 1 &&
          fwrite(data, size, 1, file) == 1 && sync_file(file);
     if (fclose(file) != 0) {
@@ -275,6 +284,48 @@ static int write_whole(const char *path, const uint8_t *record, const uint8_t *d
     return ok;
 }
 
+#ifdef __vita__
+/* The Vita's own save data (savedata0:, port/platform/vita_savedata.c): written by the system's save call, which
+   replaces the files whole or not at all; the save it replaces, when whole, is written with it as saveN.kf4save.bak.
+   A copy goes to the export folder for the PC (docs/port/VITA.md, "Saves"). */
+static int vita_write(int index, const uint8_t *record, const uint8_t *data, size_t size) {
+    char name[32], backup[32], path[PATH_SIZE];
+    uint8_t *file = malloc(SAVE_HEADER_SIZE + PORT_SAVE_RECORD_SIZE + size);
+    uint8_t old_record[PORT_SAVE_RECORD_SIZE];
+    uint8_t *old_data = NULL, *old = NULL;
+    size_t old_size = 0, n = SAVE_HEADER_SIZE + PORT_SAVE_RECORD_SIZE + size, old_n = 0;
+    int ok;
+
+    if (file == NULL) {
+        set_message("save %d: no memory to write it", index + 1);
+        return 0;
+    }
+    make_header(file, record, data, size);
+    memcpy(file + SAVE_HEADER_SIZE, record, PORT_SAVE_RECORD_SIZE);
+    memcpy(file + SAVE_HEADER_SIZE + PORT_SAVE_RECORD_SIZE, data, size);
+    snprintf(name, sizeof(name), "save%d.kf4save", index + 1);
+    snprintf(backup, sizeof(backup), "save%d.kf4save.bak", index + 1);
+    if (save_path(path, sizeof(path), index, "") && read_whole(path, old_record, &old_data, &old_size) == PORT_SAVE_OK &&
+        (old = malloc(SAVE_HEADER_SIZE + PORT_SAVE_RECORD_SIZE + old_size)) != NULL) {
+        make_header(old, old_record, old_data, old_size);
+        memcpy(old + SAVE_HEADER_SIZE, old_record, PORT_SAVE_RECORD_SIZE);
+        memcpy(old + SAVE_HEADER_SIZE + PORT_SAVE_RECORD_SIZE, old_data, old_size);
+        old_n = SAVE_HEADER_SIZE + PORT_SAVE_RECORD_SIZE + old_size;
+    }
+    free(old_data);
+    ok = port_vita_savedata_write(index, record, name, file, n, old != NULL ? backup : NULL, old, old_n);
+    if (ok) {
+        set_message("save %d written to the Vita's saved data", index + 1);
+        port_vita_savedata_export(name, file, n);
+    } else {
+        set_message("save %d: the Vita's saved data was not written", index + 1);
+    }
+    free(old);
+    free(file);
+    return ok;
+}
+
+#endif
 int port_save_write(int index, const uint8_t record[PORT_SAVE_RECORD_SIZE], const uint8_t *data, size_t size) {
     char path[PATH_SIZE], temp[PATH_SIZE], backup[PATH_SIZE];
 
@@ -291,6 +342,11 @@ int port_save_write(int index, const uint8_t record[PORT_SAVE_RECORD_SIZE], cons
         set_message("save %d: the save folder's name is too long", index + 1);
         return 0;
     }
+#ifdef __vita__
+    if (port_vita_savedata_is(folder_path)) {
+        return vita_write(index, record, data, size);
+    }
+#endif
     if (!write_whole(temp, record, data, size)) {
         set_message("save %d: cannot write %s (%s)", index + 1, temp, strerror(errno));
         return 0;
@@ -374,12 +430,21 @@ int port_saves_open(const char *folder) {
     while (n > 1 && (folder_path[n - 1] == '/' || folder_path[n - 1] == '\\')) {
         folder_path[--n] = '\0';
     }
-    if (!is_folder(folder_path) && !make_folder(folder_path)) {
+    if (
+#ifdef __vita__
+        !port_vita_savedata_is(folder_path) &&
+#endif
+        !is_folder(folder_path) && !make_folder(folder_path)) {
         fprintf(stderr, "[saves] cannot make the save folder %s (%s); saving is off\n", folder_path, strerror(errno));
         folder_path[0] = '\0';
         return 0;
     }
     for (index = 0; index < PORT_SAVE_COUNT; index++) {
+#ifdef __vita__
+        if (port_vita_savedata_is(folder_path)) {
+            break; /* (no .tmp there: the system writes a save whole) */
+        }
+#endif
         mend(index);
     }
     fprintf(stderr, "[saves] the save folder is %s\n", folder_path);

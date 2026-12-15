@@ -267,6 +267,8 @@
 #ifdef __vita__
 #include "port/vita.h"
 #include "../audio/vita_ngs.h"
+#include "vita_dialog.h"
+#include "vita_savedata.h"
 #endif
 #include "port/stats.h"
 
@@ -1197,7 +1199,7 @@ void port_print_stats(void) {
     }
 }
 
-/* The save folder: --saves, or saves in the data folder */
+/* The save folder: --saves, or saves in the data folder (on the Vita its own saved data) */
 static void open_save_folder(void) {
     char folder[1024];
 
@@ -1205,6 +1207,11 @@ static void open_save_folder(void) {
         port_saves_open(port_options.saves);
         return;
     }
+#ifdef __vita__
+    if (port_vita_saves_open()) {
+        return; /* (the Vita's own saved data: port/platform/vita_savedata.c) */
+    }
+#endif
     snprintf(folder, sizeof(folder), "%s/saves", port_data_dir());
     port_saves_open(folder);
 }
@@ -1287,6 +1294,9 @@ int main(int argc, char **argv) {
     }
     port_mods_scan(port_options.mods); /* the mods' mod.json: their keys named before the bindings are read */
     port_settings_load(); /* settings.json, where the command line left an option alone */
+#ifdef __vita__
+    port_vita_upload_warning(); /* (before the title, with the system's message box: vita_dialog.c) */
+#endif
     port_extras_start();
     if (import_card != NULL) {
         open_save_folder();

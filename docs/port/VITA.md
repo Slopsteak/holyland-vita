@@ -5,7 +5,8 @@ and plays there: the title, a new game or a save, with the Vita's buttons, stick
 Its renderer draws the menus, the maps, the creatures, the effects, the shadows, the water and its reflection, and the
 screen passes (see "The renderer"), at 4:3 or over the whole screen. The menus, the title and the first map's start run
 at full speed (16.7 ms a vblank); the first cave, with its fire, at about 20. The sound chip runs on its own thread into
-the Vita's sound output (written and measured; nobody has listened to it yet). Saves are files, as on the other hosts.
+the Vita's sound output (written and measured; nobody has listened to it yet). Saves are the Vita's own saved data
+("Saves", below).
 There is no menu of the port's own (the PC's F1): settings are a file.
 
 Not checked by a person yet: the buttons and the front screen by hand, the sound by ear, a save made at a save point.
@@ -157,7 +158,7 @@ another can show as `__call_exitprocs`.
 
 ## Playing
 
-A start from the home screen with no `args.txt` plays the game: the title, sound, saves in `ux0:data/holyland/saves/`.
+A start from the home screen with no `args.txt` plays the game: the title, sound, saves in the Vita's saved data.
 
 - **Buttons** (`port/sdk/libpad.c`, `vita_read`; `game/console_controls.c`, `game/key_page.c`): the Vita's buttons
   are the PS2 pad's of the same name (L and R are L1 and R1), both sticks are read, and the front screen is not
@@ -197,6 +198,43 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
   picture 16:9 (`"widescreen": "off"` for 4:3 with bars), the sky `"modern"`, twin-stick on. What only a PC has (the
   window, the presenter, the screen shaders, key bindings) is read and ignored.
 - **Leaving**: the PS button, then closing the app.
+
+## Saves (2026-12-14)
+
+The game's three saves are the Vita's own saved data (`port/platform/vita_savedata.c`): `savedata0:`, which the system
+keeps in `ux0:user/00/savedata/HOLY00001`, one of the system's slots a save. So they show in Settings > Application >
+Saved Data and the Content Manager copies them, as an official game's. The files are the PC's
+(`port/include/port/save_files.h`): `saveN.kf4save`, with `saveN.kf4save.bak`, the save it replaced.
+
+- **Written by the system's save call** (`sceAppUtilSaveDataDataSave`), which replaces the files it is given whole or not
+  at all: a plain write into `savedata0:` is refused (0x80010001). They are read as plain files. Each slot's title,
+  place, level, HP, MP, gold and play time are set from the game's record of the save (the place from `font.txc`; with a
+  language whose letters are not the English font's, "Save N"), for the system's own screens.
+- **For a PC**: each save is copied to `ux0:data/holyland/export/` as it is written (and at a start, when the copy is
+  missing). A save put in `ux0:data/holyland/import/` (`save1.kf4save`, 2 or 3) replaces that save at the next start;
+  the save it replaces goes to `export/saveN-replaced.kf4save` first, and the file is renamed `.imported`.
+- **The saves of the builds before** (`ux0:data/holyland/saves/`) are copied in once, into the slots that are empty, and
+  left where they are, with `MOVED.txt` beside them saying so (it marks the move as done).
+- `--saves DIR` still names a folder of files (the tests' `--saves none`: no saves).
+
+**The Auto-Upload warning** (`port/platform/vita_dialog.c`): PS Plus's Auto-Upload may send saved data to PlayStation
+Network storage, and this is not an official title. With a PSN account on the Vita, a start shows, before the title, the
+system's message box: "If PS Plus Auto-Upload is turned on, saves may be sent to PlayStation Network storage. This game
+is not an official PlayStation Vita title. Uploaded data may be rejected, and could even result in a ban." Its buttons:
+**Proceed** (again at the next start), **Turn Off Auto-Upload** (where it is, Settings > PS Plus > Auto-Upload, then
+Settings opened; again at the next start), **Don't Warn Me Again** (`"vita": {"upload_warning": false}` in
+settings.json).
+
+- Whether Auto-Upload is on is not known to the game, so the text says "if": the registry, where the setting would be,
+  is closed to an application like this one (every `sceRegMgrGetKeyStr` gives 0x80010058, even the system's language),
+  and the owner's Vita has no PS Plus to look for it. Whether there is an account is the PSN library's
+  (`sceNpManagerGetNpId`), which answers offline.
+- The box is drawn by the system into buffers of the warning's own, before the game's renderer starts; GXM is let go
+  (`sceGxmTerminate`) before the renderer takes it again.
+- A scripted run reads no settings and shows no warning; `KF4_VITA_UPLOAD_WARNING=N` (a test) shows it, saves its
+  picture after N frames to `warning.raw` in the data folder (960 by 544, RGBA) and closes it.
+- Not tried: Settings opened by **Turn Off Auto-Upload** (`sceAppMgrLaunchAppByUri`, `settings_dlg:`), which needs a
+  person at the Vita.
 
 ## The renderer
 

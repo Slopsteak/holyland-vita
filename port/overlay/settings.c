@@ -680,6 +680,9 @@ void port_settings_load(void) {
     s->quick_slot = (int)read_number(overlay, "quick_slot", s->quick_slot, 0, 9);
     s->cheats_shown = read_bool(overlay, "cheats_shown", s->cheats_shown);
     s->setup_version = (int)read_number(overlay, "setup_version", s->setup_version, 0, 1000000);
+#ifdef __vita__
+    s->upload_warning_off = !read_bool(cJSON_GetObjectItemCaseSensitive(document, "vita"), "upload_warning", !s->upload_warning_off);
+#endif
     if (port_extras_shown()) {
         const cJSON *extras = cJSON_GetObjectItemCaseSensitive(document, "extras");
         int i;
@@ -1030,6 +1033,9 @@ void port_settings_save(void) {
     put(overlay, "quick_slot", cJSON_CreateNumber(s->quick_slot));
     put(overlay, "cheats_shown", cJSON_CreateBool(s->cheats_shown));
     put(overlay, "setup_version", cJSON_CreateNumber(s->setup_version));
+#ifdef __vita__
+    put(section("vita"), "upload_warning", cJSON_CreateBool(!s->upload_warning_off));
+#endif
     if (port_extras_shown()) { /* (a PC's file has no such section) */
         cJSON *extras = section("extras");
         int i;

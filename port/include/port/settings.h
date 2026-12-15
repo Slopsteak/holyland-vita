@@ -126,6 +126,8 @@ typedef struct {
     int setup_version;     /* the first-start setup's version the player last went through (port/ui/setup_model.hpp's
                               SETUP_VERSION); below it, the setup shows at the next start. 0 (absent): never seen */
     int extras[4];         /* the System menu's Extras page (PortExtra, port/include/port/extras.h; all off by default) */
+    int upload_warning_off; /* PS Vita: "Don't Warn Me Again" chosen in the start's Auto-Upload warning
+                               (port/platform/vita_dialog.c); "vita": {"upload_warning": false} */
 } PortSettings;
 extern PortSettings port_settings;
 

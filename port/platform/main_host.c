@@ -266,6 +266,7 @@
 #include "port/crash_note.h"
 #ifdef __vita__
 #include "port/vita.h"
+#include "../audio/vita_ngs.h"
 #endif
 #include "port/stats.h"
 
@@ -1262,6 +1263,9 @@ static const char *system_language(void) {
 int main(int argc, char **argv) {
 #ifdef __vita__
     port_vita_start(&argc, &argv); /* (args.txt, log.txt) */
+    if (getenv("KF4_VITA_NGS_TEST") != NULL) {
+        exit(port_vita_ngs_test(getenv("KF4_VITA_NGS_TEST"))); /* (a test of the Vita's sound library: vita_ngs.c) */
+    }
 #endif
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);

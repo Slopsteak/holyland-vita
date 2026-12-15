@@ -489,6 +489,20 @@ the Old Battlefield 10.9 of 28.3), the reverb 2.6 to 3.0 s of it, about a tenth 
 29.31, the Old Battlefield 28.52 against 28.28): the sound thread has a core of its own, so what NGS could take off it
 is that core's time, not the game's speed.
 
+NGS's reverb (`port/audio/vita_ngs.c`; a test, `KF4_VITA_NGS_TEST=<48 kHz stereo WAV>,<outputs' prefix>[,<settings
+file>]` in `run.txt`: the clip through each of NGS's 30 reverb settings, or the file's I3DL2 settings, one a line, the
+reverb alone to WAVs, then the program ends). NGS's structures are declared there by hand (the SDK has only
+`psp2/ngs_internal.h`): vita-headers' `psp2/ngs.h` upstream, the Minecraft PE port's and Vita3K's `reverb.h`. Measured
+2026-12-14: an update of 512 frames (10.7 ms of sound) takes 4.6 ms but the calling thread runs only a tenth of it
+(856 ms in 8.7 s), so the reverb is done off the ARM. NGS's ring times follow their settings (1.0 s set: 0.94
+measured; 4.32: 4.39), and with a click from the SPU2 (`spu2_render` of one voice into its reverb) its settings can
+match the PS2 modes: room 0.8 s, studios B and C 0.9 and 2.2, hall 2.0, space 4.0 s, first echoes at 35 to 47 ms against
+the PS2's 38 to 50, the same tone (low 5 dB under the middle, high 3 to 5 over) and unrelated left and right
+(`room 0, room HF 0, decay T, HF ratio 0.86 to 1, reflections -1000 mB after D, reverb 0 mB 4 ms later, diffusion and
+density 100, HF 5000 Hz`). NGS keeps the HF ratio at 1 or under, so space's highs die in 3.5 s, not 3.9. Three runs of
+the test with 20 s clips stopped inside a rendering (each time after many voices were killed and started again; the
+later runs and all 38 settings on a 4 s click did not): not explained.
+
 Measured with the output silenced: map 9 went from 23.5 to 17.5 ms a vblank; the thread made 74.6 s of sound in a
 74.8 s run; the first second of sound in its WAV is the Mac's sample for sample. Nobody has listened to it yet. While
 the game runs slower than the PS2 (the opening's logos), a sound the game stops after a number of frames plays for

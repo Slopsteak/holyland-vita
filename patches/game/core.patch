@@ -1558,7 +1558,19 @@ index 608506cc622493703936bd88ef11da2034bd713b..a609b448fd8abef996a5fc7af38eea53
  
  extern ClockTime play_clock_start;
  extern ClockTime play_time_base;
-@@ -187,7 +187,7 @@ int PlayTime_ToMinutes(ClockTime play_time) {
+@@ -42,9 +42,11 @@ int PlayTime_Start(void) {
+     return 0;
+ }
+ 
++void SmithJobs_CatchUp(void); /* PC: the smith works while away (game/smith_jobs.c) */
+ /* Reads the wall clock and works out the play time now (current_play_time). */
+ void PlayTime_Update(void) {
+     PlayTime_ReadClock();
+     PlayTime_ComputeCurrent();
++    SmithJobs_CatchUp();
+ }
+ 
+@@ -187,7 +189,7 @@ int PlayTime_ToMinutes(ClockTime play_time) {
  int PlayTime_ReadRealTimeClock(ClockTime *time) {
      int result;
  

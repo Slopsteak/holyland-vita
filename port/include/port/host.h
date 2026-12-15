@@ -229,6 +229,9 @@ int port_instant_smith(void);
    ones still being worked on are greyed with the time left and can't be taken (settings.json's mods.smith_jobs, the
    Gameplay page; off by default: retail lists only finished items and refuses Receive with none). */
 int port_smith_jobs(void);
+/* port_smith_away(): 1 while the smith's work counts real time, the game paused or closed too (game/smith_jobs.c):
+   settings.json's mods.smith_away, the Gameplay page; on by default on a Vita (asleep counts), off elsewhere. */
+int port_smith_away(void);
 /* port_attack_tracking_scale(): how many times faster an enemy's attack turns at the player before it strikes, 1 (the
    PS2's) to 4. The setting (settings.json's mods.attack_tracking, the Gameplay page's Difficulty) is a multiplier, or
    Auto (the default): PORT_ATTACK_TRACKING_MOUSE while the mouse is turning the view (port_mouse_turning), else the

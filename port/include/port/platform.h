@@ -197,6 +197,8 @@ typedef struct {
     int instant_smith;
     /* the smith's Receive lists every item he holds, with the time left (port_smith_jobs()); mods.smith_jobs, off by default */
     int smith_jobs;
+    /* the smith's work counts real time, paused or closed too (port_smith_away()); mods.smith_away */
+    int smith_away;
     /* how much faster an enemy's attack turns at you before it strikes (port_attack_tracking_scale()): in hundredths,
        100 the PS2's, or PORT_ATTACK_TRACKING_AUTO; settings.json's mods.attack_tracking, 100 by default */
     int attack_tracking;

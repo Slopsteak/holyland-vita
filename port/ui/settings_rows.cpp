@@ -1293,6 +1293,13 @@ void set_smith_jobs(int on) {
     port_settings.smith_jobs = port_options.smith_jobs = on;
     changed();
 }
+int get_smith_away() {
+    return port_options.smith_away != 0;
+}
+void set_smith_away(int on) {
+    port_settings.smith_away = port_options.smith_away = on;
+    changed();
+}
 // (in hundredths, as port_options.attack_tracking; Auto is PORT_ATTACK_TRACKING_AUTO)
 const Choice attack_trackings[] = {{"Auto", PORT_ATTACK_TRACKING_AUTO}, {"1x (Original)", 100}, {"1.5x", 150},
                                    {"2x", 200}, {"3x", 300}, {"4x", 400}};
@@ -1850,6 +1857,8 @@ const SettingRow gameplay_rows[] = {
      RowKind::toggle, on_off, {}, get_instant_smith, set_instant_smith},
     {"Smith Job Timers", "Receive at the smith lists every item he holds. Items not ready are greyed, with the time "
      "left.", RowKind::toggle, on_off, {}, get_smith_jobs, set_smith_jobs},
+    {"Smith Works While Away", "The smith's work goes on in real time: while the game is paused or closed, "
+     "and while the system sleeps.", RowKind::toggle, on_off, {}, get_smith_away, set_smith_away},
     {"Difficulty", "", RowKind::heading},
     {"Attack Tracking",
      "How fast enemies turn to track you while winding up an attack. Auto uses 3x with a mouse and, with a "

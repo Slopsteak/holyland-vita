@@ -835,7 +835,7 @@ index c44b5a78c545a33d19d04a8c6a0c28b694f80594..7facba7eb11ae694d2bfae44786799e9
  void Entity_ResetAllLists(void);
  void Entity_FreeAllInGroup(int group_id);
 diff --git a/src/game/entity/entity_ai.c b/src/game/entity/entity_ai.c
-index 26e563eb1b3443ffb1440f955b1e647836ac1320..f4e10adebdab30b4b5f55a9b1dca627569a65480 100644
+index 26e563eb1b3443ffb1440f955b1e647836ac1320..aa201537a4663e5c26902cd30aeb885689566402 100644
 --- a/src/game/entity/entity_ai.c
 +++ b/src/game/entity/entity_ai.c
 @@ -8,15 +8,18 @@
@@ -1078,7 +1078,17 @@ index 26e563eb1b3443ffb1440f955b1e647836ac1320..f4e10adebdab30b4b5f55a9b1dca6275
          diff = atan2f(target[1] - entity->model->position[1], distance[0]);
          diff -= entity->model->rotation[0];
          diff = diff - (f32)(s32)(diff / 6.2831855f) * 6.2831855f;
-@@ -1834,7 +1816,7 @@ int EntityAi_SetReaction(Entity *entity, void (*reaction)(void), int run_now) {
+@@ -742,6 +724,9 @@ s32 EntityAi_CanAttack(Entity *entity) {
+     f32 top;
+     f32 bottom;
+ 
++    if (port_enemies_ignore()) {
++        return FALSE; /* PC: the trailer's cheat (port/include/port/cinematic.h): no swing at a player passing by */
++    }
+     {
+         f32 heading;
+         f32 turn;
+@@ -1834,7 +1819,7 @@ int EntityAi_SetReaction(Entity *entity, void (*reaction)(void), int run_now) {
      entity->reaction_step = 0;
      if (run_now != 0) {
          if (reaction != NULL) {
@@ -1087,7 +1097,7 @@ index 26e563eb1b3443ffb1440f955b1e647836ac1320..f4e10adebdab30b4b5f55a9b1dca6275
          }
      }
      return 1;
-@@ -1874,8 +1856,7 @@ int EntityAi_AnimationFrameCount(Entity *entity, s32 index) {
+@@ -1874,8 +1859,7 @@ int EntityAi_AnimationFrameCount(Entity *entity, s32 index) {
  u16 Motion_FrameCount(ModelInstance *model, int index) {
      ModelPartLevels *levels;
  
@@ -1097,7 +1107,7 @@ index 26e563eb1b3443ffb1440f955b1e647836ac1320..f4e10adebdab30b4b5f55a9b1dca6275
      return *(u16 *)((char *)levels - 4);
  }
  
-@@ -1938,6 +1919,10 @@ void Vector_Hermite(void *result, void *point0, void *point1, void *tangent0, vo
+@@ -1938,6 +1922,10 @@ void Vector_Hermite(void *result, void *point0, void *point1, void *tangent0, vo
      Vector_WeightedSum4(result, point0, point1, tangent0, tangent1, basis);
  }
  
@@ -1108,7 +1118,7 @@ index 26e563eb1b3443ffb1440f955b1e647836ac1320..f4e10adebdab30b4b5f55a9b1dca6275
  /* Draws, for each live entity with flag bit 17, its pool block's model again with the entity's pose and
     alpha. */
  void Entity_DrawPoolModels(void) {
-@@ -1994,7 +1979,12 @@ void Entity_DrawPoolModels(void) {
+@@ -1994,7 +1982,12 @@ void Entity_DrawPoolModels(void) {
          Packet_BeginGsRegisters();
          Packet_AddGsRegister(GS_REG_ALPHA_2, ((s64)(s32)(ENTITY_MODEL(entity)->alpha * 32.0f * 0.0078125f) << 32) | 0x64);
          Packet_EndGsRegisters();

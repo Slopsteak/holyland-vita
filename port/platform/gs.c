@@ -686,6 +686,17 @@ static int ee_ram_address_of(const void *data, size_t bytes, uint32_t *address) 
 }
 
 #ifdef KF4_HAVE_VITA_GS
+/* A picture of the screen written to a file at the next vblank the renderer's thread handles (game/save_views.c):
+   the chip is the renderer thread's alone, and a read from the game's thread crashed it */
+static char grab_path[512];
+static int grab_wanted;
+void port_screen_grab(const char *path) {
+    if (__atomic_load_n(&grab_wanted, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    snprintf(grab_path, sizeof(grab_path), "%s", path);
+    __atomic_store_n(&grab_wanted, 1, __ATOMIC_RELEASE);
+}
 int port_libgraph_copy(const void *data); /* port/sdk/libgraph.c */
 /* The EE address of bytes in the program's own memory that has them (ee_address.c's regions: the game's static arrays,
    its menu heap among them, where the game keeps the font's page and sends it twice a frame), all of them in one
@@ -1908,6 +1919,21 @@ void port_gs_run_vsync(void) {
         }
         while (dump_next < dump_count && dump_at[dump_next] < request->vblank) {
             dump_next++;
+        }
+        if (__atomic_load_n(&grab_wanted, __ATOMIC_ACQUIRE)) {
+            /* port_screen_grab: here, where the renderer's thread reads the screen as --dump-frames does */
+            FILE *out;
+
+            if (frame.rgba == NULL) {
+                frame.rgba = malloc(sizeof(uint32_t) * VITA_GS_WIDTH * VITA_GS_HEIGHT);
+            }
+            vita_gs_read_screen(frame.rgba);
+            out = fopen(grab_path, "wb");
+            if (out != NULL) {
+                fwrite(frame.rgba, sizeof(uint32_t), (size_t)VITA_GS_WIDTH * VITA_GS_HEIGHT, out);
+                fclose(out);
+            }
+            __atomic_store_n(&grab_wanted, 0, __ATOMIC_RELEASE);
         }
         if (dump_next < dump_count && dump_at[dump_next] == request->vblank) {
             /* --dump-frames: the screen as it is, the whole 960x544 of it */

@@ -136,6 +136,31 @@ static void describe(SceAppUtilSaveDataSlotParam *param, int index, const uint8_
 }
 
 /* ---- Writing --------------------------------------------------------------------------------------- */
+int SaveViews_StatueMap(void); /* (game/save_views.c) */
+
+/* The picture for a save made now (its PNG's bytes in out), 0: none (no save point near, or no picture of it) */
+static size_t save_icon(uint8_t *out, size_t room) {
+    const int map = SaveViews_StatueMap();
+    char path[512];
+    if (map < 0) {
+        return 0;
+    }
+    snprintf(path, sizeof(path), "%s/save_views/icons/%03d.png", port_data_dir(), map);
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        fprintf(stderr, "[saves] no picture of map %03d's save point (%s)\n", map, path);
+        return 0;
+    }
+    const size_t size = fread(out, 1, room, f);
+    const int whole = feof(f) || fgetc(f) == EOF;
+    fclose(f);
+    if (!whole) {
+        fprintf(stderr, "[saves] %s is over %u KB: left out\n", path, (unsigned)(room / 1024));
+        return 0;
+    }
+    return size;
+}
+
 int port_vita_savedata_write(int index, const uint8_t *record, const char *name, const void *file, size_t size,
                              const char *backup, const void *old, size_t old_size) {
     if (!port_vita_apputil_init()) {
@@ -152,9 +177,23 @@ int port_vita_savedata_write(int index, const uint8_t *record, const char *name,
             return 0;
         }
     }
-    SceAppUtilSaveDataFile files[2];
+    SceAppUtilSaveDataFile files[3];
     memset(files, 0, sizeof(files));
     unsigned count = 0;
+    /* the picture of the save point's place (tools/vita_save_icons.py put it in save_views/icons/), written into the
+       save beside it, so that the save shows it wherever it goes */
+    static uint8_t icon[256 * 1024];
+    static char icon_name[32];
+    const size_t icon_size = save_icon(icon, sizeof(icon));
+    if (icon_size > 0) {
+        snprintf(icon_name, sizeof(icon_name), "icon%d.png", index + 1);
+        snprintf(param.iconPath, sizeof(param.iconPath), "savedata0:%s", icon_name);
+        files[count].filePath = icon_name;
+        files[count].buf = icon;
+        files[count].bufSize = icon_size;
+        files[count].mode = SCE_APPUTIL_SAVEDATA_DATA_SAVE_MODE_FILE;
+        count++;
+    }
     files[count].filePath = name;
     files[count].buf = (void *)file;
     files[count].bufSize = size;

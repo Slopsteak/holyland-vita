@@ -3580,7 +3580,7 @@ index 3572208bae23e0705579881bfed73031588661ba..ad74e2dfd8dfcc94c5fb1a6f69cc42f8
      }
  }
 diff --git a/src/game/enemy/slasher.c b/src/game/enemy/slasher.c
-index 6aa2ee267c076a9aca1280616b8afc57805a0f08..79523c56476661196485f05bb9145534049d6e6e 100644
+index 6aa2ee267c076a9aca1280616b8afc57805a0f08..75b1941a38f785cbfd640ebc0275798db67a44ea 100644
 --- a/src/game/enemy/slasher.c
 +++ b/src/game/enemy/slasher.c
 @@ -6,8 +6,7 @@
@@ -3602,8 +3602,11 @@ index 6aa2ee267c076a9aca1280616b8afc57805a0f08..79523c56476661196485f05bb9145534
  void EntityAi_LowerWeightsAfterHit(char *);
  void EntityAi_SetState(char *, u8);
  int EntityAi_SetReaction(char *, void (*)(void), int);
-@@ -28,7 +27,7 @@ extern u32 frame_counter;
+@@ -26,9 +25,10 @@ void EntityAi_ReactionLight(Entity *);
+ void EntityAi_ReactionHeavy(Entity *);
+ extern u32 frame_counter;
  void EntityAi_SensePlayer(void *, int);
++int port_enemies_ignore(void); /* (port/include/port/cinematic.h) */
  void EntityAi_CheckFarFromSpawn(char *);
  void EntityAi_StepState(void *);
 -int EntityAi_ThinkReturn(void *, int);
@@ -3611,7 +3614,7 @@ index 6aa2ee267c076a9aca1280616b8afc57805a0f08..79523c56476661196485f05bb9145534
  void EntityAi_ThinkCombat(Entity *, s32);
  char *Model_GetSkinnedBonePoint(char *, u32);
  int Motion_Start(void *, int, int, u32, int);
-@@ -69,7 +68,7 @@ void Slasher_Init(Entity *entity) {
+@@ -69,7 +69,7 @@ void Slasher_Init(Entity *entity) {
      }
      ENTITY_UNK5C(entity)->as_s32 = 0;
      ENTITY_FLAG_BITS(entity)->bit28 = FALSE;
@@ -3620,6 +3623,17 @@ index 6aa2ee267c076a9aca1280616b8afc57805a0f08..79523c56476661196485f05bb9145534
          EntityAi_StartAction(entity, (void (*)(Entity *))ai_state->dormant, 1);
      } else {
          EntityAi_StartAction(entity, Slasher_WaitForPlayerNear, 1);
+@@ -167,7 +167,9 @@ static void Slasher_WaitForPlayerNear(Entity *entity) {
+     Motion_Start(entity, 0, 0, entity->params->motion_blend_frames, 0);
+     ENTITY_FLAG_BITS(entity)->bits11 = 1;
+     ENTITY_FLAG_BITS(entity)->bit9 = TRUE;
+-    if (entity->distance_to_player < entity->params->near_distance || ai_state->step_index != 0) {
++    /* PC: not with the trailer's cheat, enemies ignore you (port/include/port/cinematic.h): only an alert wakes it */
++    if ((entity->distance_to_player < entity->params->near_distance && !port_enemies_ignore()) ||
++        ai_state->step_index != 0) {
+         ENTITY_FLAG_BITS(entity)->bit32 = TRUE;
+         ENTITY_FLAG_BITS(entity)->bit33 = TRUE;
+         ai_state->step_index = 1;
 diff --git a/src/game/enemy/slime.c b/src/game/enemy/slime.c
 index 22d975491c5ca5d5a60533cd35a61b42a85c557f..ee40e0ecc14a5bb4b683f057ff7893ab32066a65 100644
 --- a/src/game/enemy/slime.c
@@ -3795,7 +3809,7 @@ index c8efcc3dd739bad7cfa80eaa2f368ab38b9d0334..f144d5e0cabe41156f6e37ecd8e622a3
                  break;
              }
 diff --git a/src/game/enemy/stone_guardian.c b/src/game/enemy/stone_guardian.c
-index a704c3c0c801aa43c85163ad086ea8e23711aa5b..b75e4b8ff532a9308a4b0fe9caf1490f7e8461a7 100644
+index a704c3c0c801aa43c85163ad086ea8e23711aa5b..bf446d00d40a8a0dd65dcdedab20d03938b59b44 100644
 --- a/src/game/enemy/stone_guardian.c
 +++ b/src/game/enemy/stone_guardian.c
 @@ -7,14 +7,14 @@
@@ -3815,7 +3829,24 @@ index a704c3c0c801aa43c85163ad086ea8e23711aa5b..b75e4b8ff532a9308a4b0fe9caf1490f
  int Motion_Step(void *, int);
  // match: the callee is void, but retail keeps what it leaves in $2
  int Motion_BlendToPose(EntityModel *, f32);
-@@ -561,7 +561,7 @@ static void StoneGuardian_Mode2ReturnToSpawn(Entity *entity) {
+@@ -29,6 +29,7 @@ float EntityMath_EaseAngleToward(float *, float, float);
+ extern u32 frame_counter;
+ extern PlayerData player_state;
+ void EntityAi_SensePlayer(void *, int);
++int port_enemies_ignore(void); /* (port/include/port/cinematic.h) */
+ s32 EntityAi_CanAttack(Entity *);
+ int EntityAi_PickAttack(char *);
+ float EntityMath_DistanceXZ(void *, void *);
+@@ -316,7 +317,7 @@ static void StoneGuardian_ThinkMode2StayInBounds(Entity *entity, s32 unknown) {
+         player_in_zone = FALSE;
+         if (player_state.position[0] > -9700.0f && player_state.position[0] < -700.0f &&
+             player_state.position[2] > -4800.0f && player_state.position[2] < -3600.0f) {
+-            player_in_zone = TRUE;
++            player_in_zone = !port_enemies_ignore(); /* PC: not with the trailer's cheat (port/include/port/cinematic.h) */
+         }
+         entity->prev_state = entity->state;
+         if (is_open == 1) {
+@@ -561,7 +562,7 @@ static void StoneGuardian_Mode2ReturnToSpawn(Entity *entity) {
      f32 angle;
  
      if (ai_state->sub_timer > 0) {
@@ -3824,7 +3855,16 @@ index a704c3c0c801aa43c85163ad086ea8e23711aa5b..b75e4b8ff532a9308a4b0fe9caf1490f
          return;
      }
      ENTITY_FLAG_BITS(entity)->bits11 = 1;
-@@ -778,7 +778,7 @@ static void StoneGuardian_Mode3ReturnToSpawn(Entity *entity) {
+@@ -616,7 +617,7 @@ static void StoneGuardian_ThinkMode3StayInBounds(Entity *entity, s32 unknown) {
+         player_in_zone = FALSE;
+         if (player_state.position[2] > -6000.0f && player_state.position[2] < -2800.0f &&
+             entity->model->position[2] >= -4800.0f) {
+-            player_in_zone = TRUE;
++            player_in_zone = !port_enemies_ignore(); /* PC: not with the trailer's cheat (port/include/port/cinematic.h) */
+         }
+         entity->prev_state = entity->state;
+         if (is_open == 1) {
+@@ -778,7 +779,7 @@ static void StoneGuardian_Mode3ReturnToSpawn(Entity *entity) {
      f32 angle;
  
      if (ai_state->sub_timer > 0) {
@@ -3833,7 +3873,16 @@ index a704c3c0c801aa43c85163ad086ea8e23711aa5b..b75e4b8ff532a9308a4b0fe9caf1490f
          return;
      }
      ENTITY_FLAG_BITS(entity)->bits11 = 1;
-@@ -991,7 +991,7 @@ static void StoneGuardian_Mode4ReturnToSpawn(Entity *entity) {
+@@ -833,7 +834,7 @@ static void StoneGuardian_ThinkMode4StayInBounds(Entity *entity, s32 unknown) {
+         player_in_zone = FALSE;
+         if (player_state.position[2] > -6000.0f && player_state.position[2] < -2800.0f &&
+             entity->model->position[2] <= -4000.0f) {
+-            player_in_zone = TRUE;
++            player_in_zone = !port_enemies_ignore(); /* PC: not with the trailer's cheat (port/include/port/cinematic.h) */
+         }
+         entity->prev_state = entity->state;
+         if (is_open == 1) {
+@@ -991,7 +992,7 @@ static void StoneGuardian_Mode4ReturnToSpawn(Entity *entity) {
      f32 angle;
  
      if (ai_state->sub_timer > 0) {
@@ -3842,7 +3891,16 @@ index a704c3c0c801aa43c85163ad086ea8e23711aa5b..b75e4b8ff532a9308a4b0fe9caf1490f
          return;
      }
      ENTITY_FLAG_BITS(entity)->bits11 = 1;
-@@ -1205,7 +1205,7 @@ static void StoneGuardian_Mode5ReturnToSpawn(Entity *entity) {
+@@ -1047,7 +1048,7 @@ static void StoneGuardian_ThinkMode5StayInBounds(Entity *entity, s32 unknown) {
+         if (player_state.position[0] > -20300.0f && player_state.position[0] < -13350.0f &&
+             player_state.position[2] > -250.0f && player_state.position[2] < 1800.0f &&
+             entity->model->position[2] <= 950.0f) {
+-            player_in_zone = TRUE;
++            player_in_zone = !port_enemies_ignore(); /* PC: not with the trailer's cheat (port/include/port/cinematic.h) */
+         }
+         entity->prev_state = entity->state;
+         if (is_open == 1) {
+@@ -1205,7 +1206,7 @@ static void StoneGuardian_Mode5ReturnToSpawn(Entity *entity) {
      f32 angle;
  
      if (ai_state->sub_timer > 0) {

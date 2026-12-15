@@ -43,6 +43,7 @@ static void add_float(int index, f32 value) {
 void NativeDraw_BeginFrame(void); /* (game/native_draw/native_draw.c) */
 void NativeDraw_MarkCamera(int projection, int mode);
 const char *Quick_WhyNotInPlay(void); /* (game/quicksave.c): NULL while the play has the player's control */
+void SaveViews_Update(void);          /* (game/save_views.c) */
 
 /* The clock's mark: this is a frame of the play's own loop, so --game-speed may run the game's clock
    fast here; when an event, the pause, a message or a menu has the player's control it may not, and
@@ -50,6 +51,7 @@ const char *Quick_WhyNotInPlay(void); /* (game/quicksave.c): NULL while the play
    platform/video.c). */
 void FrameInterp_BeginFrame(void) {
     NativeDraw_BeginFrame(); /* (native draw's side buffer: a frame's, as the marks here are) */
+    SaveViews_Update();
     if (Quick_WhyNotInPlay() == NULL) {
         port_clock_played();
     } else {

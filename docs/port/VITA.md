@@ -247,6 +247,10 @@ official game's. The files are the PC's
   ui/menu_screens.c) asks about a missing card when the first slot has none, which here is when the saved data cannot
   be opened, and every test run's `--saves none`. On the Vita it is told the first slot is there and the second
   empty, so it goes on to the title with no question.
+- **A load from the System menu** (2026-12-15) ends the menu as soon as the system's screen closes (`Menu_UpdateSystem`,
+  ui/menu_screens.c: the menu's last step, as Quit), for the load to go on; it was left on the menu's first page, and
+  the load went on only once the player left it.
+- **Each save's picture** is its save point's: see "The save points' pictures".
 
 **The Auto-Upload warning** (`port/platform/vita_dialog.c`): PS Plus's Auto-Upload may send saved data to PlayStation
 Network storage, and this is not an official title. With a PSN account on the Vita, a start shows, before the title, the
@@ -1249,6 +1253,40 @@ The title's menus were at 16.68 before and after. Checked: the menu's picture ag
 lower half's rows, which the copy (the field read back through the frame's 544 rows) had moved a row; the new one is
 the frame's own pixels times the colour. `KF4_VITA_SELF_PRODUCT=0` (a test): the copy, as before. `--stats` counts them
 ("frames times a colour read from themselves").
+
+### The save points' pictures (2026-12-15)
+
+A save shows, on the system's screens of saved data, a picture of the place of the save point it was made at: views
+chosen by hand at the Vita, one for each of the 19 save points (The Forge's three maps, its ice, its magma and the third,
+one each). What is kept in the repository is where the player stood for each (`tools/save_views.txt`: map, position,
+look and heading); the pictures are the game's, and stay on the Vita.
+
+- **Choosing them** (`game/save_views.c`): `KF4_SAVE_VIEWS=MAP[:N],MAP[:N],...` takes the player, once in play, to each
+  map's start (the teleport) and then a few steps from its N'th save point (map objects of kind 20), on a floor
+  (`Collision_FindFloorBelow`, 8 ways round it), facing it; a map whose script puts the player back at its start (map
+  99's opening, behind its door) is overruled for 30 seconds. The HUD fades when idle and the counts are off, for the run.
+  Files dropped in `ux0:data/holyland/save_views/` over FTP are its commands: `grab` (the screen, 960x544 RGBA, as
+  `grab_MAP_K.raw`, and where the player stands and looks as `grab_MAP_K.txt`), `next`, `back`, `again`, `turn` (a
+  quarter further round the statue) and `clear` (the enemies within 4000 of the statue put to death: the Widda Queen
+  stands in front of hers). The log lists the map's save points and its spawns by type. The screen is read on the
+  renderer's thread, at a vblank (`port_screen_grab`, port/platform/gs.c): read from the game's thread while the
+  renderer drew, it crashed the chip and the Vita had to be restarted.
+- **The icons**: `tools/vita_save_icons.py` finds the grab taken at each place of `tools/save_views.txt`, cuts it to
+  320x176 (8 rows off the top and the bottom) and puts it at `ux0:data/holyland/save_views/icons/MAP.png`.
+- **A save takes its picture** (`port/platform/vita_savedata.c`): as a save is written, the save point nearest the
+  player, among those of both loaded maps (a statue by a map's edge can belong to the next map), names the map
+  (`SaveViews_StatueMap`), and that map's icon is written into the save beside it (`iconN.png`, the slot's `iconPath`
+  `savedata0:iconN.png`), so the save shows it wherever it goes. No icon for the map: the slot has none, as before.
+
+Left for later: another Vita has no grabs, so no icons. The game could take the pictures itself, from the places in
+`tools/save_views.txt` (the position, look and heading are exact; the light, the enemies and the moving water are
+not), at the first start or from the Extras page.
+
+**Unseen by Enemies, the enemies that went by their own checks** (2026-12-15): the Slashers (map 20) wake when the player
+comes within their reach (`Slasher_WaitForPlayerNear`), and the Stone Guardians (map 15 and others) chase anyone inside
+the ground they keep (the zones of `StoneGuardian_ThinkMode*`); with the switch, neither (`enemy.patch`). And a passing
+player was still swung at, by any enemy, since whether to attack is asked apart from whether the player was seen
+(`EntityAi_CanAttack`, which now says no: `entity.patch`).
 
 ### Crash dumps
 

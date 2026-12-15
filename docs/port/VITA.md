@@ -177,6 +177,17 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
   box) and a box with the Select button's pill at the bottom right show each one's picture (the menus' models, as the
   hands mod's cards) and an item's count, dimmed when none are left; a box glows when used. They grow with the HUD
   size (1x, 1.2x at 1.5x, 1.4x at 2x). L and R are shown with the game's own L1 and R1 glyphs; Select has none.
+- **Loading screen** (`port_loading_begin`/`_end` in `port/platform/console.c`, `loading_vblank` in `vita_gs.cpp`):
+  while the game loads with nothing on the screen (the start, a save loaded or a new game begun, the way back to the
+  title) the Idol of Sorrow (its menu model's picture, the statue's middle half) stands at the bottom right of the
+  frame, fading in after 0.3 s and rising and falling in brightness every 1.6 s. The game's vblanks stop while it
+  loads, so the DMA controller's thread draws it when it has no work (`port_gs_idle`), about 60 times a second; loads
+  that follow one another within 0.25 s are one. Warps are the game's own (a fade to black and back) and show nothing.
+  `KF4_VITA_LOADING_LOG=1` logs it, `KF4_VITA_LOADING_SHOT=1` writes the screen as it draws (`shot_9000_<i>.raw`).
+- **The start**: from the home screen to the game's first code takes 0.75 s. It took 11.6 s while the data fixes for
+  the other releases' discs (`port/platform/disc_fixes.c`) read and hashed their 48 members, about 100 MB, on the
+  North American disc too, where none can apply; they are now left out there (an European or Japanese disc still
+  takes them: those 10 s are left to do, a list of the members' hashes kept beside the disc would do).
 - **Settings**: `ux0:data/holyland/settings.json`, the other hosts' file, read by a start with no pad script and
   written with the defaults when it is not there; edit it by hand (there is no menu). The Vita's own defaults: the
   picture 16:9 (`"widescreen": "off"` for 4:3 with bars), the sky `"modern"`, twin-stick on. What only a PC has (the

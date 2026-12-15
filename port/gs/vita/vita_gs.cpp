@@ -1753,8 +1753,8 @@ public:
         // (--widescreen, or the settings': the game draws its frame for a 16:9 picture, port/platform/gs.c, and the
         // screen, 960 by 544, is that but for 4 pixels across)
         set_view();
-        fprintf(stderr, "[vita gs] the Vita's renderer is up: %ux%u, the game's frame %.0f pixels across\n", SCREEN_W,
-                SCREEN_H, view_w_);
+        fprintf(stderr, "[vita gs] the Vita's renderer is up: %ux%u, the game's frame %.0f pixels across (%.2f s)\n", SCREEN_W,
+                SCREEN_H, view_w_, port_wall_seconds());
         return true;
     }
 
@@ -1831,6 +1831,20 @@ public:
             memcpy(dst, fifo_.data() + fifo_at_, have);
             fifo_at_ += have;
         }
+    }
+
+    // (the DMA controller's thread, with no work) while a load stops the game's vblanks, the loading screen drawn
+    // each 60th of a second all the same
+    void idle() {
+        if (port_loading_brightness() < 0) {
+            return;
+        }
+        const uint64_t now = now_us();
+        if (now - last_vsync_us_ < 50000 || now - last_loading_us_ < 16000) {
+            return;
+        }
+        last_loading_us_ = now;
+        loading_vblank();
     }
 
     void vsync(const uint64_t *privileged) {
@@ -1997,6 +2011,8 @@ public:
             reset_wanted_ = false;
             counts_.resets++;
         }
+        loading_vblank();
+        last_vsync_us_ = now_us();
         counts_.us_scene += now_us() - t0;
     }
 
@@ -4212,6 +4228,89 @@ private:
         }
         if (edges_ > 0 && open_ < SCREENS) {
             edge_lines();
+        }
+    }
+
+    // The loading screen (port_loading_brightness): the Idol of Sorrow's picture at the bottom right of the frame on
+    // the screen, which is black while the game loads, drawn again each vblank at the brightness of the moment. Its
+    // picture is over black already, so it is drawn without blending and covers the last vblank's.
+    void loading_vblank() {
+        const int bright = port_loading_brightness();
+        if (bright < 0 || shown_ < 0 || shown_ >= SCREENS) {
+            return;
+        }
+        if (!idol_ready_) {
+            const unsigned char *pixels = port_loading_picture();
+            if (idol_tried_ || !pixels) {
+                return;
+            }
+            idol_tried_ = true;
+            void *memory = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 256 * 128 * 4, SCE_GXM_MEMORY_ATTRIB_READ);
+            if (!memory || sceGxmTextureInitLinear(&idol_.texture, memory, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 256, 128, 1) < 0) {
+                return;
+            }
+            memcpy(memory, pixels, 256 * 128 * 4);
+            sceGxmTextureSetMagFilter(&idol_.texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+            sceGxmTextureSetMinFilter(&idol_.texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+            sceGxmTextureSetUAddrMode(&idol_.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+            sceGxmTextureSetVAddrMode(&idol_.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+            idol_ready_ = true;
+        }
+        // (a frame the game had begun when the load stopped it is ended, and goes on after as when the game draws into
+        // another buffer: apply)
+        Setup s;
+        s.draw = true;
+        s.screen = shown_;
+        s.variant = F_TME | F_TCC | F_SURF; // (modulated: the vertices' colour is the brightness)
+        s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
+        s.texture = &idol_;
+        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        if (v && apply(s, prim_program_, 0)) {
+            const Screen &sc = screens_[shown_];
+            // (the statue fills the middle half of its picture's width; the picture is kept at half height, so the
+            // middle half is as tall again as it is wide)
+            const float tall = 112.0f, wide = tall / 2.0f, right = 34.0f, bottom = 24.0f; // (the screen's pixels)
+            const float x1 = 1.0f - 2.0f * right / sc.vw, x0 = x1 - 2.0f * wide / sc.vw;
+            const float y0 = -1.0f + 2.0f * bottom / float(sc.h), y1 = y0 + 2.0f * tall / float(sc.h);
+            const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+            const uint8_t c = uint8_t(std::min(bright, 128));
+            const uint8_t colour[4] = {c, c, c, 0x80};
+            for (int i = 0; i < 6; i++) {
+                const float q[7] = {corner[i][0] ? x1 : x0, corner[i][1] ? y0 : y1, 0.0f, 1.0f,
+                                    corner[i][0] ? 0.75f : 0.25f, corner[i][1] ? 1.0f : 0.0f, 1.0f};
+                memcpy(v + i * PRIM_VERTEX, q, sizeof(q));
+                memcpy(v + i * PRIM_VERTEX + 28, colour, 4);
+            }
+            stream(v);
+            checked(draw_call(prim_indices_, 6), "sceGxmDraw (the loading screen)");
+            // (KF4_VITA_LOADING_SHOT=1, a test: the screen at its first few draws written as shot_9000_<i>.raw)
+            static const bool shoot = getenv("KF4_VITA_LOADING_SHOT") != nullptr;
+            static int shots = 0;
+            if (shoot && shots < 8 && (bright >= 120 || shots == 0)) {
+                end_scene();
+                sceGxmFinish(context_);
+                char path[96];
+                snprintf(path, sizeof(path), "ux0:data/holyland/shot_9000_%d.raw", shots++);
+                if (FILE *f = fopen(path, "wb")) {
+                    fwrite(screens_[shown_].pixels, 1, size_t(SCREEN_STRIDE) * SCREEN_H * 4, f);
+                    fclose(f);
+                }
+            }
+            static const bool log = getenv("KF4_VITA_LOADING_LOG") != nullptr;
+            static unsigned draws = 0;
+            if (log && ++draws % 30 == 0) {
+                fprintf(stderr, "[vita gs] the loading screen drawn %u times (%.2f s), brightness %d\n", draws, port_wall_seconds(), bright);
+            }
+            if (!idol_drawn_) {
+                idol_drawn_ = true;
+                fprintf(stderr, "[vita gs] vblank %llu: the loading screen first drawn\n", (unsigned long long)vblanks_);
+            }
+        }
+        if (open_ >= 0) {
+            end_scene();
+        }
+        if (between_on_) {
+            show(screens_[shown_]);
         }
     }
 
@@ -7070,6 +7169,9 @@ private:
     static constexpr int NOTICE_VBLANKS = 40;
     unsigned int outcomes_ = 0;
     int notice_kind_ = 0, notice_left_ = 0;
+    Bound idol_;                               // the loading screen's picture (loading_vblank)
+    bool idol_ready_ = false, idol_tried_ = false, idol_drawn_ = false;
+    uint64_t last_vsync_us_ = 0, last_loading_us_ = 0;
     int edges_ = 0; // the brightness of the lines down the picture's sides, 0 to 128 (none)
     uint8_t bar_colour_[4] = {0, 0, 0, 255};
     // the counts on the screen (hud_sample)
@@ -7285,6 +7387,10 @@ extern "C" void vita_gs_read_fifo(void *dst, uint32_t qwords) {
 extern "C" void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank) {
     (void)vblank;
     renderer->vsync(privileged);
+}
+
+extern "C" void vita_gs_idle(void) {
+    renderer->idle();
 }
 
 extern "C" void vita_gs_hud_hide(int hide) {

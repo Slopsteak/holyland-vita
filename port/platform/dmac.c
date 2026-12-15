@@ -580,9 +580,13 @@ static void *dmac_thread(void *unused)
             idle = 0;
         }
         if (++idle < SPINS_BEFORE_NAP && !__atomic_load_n(&game_sleeps, __ATOMIC_ACQUIRE)) {
+            if ((idle & 1023) == 0) {
+                port_gs_idle();
+            }
             cpu_relax();
             continue;
         }
+        port_gs_idle();
         nap();
     }
     return 0;

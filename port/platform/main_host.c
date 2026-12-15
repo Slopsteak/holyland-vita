@@ -1309,7 +1309,11 @@ int main(int argc, char **argv) {
     port_disc_open(port_options.disc, port_options.language != NULL && port_options.language[0] != 0
                                           ? port_options.language
                                           : system_language());
-    port_disc_fixes_apply(); /* another release's data made the USA release's where it is not language */
+    if (port_disc_info()->serial == NULL || strcmp(port_disc_info()->serial, "SLUS-20318") != 0) {
+        /* another release's data made the USA release's where it is not language (the USA disc has nothing to
+           change: its members are read and hashed for none, 11 s on a PS Vita) */
+        port_disc_fixes_apply();
+    }
     port_mods_open(port_options.mods); /* replacement files and text, read in place of the disc's */
     port_mod_plugins_load(); /* the mods' plugins (port/include/port/mod_api.h) */
     open_save_folder();
@@ -1324,7 +1328,7 @@ int main(int argc, char **argv) {
     port_state_init();
     port_quick_init();
     port_teleport_init();
-    fprintf(stderr, "[port] game RAM at %p, running the game\n", (void *)ee_ram);
+    fprintf(stderr, "[port] game RAM at %p, running the game (%.2f s)\n", (void *)ee_ram, port_wall_seconds());
 #ifdef __vita__
     port_vita_print_memory("with everything opened");
 #endif

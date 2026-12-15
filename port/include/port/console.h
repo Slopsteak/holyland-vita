@@ -63,6 +63,17 @@ int port_actions_are_default(void);
 void port_actions_read(const void *object); /* settings.json's "vita_buttons" (a cJSON *) */
 void port_actions_write(void *object);
 
+/* ---- The loading screen (port/platform/console.c): while the game loads with nothing on the screen (the start, a save
+   loaded or a new game begun, the way back to the title), the Idol of Sorrow's picture at the bottom right, its
+   brightness rising and falling. The game says when (patched into main.c, title.c, game_loop.c, menu_screens.c);
+   the renderer draws it each vblank, over the black, until the game draws again. */
+void port_loading_begin(void);
+void port_loading_end(void);
+/* (the renderer, once a vblank) its brightness now, 0 to 128; -1: none */
+int port_loading_brightness(void);
+/* its picture, 256 x 128 RGBA bytes (a square, as the menus' models keep it), already over black; NULL: none */
+const unsigned char *port_loading_picture(void);
+
 /* (the Vita's renderer's thread, as the GS's vblank comes, before the renderer has it) what waits for the end of a frame */
 void port_console_vblank(void);
 

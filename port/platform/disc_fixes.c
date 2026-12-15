@@ -108,11 +108,17 @@ void port_disc_fixes_apply(void) {
        replaced, the others' no longer match) */
     for (size_t i = 0; i < FIX_COUNT; i++) {
         const DiscFix *fix = &disc_fixes[i];
-        uint32_t size;
-        unsigned char *member = read_member(fix->member, &size);
+        uint32_t lsn, size;
+        unsigned char *member;
         unsigned char *made;
         size_t made_size;
 
+        /* (a member of another size is not the one the fix is for: it is not read, which on a PS Vita took 11 s
+           with the North American disc, for none) */
+        if (!port_disc_find_member(fix->member, &lsn, &size) || size != fix->input_size) {
+            continue;
+        }
+        member = read_member(fix->member, &size);
         if (member == NULL) {
             continue;
         }

@@ -616,6 +616,9 @@ int port_gs_vsync_pending(void);
 int port_gs_shaders_running(void);
 int port_gs_shaders_building(int *done, int *total);
 void port_gs_run_vsync(void);
+/* (the DMA controller's thread, with no work to do) the PS Vita's renderer draws the loading screen while the
+   game's vblanks have stopped for a load (port_loading_begin) */
+void port_gs_idle(void);
 
 /* --frame-rate (port/platform/frame_interp.c), on the controller's thread: each GIF packet sent to the
    GS is kept (port_interp_keep) until the vblank; port_interp_vsync, before the vblank's scanout, keeps

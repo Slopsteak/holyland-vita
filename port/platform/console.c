@@ -1,4 +1,6 @@
 /* What a machine with only the game's own menus adds to them (port/include/port/console.h) */
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -267,4 +269,111 @@ void port_actions_write(void *object) {
         cJSON_DeleteItemFromObjectCaseSensitive(json, action_names[action]);
         cJSON_AddItemToObject(json, action_names[action], cJSON_CreateString(button_names[button_index(buttons[action])]));
     }
+}
+
+/* ---- The loading screen ------------------------------------------------------------------------------------ */
+
+#define IDOL_MODEL "menu/select2/i0099.mod" /* the Idol of Sorrow's (item 149's) menu model */
+#define IDOL_W 256
+#define IDOL_H 128
+/* (in real time: the game's vblanks stop while it loads) */
+#define LOADING_WAIT 0.3  /* seconds of loading before it shows (a short one shows nothing) */
+#define LOADING_FADE 0.4  /* and its fade in */
+#define LOADING_PULSE 1.6 /* seconds a rise and fall */
+
+static unsigned char *idol; /* NULL: not read yet or none */
+static int idol_tried;
+static int loading;
+static double loading_from, loading_ended = -1.0;
+
+static unsigned int read_u32(const unsigned char *at) {
+    return (unsigned int)at[0] | (unsigned int)at[1] << 8 | (unsigned int)at[2] << 16 | (unsigned int)at[3] << 24;
+}
+
+/* The model file's picture (game/hands_cross.c's take_picture: a PSMCT32 256 x 128 TextureHeader at the file's
+   second offset), each pixel over black */
+static void read_idol(void) {
+    uint32_t lsn, size;
+    unsigned char *file, *pixels;
+    size_t texture;
+    int i;
+
+    idol_tried = 1;
+    if (!port_disc_find_member(IDOL_MODEL, &lsn, &size) || size < 0x10 || size > 0x40000) {
+        return;
+    }
+    file = malloc((size + DISC_SECTOR_SIZE - 1) / DISC_SECTOR_SIZE * DISC_SECTOR_SIZE);
+    pixels = malloc(IDOL_W * IDOL_H * 4);
+    if (file == NULL || pixels == NULL || !port_disc_read(lsn, (size + DISC_SECTOR_SIZE - 1) / DISC_SECTOR_SIZE, file)) {
+        free(file);
+        free(pixels);
+        return;
+    }
+    texture = read_u32(file + 0x0C);
+    if (texture > size || size - texture < 0x20 + IDOL_W * IDOL_H * 4) {
+        free(file);
+        free(pixels);
+        return;
+    }
+    for (i = 0; i < IDOL_W * IDOL_H; i++) {
+        const unsigned char *p = file + texture + 0x20 + (size_t)i * 4;
+        const unsigned int a = p[3] >= 0x80 ? 255 : p[3] * 2u; /* (the GS's: 0x80 opaque) */
+
+        pixels[i * 4 + 0] = (unsigned char)(p[0] * a / 255);
+        pixels[i * 4 + 1] = (unsigned char)(p[1] * a / 255);
+        pixels[i * 4 + 2] = (unsigned char)(p[2] * a / 255);
+        pixels[i * 4 + 3] = 255;
+    }
+    free(file);
+    __atomic_store_n(&idol, pixels, __ATOMIC_RELEASE);
+}
+
+void port_loading_begin(void) {
+    if (!port_console()) {
+        return;
+    }
+    if (!idol_tried) {
+        read_idol();
+    }
+    if (!__atomic_load_n(&loading, __ATOMIC_RELAXED)) {
+        const double now = port_wall_seconds();
+
+        if (loading_ended < 0.0 || now - loading_ended > 0.25) {
+            loading_from = now; /* (one just ended goes on: the start's loads, one after another, are one) */
+        }
+        __atomic_store_n(&loading, 1, __ATOMIC_RELEASE);
+        if (getenv("KF4_VITA_LOADING_LOG")) {
+            fprintf(stderr, "[loading] begun at %.2f s\n", loading_from);
+        }
+    }
+}
+
+void port_loading_end(void) {
+    if (__atomic_load_n(&loading, __ATOMIC_RELAXED) && getenv("KF4_VITA_LOADING_LOG")) {
+        fprintf(stderr, "[loading] ended at %.2f s\n", port_wall_seconds());
+    }
+    if (__atomic_load_n(&loading, __ATOMIC_RELAXED)) {
+        loading_ended = port_wall_seconds();
+    }
+    __atomic_store_n(&loading, 0, __ATOMIC_RELEASE);
+}
+
+int port_loading_brightness(void) {
+    double since;
+    float fade, pulse;
+
+    if (!__atomic_load_n(&loading, __ATOMIC_ACQUIRE) || __atomic_load_n(&idol, __ATOMIC_ACQUIRE) == NULL) {
+        return -1;
+    }
+    since = port_wall_seconds() - loading_from - LOADING_WAIT;
+    if (since < 0.0) {
+        return -1;
+    }
+    fade = since >= LOADING_FADE ? 1.0f : (float)(since / LOADING_FADE);
+    pulse = 0.4f + 0.6f * (0.5f - 0.5f * cosf(6.2831853f * (float)(since / LOADING_PULSE)));
+    return (int)(128.0f * fade * pulse);
+}
+
+const unsigned char *port_loading_picture(void) {
+    return __atomic_load_n(&idol, __ATOMIC_ACQUIRE);
 }

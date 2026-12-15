@@ -5653,7 +5653,7 @@ index 9158a8a2bd6b47784a7aaa33e7bd5e8787d6e157..a2f71653e166205babb740e9d138dab2
  /* the effect shown when item `kind` is used (files item_ms/...), item_effect_defs_by_kind[kind] (kinds 0x46 to 0x52 are used) */
  typedef struct {
 diff --git a/src/game/ui/title.c b/src/game/ui/title.c
-index cd2dcc4df93e39118ed42306e12844f72b8cf19d..244e15c1be29deafd1b0e9c19ef3e61396303cff 100644
+index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942fa67d02d 100644
 --- a/src/game/ui/title.c
 +++ b/src/game/ui/title.c
 @@ -7,6 +7,8 @@
@@ -5673,7 +5673,19 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..244e15c1be29deafd1b0e9c19ef3e613
  
  typedef void (*TitleScreenInit)(void);
  
-@@ -103,6 +106,9 @@ int Title_Run(int screen) {
+@@ -94,15 +97,21 @@ static BootSprite game_over_ok_sprite;                 /* 0x5FAF28 */
+ static BootSprite game_over_sprite;                    /* 0x5FAF48 */
+ 
+ /* Runs the title screens from `screen` (0 logos, 1 PRESS START, 2 menu) until one returns a result. */
++void port_loading_end(void); /* PC */
++
+ int Title_Run(int screen) {
+     int result;
+ 
+     Title_Init();
+     current_screen_update = screen_updates[screen];
+     screen_inits[screen]();
++    port_loading_end(); /* PC: a console's loading screen (port/include/port/console.h) */
      do {
          result = current_screen_update();
          Title_SwapBuffers();
@@ -5683,7 +5695,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..244e15c1be29deafd1b0e9c19ef3e613
      } while (result == 0);
      Title_StopMusic();
      return result;
-@@ -128,7 +134,9 @@ int Title_Init(void) {
+@@ -128,7 +137,9 @@ int Title_Init(void) {
      Title_LoadTexture("title\\itimaie_00.tm2", TITLE_TEXTURE_PICTURE_LEFT);
      Title_LoadTexture("title\\itimaie_01.tm2", TITLE_TEXTURE_PICTURE_MIDDLE);
      Title_LoadTexture("title\\itimaie_02.tm2", TITLE_TEXTURE_PICTURE_RIGHT);
@@ -5694,7 +5706,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..244e15c1be29deafd1b0e9c19ef3e613
      Texture_SendTexFlush();
      return 0;
  }
-@@ -209,30 +217,30 @@ int Title_DrawSprite(float scale, BootSprite *sprite, int blend) {
+@@ -209,30 +220,30 @@ int Title_DrawSprite(float scale, BootSprite *sprite, int blend) {
      *packet_cursor++ = 0x20000000;
      *packet_cursor++ = 0xEE;
      *packet_cursor++ = 0;
@@ -5736,7 +5748,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..244e15c1be29deafd1b0e9c19ef3e613
      sprite->frame++;
      if (sprite->track->length < sprite->frame) {
          sprite->frame = 0;
-@@ -283,6 +291,9 @@ void Title_InitLogos(void) {
+@@ -283,6 +294,9 @@ void Title_InitLogos(void) {
      Title_SetSprite(TITLE_TEXTURE_LOGO, -0x100, -0x20, 0x200, 0x40, &logo_sprite, &logo_track);
      Title_SetSprite(TITLE_TEXTURE_LOGO2, -0x100, -0x80, 0x200, 0x100, &logo2_sprite, &logo2_track);
      logo_phase = 0;
@@ -5746,7 +5758,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..244e15c1be29deafd1b0e9c19ef3e613
  }
  
  /* One frame of the logo screen; after both logos, or on START, goes on to PRESS START. */
-@@ -394,6 +405,33 @@ int Title_InitMenu(void) {
+@@ -394,6 +408,33 @@ int Title_InitMenu(void) {
      return 0;
  }
  
@@ -5780,7 +5792,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..244e15c1be29deafd1b0e9c19ef3e613
  /* One frame of the menu: moves the choice with the pad, and once one is confirmed
     fades the screen out and returns the choice plus one. Returns 0 until then. */
  int Title_UpdateMenu(void) {
-@@ -413,6 +451,9 @@ int Title_UpdateMenu(void) {
+@@ -413,6 +454,9 @@ int Title_UpdateMenu(void) {
      }
      stick_pressed = stick & ~menu_held_stick;
      menu_held_stick = stick;
@@ -5790,7 +5802,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..244e15c1be29deafd1b0e9c19ef3e613
      if (menu_confirmed) {
          screen_timer--;
          if (screen_timer <= 0) {
-@@ -455,6 +496,9 @@ int Title_RunGameOver(void) {
+@@ -455,6 +499,9 @@ int Title_RunGameOver(void) {
      do {
          result = Title_UpdateGameOver();
          Title_SwapBuffers();
@@ -5800,7 +5812,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..244e15c1be29deafd1b0e9c19ef3e613
      } while (result == 0);
      return result;
  }
-@@ -466,7 +510,7 @@ int Title_InitGameOver(void) {
+@@ -466,7 +513,7 @@ int Title_InitGameOver(void) {
      sceGsSyncV(0);
      sceGsResetGraph(0, 1, 2, 1);
      sceGsSetDefDBuff(&title_dbuff, 0, 640, 224, 3, 0, 1);
@@ -5809,7 +5821,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..244e15c1be29deafd1b0e9c19ef3e613
      ((int (*)(void))Title_SwapBuffers)(); // match: called as if it returned a value, which keeps $2 busy
      texture_cursor = (TextureHeader *)map_file_area;
      Title_LoadTexture("title\\gameover_load.tm2", TITLE_TEXTURE_GAME_OVER_LOAD);
-@@ -510,6 +554,9 @@ int Title_UpdateGameOver(void) {
+@@ -510,6 +557,9 @@ int Title_UpdateGameOver(void) {
      }
      stick_pressed = stick & ~game_over_held_stick;
      game_over_held_stick = stick;

@@ -33,7 +33,7 @@ index 19a0849cff5caa66c35a874b66837e6edf51cbd3..e08d71208b309dbd90d96fe0423a038f
  #ifndef NULL
  #define NULL ((void *)0)
 diff --git a/src/game/main.c b/src/game/main.c
-index 3f0568a1aceb94838d92be7376359d6377be4c3a..31e681e951171d941593a2d78feb7a51b461e134 100644
+index 3f0568a1aceb94838d92be7376359d6377be4c3a..11dad9b6724b6dc5e54a6541c755b6cf32f2507a 100644
 --- a/src/game/main.c
 +++ b/src/game/main.c
 @@ -6,6 +6,8 @@
@@ -53,7 +53,7 @@ index 3f0568a1aceb94838d92be7376359d6377be4c3a..31e681e951171d941593a2d78feb7a51
  void Vram_Clear(int, int);
  int SoundDriver_Init(void);
  void SoundDriver_ReleaseAll(void);
-@@ -37,7 +38,6 @@ void Packet_Init(void);
+@@ -37,16 +38,20 @@ void Packet_Init(void);
  void Wobble_ResetOscillators(void);
  void Game_ProjectHazeLayers(void);
  int Timer_GetTicks(void);
@@ -61,3 +61,61 @@ index 3f0568a1aceb94838d92be7376359d6377be4c3a..31e681e951171d941593a2d78feb7a51
  int TitleMenu_Run(void);
  void Movie_PlayOpening(void);
  void GameLoop_ResetSystems(int);
+ void GameLoop_Run(int);
+ void Movie_PlayEnding(void);
+ 
++/* PC: a console's loading screen (port/include/port/console.h) */
++void port_loading_begin(void);
++void port_loading_end(void);
++
+ /* Sets everything up, then loops for ever: the intro, the title screen, one game. */
+ int main(void) {
+     frame_counter = 0;
++    port_loading_begin(); /* PC */
+     System_Init();
+     Display_Init();
+     sceGsSyncV(0);
+@@ -74,7 +79,9 @@ int main(void) {
+     Wobble_ResetOscillators();
+     Hud_Load();
+     Game_ProjectHazeLayers();
++    port_loading_end(); /* PC */
+     Menu_Run(4);
++    port_loading_begin(); /* PC */
+     sceGsSyncV(0);
+     sceGsSyncV(0);
+     Vram_Clear(0, 0x4000);
+@@ -84,18 +91,25 @@ int main(void) {
+         if (save_loaded == 0) {
+             sceGsSyncV(0);
+             Vram_Clear(0, 0x4000);
++            port_loading_begin(); /* PC: until the title draws (Title_Run) */
+             if (TitleMenu_Run() == 0) {
+                 Menu_Run(5);
++                port_loading_end(); /* PC */
+                 Movie_PlayOpening();
+             }
+             sceGsSyncV(0);
+             Vram_Clear(0, 0x4000);
+         }
++        port_loading_begin(); /* PC: until play draws (GameLoop_DrawFrame) */
+         GameLoop_ResetSystems(0x263);
+         GameLoop_Run(save_loaded != 0 ? saved_map_tag : 0x63);
++        if (player_state.death_timer == 0 && !(game_status.bits10 & 1)) {
++            port_loading_begin(); /* PC: back to the title, or a save loaded */
++        }
+         SoundDriver_ReleaseAll();
+         Sound_Init();
+         if (player_state.death_timer != 0) {
++            port_loading_end(); /* PC */
+             sceGsSyncV(0);
+             Vram_Clear(0, 0x4000);
+             do {
+@@ -107,6 +121,7 @@ int main(void) {
+             sceGsSyncV(0);
+             Vram_Clear(0, 0x4000);
+         } else if (game_status.bits10 & 1) {
++            port_loading_end(); /* PC */
+             Movie_PlayEnding();
+         }
+     }

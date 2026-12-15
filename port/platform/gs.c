@@ -1560,6 +1560,14 @@ int port_gs_vsync_pending(void) {
 static int interp_on;           /* --frame-rate above 30 was on at the last vblank */
 #endif
 
+void port_gs_idle(void) {
+#ifdef KF4_HAVE_VITA_GS
+    if (have_vita) {
+        vita_gs_idle();
+    }
+#endif
+}
+
 void port_gs_run_vsync(void) {
     uint64_t tail = __atomic_load_n(&queue_tail, __ATOMIC_RELAXED);
     uint64_t start = port_options.stats ? port_ticks() : 0;

@@ -20,3 +20,10 @@ void Widescreen_Mark(int what) {
     Packet_AddGsRegister(PORT_GS_REG_WIDESCREEN, what);
     Packet_EndGsRegisters();
 }
+
+/* The title's picture (ui/title.c, its three parts) drawn while on: with the switch on it fills the picture, its
+   shape kept and its top and bottom cut, rather than squeezed into a 4:3 middle as the title's other 2D is
+   (port/platform/gs.c). The title sends each part on PATH3 and waits for it, so the mark holds for that part alone. */
+void Widescreen_FillTitle(int on) {
+    port_widescreen_fill(port_widescreen() && on);
+}

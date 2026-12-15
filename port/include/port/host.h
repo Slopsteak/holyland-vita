@@ -140,6 +140,9 @@ int port_widescreen_hud_at_edge(void);
 /* With widescreen on, the width of the picture's 4:3 middle as a fraction of the picture's (3/4 at 16:9; 1 while
    off): the game's projection across is scaled by it to widen the view to the picture's shape. port/platform/gs.c. */
 float port_widescreen_squeeze(void);
+/* 1 while the title's picture is drawn (game/widescreen.c, Widescreen_FillTitle): PATH3's vertices are then not squeezed
+   but scaled down the frame by the picture's shape, so that the picture fills it, its top and bottom cut. port/platform/gs.c. */
+void port_widescreen_fill(int on);
 /* The HUD's area (port_options.widescreen_hud) as a fraction of the picture's width, centred: 1 for the picture's
    edges and while widescreen is off. The overlay's HUD (the minimap, the frame-rate counter) lays out in it as the
    game's does. port/platform/gs.c. */

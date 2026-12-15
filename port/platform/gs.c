@@ -475,8 +475,12 @@ static void image_data(size_t qwords) {
      0x2BC0, where the game copies the frame): the dimmed world behind the menus, the screen effects.
    A movie draws into a frame of its own, at a draw offset of 0: its pictures are squeezed about the
    middle of that frame, and its black clear, which reaches the edges, becomes the bars.
+   The title's picture (ui/title.c's three parts, game/widescreen.c's Widescreen_FillTitle) is not squeezed but made
+   taller by the inverse, about the frame's middle (X 0x8000, Y 0x8000 at the title's draw offset): it fills the
+   16:9 picture with its shape kept, its top and bottom cut, while the title's logo and words stay squeezed.
    With the switch off nothing here runs, and the packets go to the GS untouched. */
 static uint32_t draw_offset_x2 = 0x6C00; /* XYOFFSET_2's */
+static volatile int fill_title; /* port_widescreen_fill: set by the game's thread around a part it sends and waits for */
 static PortShape squeeze_shape = {4, 3}; /* the picture's shape, taken once a port_gs_gif */
 static int squeeze_hud_area;              /* the HUD's area (PORT_HUD_), taken with it */
 static int squeeze_hud_inset;             /* its edges' distance in from the picture's, in the frame's 12.4 */
@@ -501,6 +505,10 @@ PortShape port_picture_shape(void) {
     uint32_t seen = __atomic_load_n(&window_seen, __ATOMIC_RELAXED);
 
     return port_shape_of(port_options.widescreen, (int)(seen >> 16), (int)(seen & 0xFFFF));
+}
+
+void port_widescreen_fill(int on) {
+    fill_title = on;
 }
 
 float port_widescreen_squeeze(void) {
@@ -586,6 +594,15 @@ static void squeeze_x(int path, uint8_t *data) {
 
     if ((p->prim & 0x200) && frame_fbp[1] == frame_fbp[0]) {
         shift = (int)draw_offset_x2 - (int)draw_offset_x; /* context 2, into the frame (above) */
+    }
+    if (fill_title && path == 3 && (draw_offset_x >> 4) == 0x6C0) {
+        int y = data[2] | (data[3] << 8);
+
+        y = 0x8000 + (int)((long long)(y - 0x8000) * port_shape_squeeze_den(squeeze_shape) / port_shape_squeeze_num(squeeze_shape));
+        y = y < 0 ? 0 : y > 0xFFFF ? 0xFFFF : y;
+        data[2] = (uint8_t)y;
+        data[3] = (uint8_t)(y >> 8);
+        return;
     }
     if (movie_gif_path(path)) {
         /* a movie (gfx/movie.c) draws its pictures into its own frame, with a draw offset of 0:

@@ -5653,19 +5653,20 @@ index 9158a8a2bd6b47784a7aaa33e7bd5e8787d6e157..a2f71653e166205babb740e9d138dab2
  /* the effect shown when item `kind` is used (files item_ms/...), item_effect_defs_by_kind[kind] (kinds 0x46 to 0x52 are used) */
  typedef struct {
 diff --git a/src/game/ui/title.c b/src/game/ui/title.c
-index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942fa67d02d 100644
+index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc06c2657b 100644
 --- a/src/game/ui/title.c
 +++ b/src/game/ui/title.c
-@@ -7,6 +7,8 @@
+@@ -7,6 +7,9 @@
  #include <eeregs.h>
  #include <libgraph.h>
  #include "ui/menu_screens.h"
 +#include "port/menu_pointer.h" /* PC: the mouse in the menus */
++void Widescreen_FillTitle(int on); /* PC: --widescreen, the picture behind the title fills the screen (game/widescreen.c) */
 +#include "port/disc_members.h" /* PC: the members the disc's archive has */
  
  #define LOGO_FRAMES         300  /* each logo stays this long */
  #define PRESS_START_FRAMES  3600 /* the PRESS START screen goes back to the logos after this long */
-@@ -18,6 +20,7 @@ int SoundDriver_PlayStreamFile(int, char *, int);
+@@ -18,6 +21,7 @@ int SoundDriver_PlayStreamFile(int, char *, int);
  s32 Sound_PlayMenu(s32);
  int SoundDriver_FlushCommands(void);
  void Texture_SendTexFlush(void);
@@ -5673,7 +5674,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942
  
  typedef void (*TitleScreenInit)(void);
  
-@@ -94,15 +97,21 @@ static BootSprite game_over_ok_sprite;                 /* 0x5FAF28 */
+@@ -94,15 +98,21 @@ static BootSprite game_over_ok_sprite;                 /* 0x5FAF28 */
  static BootSprite game_over_sprite;                    /* 0x5FAF48 */
  
  /* Runs the title screens from `screen` (0 logos, 1 PRESS START, 2 menu) until one returns a result. */
@@ -5695,7 +5696,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942
      } while (result == 0);
      Title_StopMusic();
      return result;
-@@ -128,7 +137,9 @@ int Title_Init(void) {
+@@ -128,7 +138,9 @@ int Title_Init(void) {
      Title_LoadTexture("title\\itimaie_00.tm2", TITLE_TEXTURE_PICTURE_LEFT);
      Title_LoadTexture("title\\itimaie_01.tm2", TITLE_TEXTURE_PICTURE_MIDDLE);
      Title_LoadTexture("title\\itimaie_02.tm2", TITLE_TEXTURE_PICTURE_RIGHT);
@@ -5706,7 +5707,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942
      Texture_SendTexFlush();
      return 0;
  }
-@@ -209,30 +220,30 @@ int Title_DrawSprite(float scale, BootSprite *sprite, int blend) {
+@@ -209,30 +221,30 @@ int Title_DrawSprite(float scale, BootSprite *sprite, int blend) {
      *packet_cursor++ = 0x20000000;
      *packet_cursor++ = 0xEE;
      *packet_cursor++ = 0;
@@ -5748,7 +5749,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942
      sprite->frame++;
      if (sprite->track->length < sprite->frame) {
          sprite->frame = 0;
-@@ -283,6 +294,9 @@ void Title_InitLogos(void) {
+@@ -283,6 +295,9 @@ void Title_InitLogos(void) {
      Title_SetSprite(TITLE_TEXTURE_LOGO, -0x100, -0x20, 0x200, 0x40, &logo_sprite, &logo_track);
      Title_SetSprite(TITLE_TEXTURE_LOGO2, -0x100, -0x80, 0x200, 0x100, &logo2_sprite, &logo2_track);
      logo_phase = 0;
@@ -5758,7 +5759,19 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942
  }
  
  /* One frame of the logo screen; after both logos, or on START, goes on to PRESS START. */
-@@ -394,6 +408,33 @@ int Title_InitMenu(void) {
+@@ -351,9 +366,11 @@ int Title_UpdatePressStart(void) {
+             return 0;
+         }
+     }
++    Widescreen_FillTitle(1); /* PC */
+     Title_DrawSprite(brightness, &picture_left_sprite, 2);
+     Title_DrawSprite(brightness, &picture_middle_sprite, 2);
+     Title_DrawSprite(brightness, &picture_right_sprite, 2);
++    Widescreen_FillTitle(0); /* PC */
+     Title_DrawSprite(brightness, &press_start_sprite, 0);
+     Title_DrawSprite(brightness, &copyright_sprite, 0);
+     Title_DrawSprite(brightness, &title_logo_left_sprite, 2);
+@@ -394,6 +411,33 @@ int Title_InitMenu(void) {
      return 0;
  }
  
@@ -5792,7 +5805,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942
  /* One frame of the menu: moves the choice with the pad, and once one is confirmed
     fades the screen out and returns the choice plus one. Returns 0 until then. */
  int Title_UpdateMenu(void) {
-@@ -413,6 +454,9 @@ int Title_UpdateMenu(void) {
+@@ -413,6 +457,9 @@ int Title_UpdateMenu(void) {
      }
      stick_pressed = stick & ~menu_held_stick;
      menu_held_stick = stick;
@@ -5802,7 +5815,19 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942
      if (menu_confirmed) {
          screen_timer--;
          if (screen_timer <= 0) {
-@@ -455,6 +499,9 @@ int Title_RunGameOver(void) {
+@@ -435,9 +482,11 @@ int Title_UpdateMenu(void) {
+         menu_choice_sprites[menu_choice].frame = 60;
+         menu_choice_tracks[menu_choice].length = 120;
+     }
++    Widescreen_FillTitle(1); /* PC */
+     Title_DrawSprite(brightness, &picture_left_sprite, 2);
+     Title_DrawSprite(brightness, &picture_middle_sprite, 2);
+     Title_DrawSprite(brightness, &picture_right_sprite, 2);
++    Widescreen_FillTitle(0); /* PC */
+     Title_DrawSprite(brightness, &title_logo_left_sprite, 2);
+     Title_DrawSprite(brightness, &title_logo_right_sprite, 2);
+     for (i = 0; i < 4; i++) {
+@@ -455,6 +504,9 @@ int Title_RunGameOver(void) {
      do {
          result = Title_UpdateGameOver();
          Title_SwapBuffers();
@@ -5812,7 +5837,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942
      } while (result == 0);
      return result;
  }
-@@ -466,7 +513,7 @@ int Title_InitGameOver(void) {
+@@ -466,7 +518,7 @@ int Title_InitGameOver(void) {
      sceGsSyncV(0);
      sceGsResetGraph(0, 1, 2, 1);
      sceGsSetDefDBuff(&title_dbuff, 0, 640, 224, 3, 0, 1);
@@ -5821,7 +5846,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..06fec01d0a009bdbc7a1b91a9ec86942
      ((int (*)(void))Title_SwapBuffers)(); // match: called as if it returned a value, which keeps $2 busy
      texture_cursor = (TextureHeader *)map_file_area;
      Title_LoadTexture("title\\gameover_load.tm2", TITLE_TEXTURE_GAME_OVER_LOAD);
-@@ -510,6 +557,9 @@ int Title_UpdateGameOver(void) {
+@@ -510,6 +562,9 @@ int Title_UpdateGameOver(void) {
      }
      stick_pressed = stick & ~game_over_held_stick;
      game_over_held_stick = stick;

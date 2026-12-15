@@ -29,13 +29,14 @@ extern MapDrawState map_draw_state;
 void Widescreen_Mark(int what);
 
 #define SLOTS HAND_SLOTS_MAX
-#define ARM_W 36.0f        /* an arm's width, in the HUD's 640 x 448 */
-#define ARM_L 60.0f        /* from the pad's middle to an arm's end */
+#define ARM_W 46.0f        /* an arm's width, in the HUD's 640 x 448: short and wide, as the Vita's own d-pad */
+#define ARM_L 54.0f        /* from the pad's middle to an arm's end */
 #define GAP 1.5f           /* each arm moved out from the middle by this */
 #define REACH (ARM_L + GAP)
 #define ICON 28.0f         /* the picture's side, at the arm's end */
-#define ICON_IN 4.0f       /* and its distance from the end */
-#define COUNT_AT 19.0f     /* the count's middle, from the pad's middle */
+#define ICON_IN 3.0f       /* and its distance from the end */
+#define COUNT_AT 13.5f     /* the count's middle, from the pad's middle */
+#define PAD_SCALE 0.85f    /* the d-pad drawn this much smaller than its numbers say (the Select box not) */
 #define BOX 40.0f          /* the Select box's side */
 #define LABEL_SIZE 0.55f   /* "SELECT" */
 #define GLYPH 16.0f        /* a button's glyph */
@@ -392,7 +393,8 @@ void ShortcutsHud_Draw(void) {
     alpha = port_hud_fade() != PORT_HUD_FADE_OFF ? port_hud_fade_alpha() : 1.0f;
     HudPacket_QueueFont();
     Widescreen_Mark(PORT_WIDESCREEN_HUD_LEFT);
-    HudPacket_Begin(&g, CLUSTER_QUADWORDS, (HudPlace){SIDE_MARGIN, HUD_HEIGHT - END_MARGIN - 2 * REACH * scale, scale});
+    HudPacket_Begin(&g, CLUSTER_QUADWORDS,
+                    (HudPlace){SIDE_MARGIN, HUD_HEIGHT - END_MARGIN - 2 * REACH * scale * PAD_SCALE, scale * PAD_SCALE});
     for (slot = 0; slot < 4; slot++) {
         draw_arm(&g, slot, alpha);
     }

@@ -173,7 +173,7 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
 - **Shortcuts** (`game/shortcuts_hud.c`, the hands mod's hotkeys, `port/include/port/hands.h`): five, kept with each
   save as the hands mod keeps its hotkeys (on by itself on a console, its weapon and spell hands unused). On the
   equipment screen Cross on a Shortcut row's item opens the "Put in" box, its lines named by their buttons; Shortcut
-  5 is the game's own shortcut. In play a see-through d-pad at the bottom left, each of its four arms a box (pointed
+  5 is the game's own shortcut. In play a see-through d-pad at the bottom left (short wide arms, as the Vita's own, at 85% of the HUD's size), each of its four arms a box (pointed
   to the pad's middle, a small gap between them), holds Shortcuts 1 to 4: the picture (the menus' models, as the hands
   mod's cards) in the arm's outer part, an item's count in the narrowing inner part; a box at the bottom right with
   "SELECT" over it (the game's brown) holds Shortcut 5. A picture is dimmed when none are left; a box glows when used.

@@ -21,6 +21,7 @@
 #include "map/map.h"
 #include "model/model.h"
 #include "player/player.h"
+#include "ui/message.h"
 #include "port/extras.h"
 #include "port/hud_fade.h"
 #include "port/platform.h"
@@ -101,8 +102,29 @@ static void list_and_move(int map) {
             continue;
         }
         p = &o->source->position.x;
-        fprintf(stderr, "[save views] map %03d: save point %d (object %d) at %.1f %.1f %.1f, turned %.3f\n", map, n, i, p[0],
-                p[1], p[2], o->source->rotation.y);
+        {
+            /* (the area's name the save list shows: its message, MapObject_UpdateSavePoint) */
+            const int area = MAP_OBJECT_WORDS(o)->kind_param_0;
+            char name[64];
+            size_t k = 0;
+
+            if (area >= 0 && area < 0x1000) {
+                const u16 *text = (const u16 *)Message_GetText(area);
+
+                for (; text != NULL && k + 1 < sizeof(name) && *text != 0xFFFF; text++) {
+                    if (*text == 0x8000) {
+                        name[k++] = ' ';
+                    } else if (*text >= 0x0800 && *text <= 0x0800 + 0x5E) {
+                        name[k++] = (char)(*text - 0x0800 + 0x20);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            name[k] = '\0';
+            fprintf(stderr, "[save views] map %03d: save point %d (object %d) at %.1f %.1f %.1f, turned %.3f, area %d \"%s\"\n",
+                    map, n, i, p[0], p[1], p[2], o->source->rotation.y, area, name);
+        }
         if (n == wanted && !moved) {
             float sx, sz, dx, dz, d, to[3];
 

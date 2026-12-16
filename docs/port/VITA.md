@@ -1363,6 +1363,13 @@ look and heading); the pictures are the game's, and stay on the Vita.
   (`SaveViews_StatueMap`), and that map's icon is written into the save beside it (`iconN.png`, the slot's `iconPath`
   `savedata0:iconN.png`), so the save shows it wherever it goes. No icon for the map: the slot has none, as before.
 
+**All of them** (2026-12-15, a survey of every map on the Mac with `KF4_SAVE_VIEWS`, whose log now gives each save point's
+area as the save list names it, `kind_param_0`): the save list knows 20 areas (messages 400 to 419), and their save
+points stand on 22 maps, the Refinery's on The Forge's three. The views above were chosen for 19 maps; three were missed,
+as Prima's guide marks no save point on them: **005** "Palace Underground" (the Catacombs, the Giant Spider's lair, at
+-1900 0 -2100), **102** "City Lvl 3, South" (480 0 -11250) and **113** "Graveyard" (-11750 6550 -650). Map 38 (The Dark
+Sanctuary) could not be teleported to, but every area is accounted for without it.
+
 Left for later: another Vita has no grabs, so no icons. The game could take the pictures itself, from the places in
 `tools/save_views.txt` (the position, look and heading are exact; the light, the enemies and the moving water are
 not), at the first start or from the Extras page.

@@ -874,6 +874,7 @@ struct DisplayData {
     int size;                          // the size it was drawn at (SIZES)
     int world;                         // the size its world was drawn at
     int vblanks;                       // its time on the screen: 1 with pictures between, 2 while they rest
+    uint64_t queued_us;                // when it was handed to the chip's queue (the performance recording)
 };
 
 // Each frame on the screen for as many of its vblanks as it was the game's: two, at 30 a second. The chip is done with a
@@ -1234,9 +1235,10 @@ void upscale(const uint8_t *pixels, int size, uint32_t *out, size_t out_stride) 
 // world was drawn at, the map and where the player stood and faced. The renderer's thread puts each into a ring; a
 // thread of its own, low and on the third core, writes them out twice a second, so the memory card is never waited on.
 std::atomic<uint32_t> rec_chip_us{0}; // (the longest the display waited for the chip to finish a picture, this vblank)
+std::atomic<uint32_t> rec_screen_us{0}; // (the longest a picture took from the chip's queue to the screen's callback)
 
 struct RecLine {
-    uint32_t us, vblank_us, game_us, dma_us, chip_us, disc_us;
+    uint32_t us, vblank_us, game_us, dma_us, chip_us, screen_us, disc_us;
     uint32_t draws, triangles, uploads, upload_kb, resets, between;
     uint8_t flipped, size, mhz_div4, pad;
     int16_t map;
@@ -1263,7 +1265,7 @@ int rec_writer(SceSize, void *) {
             f = fopen(path, "w");
             if (f) {
                 fprintf(stderr, "[vita gs] recording the performance into %s\n", path);
-                fprintf(f, "ms,vblank_ms,shown,game_ms,dma_ms,chip_ms,disc_ms,draws,triangles,uploads,upload_kb,resets,"
+                fprintf(f, "ms,frame_ms,shown,game_ms,dma_ms,chip_ms,to_screen_ms,disc_ms,draws,triangles,uploads,new_texture_kb,resets,"
                            "between,size,mhz,map,x,z,heading\n");
                 rec_got.store(rec_put.load(std::memory_order_acquire), std::memory_order_relaxed);
             }
@@ -1277,9 +1279,9 @@ int rec_writer(SceSize, void *) {
             }
             for (; got != put; got++) {
                 const RecLine &r = rec_ring[got % REC_RING];
-                fprintf(f, "%.1f,%.2f,%u,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%d,%.0f,%.0f,%.3f\n", r.us / 1000.0,
+                fprintf(f, "%.1f,%.2f,%u,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%d,%.0f,%.0f,%.3f\n", r.us / 1000.0,
                         r.vblank_us / 1000.0, r.flipped, r.game_us / 1000.0, r.dma_us / 1000.0, r.chip_us / 1000.0,
-                        r.disc_us / 1000.0, r.draws, r.triangles, r.uploads, r.upload_kb, r.resets, r.between, r.size,
+                        r.screen_us / 1000.0, r.disc_us / 1000.0, r.draws, r.triangles, r.uploads, r.upload_kb, r.resets, r.between, r.size,
                         r.mhz_div4 * 4u, r.map, r.x, r.z, r.heading);
             }
             rec_got.store(got, std::memory_order_relaxed);
@@ -1298,6 +1300,12 @@ int rec_writer(SceSize, void *) {
 void display_callback(const void *data) {
     const DisplayData *d = static_cast<const DisplayData *>(data);
     const uint64_t wait_from = now_us();
+    {
+        const uint32_t took = uint32_t(std::min<uint64_t>(wait_from - d->queued_us, 1000000));
+        uint32_t most = rec_screen_us.load(std::memory_order_relaxed);
+        while (took > most && !rec_screen_us.compare_exchange_weak(most, took, std::memory_order_relaxed)) {
+        }
+    }
     for (int i = 0; d->done && i < 3000 && int32_t(*d->done - d->serial) < 0; i++) {
         sceKernelDelayThread(100); // (its last scene is still being drawn)
     }
@@ -1961,7 +1969,7 @@ public:
         fragment_program(0, SCE_GXM_COLOR_MASK_ALL, 0, ms_for(0));
         front_.use_known_blocks(&process_known_blocks());
         // the screen: black until the game shows a frame
-        DisplayData shown = {screens_[0].pixels, nullptr, 0, -1, 0, 0, 0, 2};
+        DisplayData shown = {screens_[0].pixels, nullptr, 0, -1, 0, 0, 0, 2, now_us()};
         display_callback(&shown);
         shown_ = 0;
         on_display_phys_ = 0;
@@ -4732,7 +4740,7 @@ private:
         hud_ = on;
         hud_started_ = false;
         hud_count_ = 0;
-        port_hud = on;
+        port_hud = on || rec_on.load(std::memory_order_relaxed) != 0;
     }
 
     // A vblank's line of the performance recording (rec_writer), while the Extras page's switch is on
@@ -4748,9 +4756,10 @@ private:
             rec_on.store(on, std::memory_order_release);
             rec_started_ = false;
             rec_.start = 0;
+            port_hud = hud_ || on; // (the game's and the DMA thread's times are taken while either wants them)
         }
-        if (!on) {
-            return;
+        if (!on || (rec_started_ && !flipped)) {
+            return; // (a line for each frame shown: the renderer's thread meets the vblanks in bursts)
         }
         const uint64_t now = now_us();
         const uint32_t idle = port_hud_game_idle_us, dma = port_hud_dma_work_us;
@@ -4764,11 +4773,12 @@ private:
             r.game_us = idle_us < vblank_us ? vblank_us - idle_us : 0;
             r.dma_us = dma - rec_.dma;
             r.chip_us = rec_chip_us.exchange(0, std::memory_order_relaxed);
+            r.screen_us = rec_screen_us.exchange(0, std::memory_order_relaxed);
             r.disc_us = uint32_t(std::max(0.0, disc - rec_.disc) * 1000.0);
             r.draws = uint32_t(draw_calls - rec_.draws);
             r.triangles = uint32_t(counts_.triangles - rec_.triangles);
             r.uploads = uint32_t(counts_.uploads_all - rec_.uploads);
-            r.upload_kb = uint32_t((counts_.bytes_hashed - rec_.upload_bytes) >> 10);
+            r.upload_kb = uint32_t((counts_.texture_bytes - rec_.upload_bytes) >> 10);
             r.resets = uint32_t(counts_.resets - rec_.resets);
             r.between = uint32_t(counts_.between_shown - rec_.between);
             r.flipped = flipped;
@@ -4791,7 +4801,7 @@ private:
         rec_.draws = draw_calls;
         rec_.triangles = counts_.triangles;
         rec_.uploads = counts_.uploads_all;
-        rec_.upload_bytes = counts_.bytes_hashed;
+        rec_.upload_bytes = counts_.texture_bytes;
         rec_.resets = counts_.resets;
         rec_.between = counts_.between_shown;
     }
@@ -6227,7 +6237,7 @@ private:
     // A buffer queued for the screen, after the one that is there
     void show(Screen &s) {
         if (!between_on_) {
-            DisplayData d = {s.pixels, nullptr, 0, -1, uint32_t(vblanks_), s.size, s.world, 2};
+            DisplayData d = {s.pixels, nullptr, 0, -1, uint32_t(vblanks_), s.size, s.world, 2, now_us()};
             sceGxmPadHeartbeat(&s.surface, s.sync);
             checked(sceGxmDisplayQueueAddEntry(screens_[shown_].sync, s.sync, &d), "sceGxmDisplayQueueAddEntry");
             return;
@@ -6237,7 +6247,7 @@ private:
         }
         // (the comment at on_screen: the queue's own sync objects are two that no scene has)
         DisplayData d = {s.pixels, s.done_any ? &notify_[s.done_slot] : nullptr, s.done_serial, on_display_phys_, uint32_t(vblanks_),
-                         s.size, s.world, between_active() ? 1 : 2};
+                         s.size, s.world, between_active() ? 1 : 2, now_us()};
         SceGxmSyncObject *from = flip_sync_[flips_ & 1], *to = flip_sync_[~flips_ & 1];
         flips_++;
         on_screen[s.phys].fetch_add(1);

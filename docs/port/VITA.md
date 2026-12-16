@@ -1408,20 +1408,21 @@ music playing on. Nothing was left to read: log.txt is written again at each sta
 ### A performance recording (2026-12-15)
 
 The System menu's Extras page has **Record Performance** (on a Vita; never kept in settings.json, so each recording
-is started by hand; `KF4_EXTRAS=record` for a test). While it is on, the renderer writes a line for each vblank into
+is started by hand; `KF4_EXTRAS=record` for a test). While it is on, the renderer writes a line for each frame shown into
 `ux0:data/holyland/perf/perf_<date>_<time>.csv`; it ends when it is turned off or the game is closed (the last half
 second may be lost then). The lines go into a ring on the renderer's thread and a low thread writes them twice a second.
 
 | column | what |
 |---|---|
-| ms, vblank_ms | the time since the start, and this vblank's length (16.7 at full speed) |
-| shown | 1 when a new frame of the game's went on the screen |
-| game_ms | the game's thread at work in the vblank (not asleep, not waiting for the DMA thread) |
+| ms, frame_ms | the time since the start, and since the frame before (33.4 at the game's full 30 a second) |
+| shown | 1 (a frame of the game's went on the screen; the renderer's thread meets the vblanks in bursts, so a line a frame) |
+| game_ms | the game's thread at work in the frame (not asleep, not waiting for the DMA thread) |
 | dma_ms | the DMA thread (the renderer's CPU side) at work |
-| chip_ms | the longest the display waited for the chip to finish a picture (0: none was waited for) |
+| chip_ms | the longest the display waited for the chip to finish a picture (with pictures between only; else 0) |
+| to_screen_ms | the longest a picture took from being handed to the chip until the display took it (the chip's work, and any picture queued before it) |
 | disc_ms | the disc image's reading |
 | draws, triangles | the chip's draw calls and the native meshes' triangles |
-| uploads, upload_kb | the textures the game sent, and their size |
+| uploads, new_texture_kb | the textures the game sent, and the texels made for the chip of those not kept already |
 | resets | the meshes' and textures' memory let go, all of it, to be made again (full) |
 | between | pictures between shown (--frame-rate 60) |
 | size, mhz | the world's size (dynamic resolution: 0 whole) and the CPU's clock |

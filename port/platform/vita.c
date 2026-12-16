@@ -105,6 +105,58 @@ static void set_clocks(void) {
     scePowerSetGpuXbarClockFrequency(166);
 }
 
+volatile uint32_t port_vita_flips;
+
+/* The freeze watch (docs/port/VITA.md, "A freeze"): a thread of its own looks every second at the pictures given to
+   the screen and the game's vblanks. When no picture has been shown for FREEZE_SECONDS, it writes into log.txt what
+   it sees and the memory left, and then, unless KF4_VITA_FREEZE_DUMP=0, stops the program with a fault of its own,
+   so that the system writes a crash dump of every thread where it stood (tools/vita_dump.py): the place of the
+   freeze. A suspended program's threads all stand still, this one too, so the time it was away is not counted. And
+   every 5 minutes it writes the memory left, which a leak would show going down. */
+#define FREEZE_SECONDS 20
+
+static int freeze_watch(SceSize size, void *data) {
+    uint32_t flips = port_vita_flips, still = 0, seconds = 0;
+    uint64_t vblanks = port_vblank_count();
+    const char *dump = getenv("KF4_VITA_FREEZE_DUMP");
+
+    (void)size;
+    (void)data;
+    for (;;) {
+        sceKernelDelayThread(1000000);
+        seconds++;
+        if (seconds % 300 == 0) {
+            char when[64];
+
+            snprintf(when, sizeof(when), "after %u minutes", (unsigned)(seconds / 60));
+            port_vita_print_memory(when);
+        }
+        if (port_vita_flips != flips) {
+            flips = port_vita_flips;
+            vblanks = port_vblank_count();
+            still = 0;
+            continue;
+        }
+        if (++still < FREEZE_SECONDS) {
+            continue;
+        }
+        fprintf(stderr,
+                "[vita] FREEZE: no picture shown for %u s (%u shown before it, %u s after the start); the game's vblanks %s "
+                "(%llu then, %llu now)\n",
+                (unsigned)still, (unsigned)flips, (unsigned)seconds,
+                port_vblank_count() != vblanks ? "went on" : "stopped too", (unsigned long long)vblanks,
+                (unsigned long long)port_vblank_count());
+        port_vita_print_memory("at the freeze");
+        fflush(NULL);
+        if (dump == NULL || atoi(dump) != 0) {
+            fprintf(stderr, "[vita] FREEZE: stopping with a crash dump of every thread (tools/vita_dump.py)\n");
+            *(volatile int *)8 = 0; /* (a fault of this thread's: the system's dump has every thread's place) */
+        }
+        still = 0; /* (KF4_VITA_FREEZE_DUMP=0: once each FREEZE_SECONDS while it lasts) */
+    }
+    return 0;
+}
+
 static void clocks_kept(void) {
     static unsigned vblanks;
     int arm, bus, gpu;
@@ -124,6 +176,10 @@ static void clocks_kept(void) {
 void port_vita_start(int *argc, char ***argv) {
     mkdir("ux0:data", 0777);
     mkdir(PORT_VITA_DATA, 0777);
+    /* (the run before's log is kept beside it: after a freeze or a crash the player starts the game again, and what
+       it wrote would otherwise be gone) */
+    remove(PORT_VITA_DATA "/log_before.txt");
+    rename(PORT_VITA_DATA "/log.txt", PORT_VITA_DATA "/log_before.txt");
     freopen(PORT_VITA_DATA "/log.txt", "w", stderr);
     setvbuf(stderr, NULL, _IONBF, 0);
     setenv("KF4_DATA_DIR", PORT_VITA_DATA, 0);
@@ -143,6 +199,13 @@ void port_vita_start(int *argc, char ***argv) {
         }
     }
     set_clocks();
+    {
+        SceUID watch = sceKernelCreateThread("kf4-freeze-watch", freeze_watch, 0xA0, 0x2000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
+
+        if (watch < 0 || sceKernelStartThread(watch, 0, NULL) < 0) {
+            fprintf(stderr, "[vita] no freeze watch: 0x%08X\n", (unsigned)watch);
+        }
+    }
     fprintf(stderr, "[vita] CPU %d MHz, bus %d MHz\n", scePowerGetArmClockFrequency(), scePowerGetBusClockFrequency());
     port_vita_print_memory("at the start");
 }

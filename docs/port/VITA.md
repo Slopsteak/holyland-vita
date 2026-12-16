@@ -1373,6 +1373,53 @@ the ground they keep (the zones of `StoneGuardian_ThinkMode*`); with the switch,
 player was still swung at, by any enemy, since whether to attack is asked apart from whether the player was seen
 (`EntityAi_CanAttack`, which now says no: `entity.patch`).
 
+### The MP bar, a quick turn on a ladder (2026-12-15)
+
+- **The MP bar** (the "C" at the left of the HUD) was never drawn on the Vita. `Hud_Draw` draws it in three steps: the
+  bar's shape in black, writing the frame's alpha (ATST NEVER, FB_ONLY); the shape again where its alpha is under the
+  MP's share (ATST LESS, AREF the share) with FBA, which sets the top bit of the frame's alpha; and its colour with DATE
+  where that bit is 1. The renderer stood the stencil in for that bit only for the creatures' shadows (DATE with FBA),
+  so the colour's test met a cleared stencil and drew nothing. A draw with FBA and no DATE now sets the stencil
+  (`Setup::stencil` 4: always, REPLACE with 1), and a run of such draws starts with the clear, as the shadows' do.
+- **The quick turn** neither starts nor goes on while the player is on a ladder (`Ladder_Start`'s status bit 36), where
+  the game holds the view to the ladder (`game/console_controls.c`).
+
+### A freeze (2026-12-15)
+
+The player saw the game stop twice after standing a long while at a busy place: the picture still, the HUD gone, the
+music playing on. Nothing was left to read: log.txt is written again at each start.
+
+- **log_before.txt**: each start keeps the run before's log beside the new one.
+- **The freeze watch** (`port/platform/vita.c`): a thread of its own looks every second at the pictures given to the
+  screen (`port_vita_flips`, counted by the display's callback and the error dialog). When none has been for 20
+  seconds, it writes `[vita] FREEZE` into the log, with whether the game's vblanks went on and the memory left, and then
+  stops the program with a fault of its own: the system's crash dump (`ux0:data/psp2core-*.psp2dmp`, `tools/vita_dump.py`)
+  shows where every thread stood. `KF4_VITA_FREEZE_DUMP=0`: only the line. A suspended program's threads all stand
+  still, the watch too, so the time away is not counted.
+- Every 5 minutes it writes the memory left (`free memory after N minutes`), which a leak would show going down.
+
+### A performance recording (2026-12-15)
+
+The System menu's Extras page has **Record Performance** (on a Vita; never kept in settings.json, so each recording
+is started by hand; `KF4_EXTRAS=record` for a test). While it is on, the renderer writes a line for each vblank into
+`ux0:data/holyland/perf/perf_<date>_<time>.csv`; it ends when it is turned off or the game is closed (the last half
+second may be lost then). The lines go into a ring on the renderer's thread and a low thread writes them twice a second.
+
+| column | what |
+|---|---|
+| ms, vblank_ms | the time since the start, and this vblank's length (16.7 at full speed) |
+| shown | 1 when a new frame of the game's went on the screen |
+| game_ms | the game's thread at work in the vblank (not asleep, not waiting for the DMA thread) |
+| dma_ms | the DMA thread (the renderer's CPU side) at work |
+| chip_ms | the longest the display waited for the chip to finish a picture (0: none was waited for) |
+| disc_ms | the disc image's reading |
+| draws, triangles | the chip's draw calls and the native meshes' triangles |
+| uploads, upload_kb | the textures the game sent, and their size |
+| resets | the meshes' and textures' memory let go, all of it, to be made again (full) |
+| between | pictures between shown (--frame-rate 60) |
+| size, mhz | the world's size (dynamic resolution: 0 whole) and the CPU's clock |
+| map, x, z, heading | where the player was |
+
 ### Crash dumps
 
 A crash writes `ux0:data/psp2core-<time>-<address>-eboot.bin.psp2dmp` (the system shows an error message too). `tools/vita_dump.py <dump>` prints each thread's stop reason, where it was and the callers found on its stack,

@@ -41,7 +41,7 @@ extern s8 pulse_sprite_falling;
 #define TEXT_LEFT 348
 #define TITLE_TOP 88
 #define ROWS_TOP 128
-#define ROW_HEIGHT 30
+#define ROW_HEIGHT 26 /* (five rows above the words about the one chosen) */
 #define VALUE_RIGHT 582
 #define ABOUT_TOP 274
 #define ABOUT_STEP 24
@@ -51,12 +51,22 @@ static const struct {
     PortExtra which;
     const char *name;
     const char *about[3]; /* what it does, 23 letters to a line */
-} rows[PORT_EXTRA_COUNT] = {
+} rows[PORT_EXTRA_ALL] = {
     {PORT_EXTRA_PERFORMANCE, "Performance Overlay", {"Shows frame rate and", "load on the screen.", ""}},
     {PORT_EXTRA_INVINCIBILITY, "Invincibility", {"You still take damage,", "but never drop below", "1 HP."}},
     {PORT_EXTRA_ONE_HIT_KILLS, "One-Hit Kills", {"Any weapon kills an", "enemy in one hit.", ""}},
     {PORT_EXTRA_UNSEEN, "Unseen by Enemies", {"Enemies go about their", "ways and never notice", "you."}},
+    {PORT_EXTRA_RECORD, "Record Performance", {"Writes each frame's", "times to a file, to", "find slowdowns."}},
 };
+
+/* the rows on the page: Record Performance only where there is a recorder (the Vita's renderer) */
+static int row_count(void) {
+#ifdef __vita__
+    return PORT_EXTRA_ALL;
+#else
+    return PORT_EXTRA_COUNT;
+#endif
+}
 
 static struct {
     int open;
@@ -94,10 +104,10 @@ u16 Extras_Buttons(u16 buttons) {
         return page.alpha > 0.0f ? 0 : buttons; /* fading out: nothing until it is gone */
     }
     if (buttons & PAD_UP) {
-        page.cursor = (page.cursor + PORT_EXTRA_COUNT - 1) % PORT_EXTRA_COUNT;
+        page.cursor = (page.cursor + row_count() - 1) % row_count();
         Sound_PlayMenu(MENU_SOUND_CURSOR);
     } else if (buttons & PAD_DOWN) {
-        page.cursor = (page.cursor + 1) % PORT_EXTRA_COUNT;
+        page.cursor = (page.cursor + 1) % row_count();
         Sound_PlayMenu(MENU_SOUND_CURSOR);
     }
     /* (as the screen reads its own Cross: a press, not the buttons' repeats) */
@@ -171,7 +181,7 @@ static void draw_page(void) {
     }
     MenuPage_Bar(TEXT_LEFT - 6, ROWS_TOP + page.cursor * ROW_HEIGHT - 2, VALUE_RIGHT + 6, ROWS_TOP + page.cursor * ROW_HEIGHT + 24,
         MenuPage_Color(0xFF, 0xFF, 0x78, page.pulse * page.alpha));
-    for (i = 0; i < PORT_EXTRA_COUNT; i++) {
+    for (i = 0; i < row_count(); i++) {
         const int on = port_extra(rows[i].which);
         const char *value = on ? "On" : "Off";
         const int top = ROWS_TOP + i * ROW_HEIGHT;
@@ -186,7 +196,7 @@ static void draw_page(void) {
     }
     if (page.open) {
         MenuPad_PointCursor(page.cursor, MENU_AXIS_VERTICAL);
-        MenuPad_PointRows(PORT_EXTRA_COUNT, MenuPage_X(TEXT_LEFT - 6), MenuPage_Y(ROWS_TOP), (VALUE_RIGHT - TEXT_LEFT + 12) * 16,
+        MenuPad_PointRows(row_count(), MenuPage_X(TEXT_LEFT - 6), MenuPage_Y(ROWS_TOP), (VALUE_RIGHT - TEXT_LEFT + 12) * 16,
                           ROW_HEIGHT / 2 * 16, ROW_HEIGHT / 2 * 16);
     }
 }

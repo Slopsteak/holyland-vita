@@ -37,6 +37,12 @@ static u16 own_pressed;
 static int run_held;
 static int turn_frame = -1; /* the quick turn's frame, -1: none */
 
+/* On a ladder (Ladder_Start's status bit 36): the game turns the player to face it and holds the turn there, so
+   no quick turn starts or goes on */
+static int on_ladder(void) {
+    return (int)(player_state.status_bits >> 36) & 1;
+}
+
 int ConsoleControls_On(void) {
     return port_console() && port_twin_stick_on();
 }
@@ -118,7 +124,8 @@ void ConsoleControls_Act(u16 pressed) {
         turn_frame = -1;
         return;
     }
-    if ((own & port_action_button(PORT_ACTION_QUICK_TURN)) && turn_frame < 0 && (u16)player_state.timed_flags[1] == 0) {
+    if ((own & port_action_button(PORT_ACTION_QUICK_TURN)) && turn_frame < 0 && (u16)player_state.timed_flags[1] == 0 &&
+        !on_ladder()) {
         turn_frame = 0;
     }
     /* (and the game's shortcut's) */
@@ -146,6 +153,9 @@ static f32 eased(f32 t) {
 f32 ConsoleControls_TurnStep(void) {
     f32 step;
 
+    if (turn_frame >= 0 && on_ladder()) {
+        turn_frame = -1;
+    }
     if (turn_frame < 0) {
         return 0.0f;
     }

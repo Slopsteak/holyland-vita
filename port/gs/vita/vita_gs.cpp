@@ -29,6 +29,7 @@
 #include <psp2/kernel/dmac.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/rtc.h>
 #include <array>
 #include <atomic>
 #include <malloc.h>
@@ -70,6 +71,9 @@ extern "C" {
 #include "port/settings.h"
 #include "port/stage.h"
 #include "port/quicksave.h"
+#include "port/vita.h"
+int SaveViews_Where(float *xzh); /* (game/save_views.c) */
+extern double port_hitch_disc_ms; /* (port/platform/disc.c) */
 }
 
 namespace {
@@ -799,7 +803,8 @@ struct Setup {
     const Bound *texture = nullptr;
     float zmax = 65535.0f, ofx = 0, ofy = 0;
     // The test of the frame's alpha (TEST's DATE), by the stencil: 0 none; 1 drawn where the stencil is 0, which
-    // the draw makes 1 (DATM 0 with FBA: each pixel once); 2 where it is 0; 3 where it is 1
+    // the draw makes 1 (DATM 0 with FBA: each pixel once); 2 where it is 0; 3 where it is 1; 4 drawn everywhere,
+    // making it 1 (FBA without DATE: the MP bar's mask, Hud_Draw, which its fill is then drawn through)
     uint8_t stencil = 0;
     float gw = GS_W, gh = GS_H; // the size, in the GS's pixels, of the buffer drawn into
 };
@@ -1222,6 +1227,74 @@ void upscale(const uint8_t *pixels, int size, uint32_t *out, size_t out_stride) 
     }
 }
 
+// ---- The performance recording (the System menu's Extras: Record Performance; docs/port/VITA.md, "A performance
+// recording") -----------------------------------------------------------------------------------------------------
+// While it is on, each vblank's line goes into ux0:data/holyland/perf/perf_<date>_<time>.csv: how long the vblank was,
+// what the game's thread, the DMA thread and the chip took, the draws, the uploads, the disc's reading, the size the
+// world was drawn at, the map and where the player stood and faced. The renderer's thread puts each into a ring; a
+// thread of its own, low and on the third core, writes them out twice a second, so the memory card is never waited on.
+std::atomic<uint32_t> rec_chip_us{0}; // (the longest the display waited for the chip to finish a picture, this vblank)
+
+struct RecLine {
+    uint32_t us, vblank_us, game_us, dma_us, chip_us, disc_us;
+    uint32_t draws, triangles, uploads, upload_kb, resets, between;
+    uint8_t flipped, size, mhz_div4, pad;
+    int16_t map;
+    float x, z, heading;
+};
+constexpr uint32_t REC_RING = 8192;
+RecLine rec_ring[REC_RING];
+std::atomic<uint32_t> rec_put{0}, rec_got{0};
+std::atomic<int> rec_on{0}; // 1: asked for; the writer opens the file and closes it when it goes to 0
+SceUID rec_thread = -1;
+
+int rec_writer(SceSize, void *) {
+    FILE *f = nullptr;
+    char path[256];
+    for (;;) {
+        sceKernelDelayThread(500000);
+        const bool on = rec_on.load(std::memory_order_acquire) != 0;
+        if (on && !f) {
+            sceIoMkdir(PORT_VITA_DATA "/perf", 0777);
+            SceDateTime t;
+            sceRtcGetCurrentClockLocalTime(&t);
+            snprintf(path, sizeof(path), PORT_VITA_DATA "/perf/perf_%04d%02d%02d_%02d%02d%02d.csv", t.year, t.month, t.day,
+                     t.hour, t.minute, t.second);
+            f = fopen(path, "w");
+            if (f) {
+                fprintf(stderr, "[vita gs] recording the performance into %s\n", path);
+                fprintf(f, "ms,vblank_ms,shown,game_ms,dma_ms,chip_ms,disc_ms,draws,triangles,uploads,upload_kb,resets,"
+                           "between,size,mhz,map,x,z,heading\n");
+                rec_got.store(rec_put.load(std::memory_order_acquire), std::memory_order_relaxed);
+            }
+        }
+        if (f) {
+            uint32_t got = rec_got.load(std::memory_order_relaxed);
+            const uint32_t put = rec_put.load(std::memory_order_acquire);
+            if (put - got > REC_RING) {
+                fprintf(f, "# %u lines lost\n", put - got - REC_RING);
+                got = put - REC_RING;
+            }
+            for (; got != put; got++) {
+                const RecLine &r = rec_ring[got % REC_RING];
+                fprintf(f, "%.1f,%.2f,%u,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%d,%.0f,%.0f,%.3f\n", r.us / 1000.0,
+                        r.vblank_us / 1000.0, r.flipped, r.game_us / 1000.0, r.dma_us / 1000.0, r.chip_us / 1000.0,
+                        r.disc_us / 1000.0, r.draws, r.triangles, r.uploads, r.upload_kb, r.resets, r.between, r.size,
+                        r.mhz_div4 * 4u, r.map, r.x, r.z, r.heading);
+            }
+            rec_got.store(got, std::memory_order_relaxed);
+            if (!on) {
+                fclose(f);
+                f = nullptr;
+                fprintf(stderr, "[vita gs] the performance recording ended: %s\n", path);
+            } else {
+                fflush(f);
+            }
+        }
+    }
+    return 0;
+}
+
 void display_callback(const void *data) {
     const DisplayData *d = static_cast<const DisplayData *>(data);
     const uint64_t wait_from = now_us();
@@ -1229,7 +1302,11 @@ void display_callback(const void *data) {
         sceKernelDelayThread(100); // (its last scene is still being drawn)
     }
     if (d->done) {
-        dynres.seen(now_us() - wait_from, d->vblanks);
+        const uint64_t waited = now_us() - wait_from;
+        dynres.seen(waited, d->vblanks);
+        uint32_t most = rec_chip_us.load(std::memory_order_relaxed);
+        while (waited > most && !rec_chip_us.compare_exchange_weak(most, uint32_t(waited), std::memory_order_relaxed)) {
+        }
     }
     if (d->world >= 0 && d->world < NSIZES) {
         dynres_pictures[d->world].fetch_add(1, std::memory_order_relaxed);
@@ -1247,6 +1324,7 @@ void display_callback(const void *data) {
     buffer.width = SIZES[d->size].w; // (a smaller picture the display scales up to the screen)
     buffer.height = SIZES[d->size].h;
     sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    port_vita_flips++; // (the freeze watch's beat, port/platform/vita.c)
     // (the screen takes the buffer at its next vblank, not now, and the one before is drawn into again as soon as this
     // returns: without the wait the next frame was drawn over the one still shown, for up to a vblank. How much of it
     // showed was how the game's vblanks lay to the screen's, which a load moves: docs/port/VITA.md, "Drawn over while it
@@ -2144,6 +2222,7 @@ public:
             flips_held.store(vblanks_ + 8 < std::max(slow_until_, between_off_until_), std::memory_order_relaxed);
             between_vsync(slot, flipped);
         }
+        record_vblank(flipped);
         water_unseen_now.store(water_unseen(), std::memory_order_relaxed); // (for the game: vita_gs_water_unseen)
         screens_[slot].drawn = false;
         screens_[slot].used = ++clock_;
@@ -4656,6 +4735,67 @@ private:
         port_hud = on;
     }
 
+    // A vblank's line of the performance recording (rec_writer), while the Extras page's switch is on
+    void record_vblank(bool flipped) {
+        const bool on = port_extra(PORT_EXTRA_RECORD) != 0;
+        if (on != (rec_on.load(std::memory_order_relaxed) != 0)) {
+            if (on && rec_thread < 0) {
+                rec_thread = sceKernelCreateThread("kf4-perf-record", rec_writer, 0xB0, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+                if (rec_thread >= 0) {
+                    sceKernelStartThread(rec_thread, 0, nullptr);
+                }
+            }
+            rec_on.store(on, std::memory_order_release);
+            rec_started_ = false;
+            rec_.start = 0;
+        }
+        if (!on) {
+            return;
+        }
+        const uint64_t now = now_us();
+        const uint32_t idle = port_hud_game_idle_us, dma = port_hud_dma_work_us;
+        const double disc = port_hitch_disc_ms;
+        if (rec_started_) {
+            RecLine &r = rec_ring[rec_put.load(std::memory_order_relaxed) % REC_RING];
+            const uint32_t vblank_us = uint32_t(now - rec_.at), idle_us = idle - rec_.idle;
+            float xzh[3] = {0, 0, 0};
+            r.us = uint32_t(now - rec_.start);
+            r.vblank_us = vblank_us;
+            r.game_us = idle_us < vblank_us ? vblank_us - idle_us : 0;
+            r.dma_us = dma - rec_.dma;
+            r.chip_us = rec_chip_us.exchange(0, std::memory_order_relaxed);
+            r.disc_us = uint32_t(std::max(0.0, disc - rec_.disc) * 1000.0);
+            r.draws = uint32_t(draw_calls - rec_.draws);
+            r.triangles = uint32_t(counts_.triangles - rec_.triangles);
+            r.uploads = uint32_t(counts_.uploads_all - rec_.uploads);
+            r.upload_kb = uint32_t((counts_.bytes_hashed - rec_.upload_bytes) >> 10);
+            r.resets = uint32_t(counts_.resets - rec_.resets);
+            r.between = uint32_t(counts_.between_shown - rec_.between);
+            r.flipped = flipped;
+            r.size = uint8_t(dynres_want.load(std::memory_order_relaxed));
+            r.mhz_div4 = uint8_t(port_vita_mhz() / 4);
+            r.map = int16_t(SaveViews_Where(xzh));
+            r.x = xzh[0];
+            r.z = xzh[1];
+            r.heading = xzh[2];
+            rec_put.fetch_add(1, std::memory_order_release);
+        }
+        rec_started_ = true;
+        if (!rec_.start) {
+            rec_.start = now;
+        }
+        rec_.at = now;
+        rec_.idle = idle;
+        rec_.dma = dma;
+        rec_.disc = disc;
+        rec_.draws = draw_calls;
+        rec_.triangles = counts_.triangles;
+        rec_.uploads = counts_.uploads_all;
+        rec_.upload_bytes = counts_.bytes_hashed;
+        rec_.resets = counts_.resets;
+        rec_.between = counts_.between_shown;
+    }
+
     void hud_sample() {
         HudAt now;
         now.us = port_hud_us();
@@ -5350,6 +5490,11 @@ private:
         // darkened once). The stencil stands for that bit: cleared when a run of such draws starts (apply).
         if (bits(test, 14, 1)) {
             s.stencil = bits(test, 15, 1) ? 3 : (r.reg[gs_reg::fba_1 + c] & 1) ? 1 : 2;
+        } else if (r.reg[gs_reg::fba_1 + c] & 1) {
+            // (the HUD's MP bar: its shape drawn with FBA where its alpha is under the MP's share, then its colour
+            // drawn with DATE where the top bit is 1. Without this the colour's test found no pixel and the bar
+            // was never seen)
+            s.stencil = 4;
         }
         uint32_t fbmsk = uint32_t(frame >> 32);
         uint32_t mask = ((fbmsk & 0xFF) == 0xFF ? 0 : SCE_GXM_COLOR_MASK_R) | ((fbmsk & 0xFF00) == 0xFF00 ? 0 : SCE_GXM_COLOR_MASK_G) |
@@ -5656,6 +5801,11 @@ private:
         if (last_stencil_ != s.stencil) {
             if (s.stencil == 0) {
                 stencil_func(SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP);
+            } else if (s.stencil == 4) {
+                sceGxmSetFrontStencilRef(context_, 1);
+                tape_2(T_STENCIL_REF, reinterpret_cast<const void *>(uintptr_t(1)));
+                stencil_func(SCE_GXM_STENCIL_FUNC_ALWAYS, SCE_GXM_STENCIL_OP_KEEP, SCE_GXM_STENCIL_OP_KEEP,
+                             SCE_GXM_STENCIL_OP_REPLACE);
             } else {
                 sceGxmSetFrontStencilRef(context_, s.stencil == 3 ? 1 : 0);
                 tape_2(T_STENCIL_REF, reinterpret_cast<const void *>(uintptr_t(s.stencil == 3 ? 1 : 0)));
@@ -7938,6 +8088,12 @@ private:
     std::vector<uint8_t> hud_text_;
     size_t hud_longest_ = 30;
     uint32_t hud_buffer_ = 0, hud_count_ = 0, hud_frames_ = 0, hud_moves_ = 0;
+    bool rec_started_ = false;
+    struct {
+        uint64_t start = 0, at = 0, draws = 0, triangles = 0, uploads = 0, upload_bytes = 0, resets = 0, between = 0;
+        uint32_t idle = 0, dma = 0;
+        double disc = 0;
+    } rec_; // (the performance recording's counts at the vblank before)
     HudAt hud_before_;
 public:
     bool hud_hide_ = false; // a picture of the screen is about to be written

@@ -226,6 +226,14 @@ int SaveViews_StatueMap(void) {
     return map;
 }
 
+/* (port/gs/vita, the performance recording: each vblank) the map the player is in, and x, z and heading in xzh */
+int SaveViews_Where(float *xzh) {
+    xzh[0] = player_state.position.x;
+    xzh[1] = player_state.position.z;
+    xzh[2] = player_state.rotation.y;
+    return map_slots[current_map_slot & 1].tag;
+}
+
 /* "clear": the enemies within 4000 of the statue put to death (a boss in front of it: the Widda Queen) */
 static void clear_near(void) {
     int slot = current_map_slot & 1, i;

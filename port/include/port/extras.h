@@ -6,7 +6,8 @@
    - Invincibility: hits, falls and poison hurt as they do, but never take the last HP. (Not --invincible, port_invincible
      in port/host.h, with which nothing is lost at all.)
    - One-hit kills: whatever the player's weapon hits dies, people apart.
-   - Unseen: no enemy notices the player (port_enemies_ignore, port/cinematic.h). */
+   - Unseen: no enemy notices the player (port_enemies_ignore, port/cinematic.h).
+   - Record Performance (a Vita's, never kept): each vblank's times written to ux0:data/holyland/perf/ (port/gs/vita). */
 #ifndef PORT_EXTRAS_H
 #define PORT_EXTRAS_H
 
@@ -19,7 +20,9 @@ typedef enum {
     PORT_EXTRA_INVINCIBILITY,
     PORT_EXTRA_ONE_HIT_KILLS,
     PORT_EXTRA_UNSEEN,
-    PORT_EXTRA_COUNT
+    PORT_EXTRA_COUNT, /* (those kept in settings.json) */
+    PORT_EXTRA_RECORD = PORT_EXTRA_COUNT, /* a Vita's: each vblank's times into a file, for this run only */
+    PORT_EXTRA_ALL
 } PortExtra;
 
 /* 1 where the System menu has the page: a Vita; KF4_SYSTEM_EXTRAS=1 anywhere, =0 nowhere */
@@ -28,7 +31,7 @@ int port_extras_shown(void);
 int port_extra(PortExtra which);
 /* for this run only */
 void port_extra_set(PortExtra which, int on);
-/* (the start, after the settings) for tests: KF4_EXTRAS=performance,invincibility,one_hit,unseen (any of them) and KF4_VITA_HUD=1,
+/* (the start, after the settings) for tests: KF4_EXTRAS=performance,invincibility,one_hit,unseen,record (any of them) and KF4_VITA_HUD=1,
    which is the first, on for this run */
 void port_extras_start(void);
 /* by the player, on the page: kept in settings.json */

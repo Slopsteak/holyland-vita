@@ -8,7 +8,7 @@
 #include "port/platform.h"
 #include "port/settings.h"
 
-static int switches[PORT_EXTRA_COUNT]; /* (written by the game's thread, read by the renderer's) */
+static int switches[PORT_EXTRA_ALL]; /* (written by the game's thread, read by the renderer's) */
 
 int port_extras_shown(void) {
     static int shown = -1;
@@ -45,10 +45,10 @@ void port_extras_start(void) {
         port_extra_set(PORT_EXTRA_PERFORMANCE, 1);
     }
     if (on != NULL) {
-        static const char *const names[PORT_EXTRA_COUNT] = {"performance", "invincibility", "one_hit", "unseen"};
+        static const char *const names[PORT_EXTRA_ALL] = {"performance", "invincibility", "one_hit", "unseen", "record"};
         int i;
 
-        for (i = 0; i < PORT_EXTRA_COUNT; i++) {
+        for (i = 0; i < PORT_EXTRA_ALL; i++) {
             if (strstr(on, names[i]) != NULL) {
                 port_extra_set((PortExtra)i, 1);
             }
@@ -58,6 +58,9 @@ void port_extras_start(void) {
 
 void port_extra_choose(PortExtra which, int on) {
     port_extra_set(which, on);
+    if (which >= PORT_EXTRA_COUNT) {
+        return; /* (for this run only: a recording is never started by itself) */
+    }
     port_settings.extras[which] = on != 0;
     port_settings_changed();
     port_settings_save(); /* (now: nothing polls for it on a Vita, where the player leaves by the home button) */

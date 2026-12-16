@@ -23,6 +23,8 @@ void port_pad_vita_sticks(void);
 #include <psp2/np/mgr.h>
 #include <psp2/sysmodule.h>
 
+#include "port/vita.h"
+
 #include "port/settings.h"
 #include "vita_savedata.h"
 
@@ -53,6 +55,7 @@ static void shown(const void *data) {
     buffer.width = W;
     buffer.height = H;
     sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
+    port_vita_flips++; /* (the freeze watch's beat) */
     sceDisplayWaitVblankStart();
 }
 

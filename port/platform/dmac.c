@@ -568,13 +568,23 @@ static int read_transfer(int channel, int value) {
     return value & ~CHCR_STR;
 }
 
+/* KF4_DMA_GIF_COPY=0: no transfer copied, nor read before its turn */
+static int gif_copy_on(void) {
+    static int on = -1;
+
+    if (on < 0) {
+        on = getenv("KF4_DMA_GIF_COPY") == NULL || atoi(getenv("KF4_DMA_GIF_COPY")) != 0;
+    }
+    return on;
+}
+
 /* While the GS is given a transfer's copies: the GIF channel's next start, if it is the next thing to do, read and
    copied now (its pieces after the others), and the game let go */
 static int take_next_start(void) {
     int value;
     int taken = 0;
 
-    if (copying) { /* (given the pieces before a large one, mid-transfer) */
+    if (copying || !gif_copy_on()) { /* (given the pieces before a large one, mid-transfer) */
         return 0;
     }
     /* (most pieces: nothing started since, and nothing queued; read without the lock, which the game's thread wants) */
@@ -613,13 +623,8 @@ static void run_transfer(int channel) {
         path3_parked = 1;
         return;
     }
-    static int copy_on = -1;
-
-    if (copy_on < 0) {
-        copy_on = getenv("KF4_DMA_GIF_COPY") == NULL || atoi(getenv("KF4_DMA_GIF_COPY")) != 0;
-    }
     /* (not while the copies of another are given: a transfer let go then is given whole, in its place) */
-    copying = channel == 2 && copy_on && !giving && piece_count == 0;
+    copying = channel == 2 && gif_copy_on() && !giving && piece_count == 0;
     value = read_transfer(channel, value);
     if (copying) {
         copying = 0;

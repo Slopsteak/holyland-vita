@@ -17,6 +17,7 @@ typedef enum {
     PORT_TITLE_SCREEN_MODE, /* 4:3 or 16:9: the PC's Widescreen */
     PORT_TITLE_TURN_SPEED,  /* 1x to 3x: the PC's Stick Turn Speed, its enemies' attacks turning as much faster (Attack
                                Tracking's Auto) */
+    PORT_TITLE_FRAME_RATE,  /* 30 or 60: the game's frames, or with pictures between them (--frame-rate) */
     PORT_TITLE_ROW_COUNT
 } PortTitleRow;
 

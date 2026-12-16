@@ -177,7 +177,8 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
   5 is the game's own shortcut. In play a see-through d-pad at the bottom left (short wide arms, as the Vita's own, at 85% of the HUD's size), each of its four arms a box (pointed
   to the pad's middle, a small gap between them), holds Shortcuts 1 to 4: the picture (the menus' models, as the hands
   mod's cards) in the arm's outer part, an item's count in the narrowing inner part; a box at the bottom right with
-  "SELECT" over it (the game's brown) holds Shortcut 5. A picture is dimmed when none are left; a box glows when used.
+  "SELECT" over it (the game's brown; with a mod's sheet of buttons, Select's own glyph under the box at its right,
+  1.5 times the sheet's, the box raised by it) holds Shortcut 5. A picture is dimmed when none are left; a box glows when used.
   A shortcut put on another button in Key Config shows that button's glyph (the menus' sheet of buttons, block 12 of
   `menu/menu.tmx`, read from the disc; Select, which has none, as its word) at its arm's end or over its box; with the
   buttons as they come there are none. They grow with the HUD size (1x, 1.2x at 1.5x, 1.4x at 2x). Key Config shows
@@ -1495,3 +1496,20 @@ Vita's GPU. How long the game's own part takes on a Vita is step 2's question.
 - 64 MB of game RAM, twice the PS2's.
 - VU1's programs run their exact, slow way on ARM (the fast way is written for x86's SSE).
 - Plugins and function hooks (mods) are x86-64 only.
+
+## The title's Frame Rate, and its picture at 16:9 (2026-12-15)
+
+The title's Settings have a fourth row of the port's, Frame Rate (30 or 60), beside Screen Mode, Turn Speed and HUD Size:
+the title's alone, as those are. It is saved in the settings (`display.frame_rate`) and takes effect at the next vblank
+(`port_console_vblank`), with no restart: the renderer is now always made for pictures between (unless
+`KF4_VITA_BETWEEN=0`), and at 30 keeps no frame's draws, so a frame at 30 costs what it did. Its memory is taken either
+way (the video memory free at 30 is what 60's was). At 30, maps 0, 110 and 9 played at full speed as before
+(16.7 to 17.9 ms a vblank against 16.7 to 17.8 with `KF4_VITA_BETWEEN=0`). Set to 60 on the title and then loaded,
+map 9 drew pictures between as a start at 60 does. The page's eleven rows share the ten lines' height.
+
+At 16:9 the title's picture had a black bar on its right, a piece of it flickering in about once a second: its right
+part was squeezed as the menus are. The game turns the picture's fill on around its three parts and off after the
+third, which it waits for (`port_widescreen_fill`). Since the GIF channel's transfers are let go once they are copied
+(above), and the next one is read while the GS has the copies, the third part was squeezed after the fill was off. Now the
+fill waits for the controller's thread before it is turned off; and `KF4_DMA_GIF_COPY=0` stops reading the next
+transfer early too, as it said.

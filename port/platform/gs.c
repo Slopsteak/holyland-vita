@@ -507,7 +507,17 @@ PortShape port_picture_shape(void) {
     return port_shape_of(port_options.widescreen, (int)(seen >> 16), (int)(seen & 0xFFFF));
 }
 
+static void nothing(void *unused) {
+    (void)unused;
+}
+
 void port_widescreen_fill(int on) {
+    /* (a transfer is let go once it is copied, before the GS has it (port/platform/dmac.c): the parts sent with the fill
+       on are squeezed with it on, as the controller's thread gets to them. Its right part was squeezed as the menus are,
+       and a black bar showed beside it at 16:9) */
+    if (fill_title && !on) {
+        port_dmac_call(nothing, NULL);
+    }
     fill_title = on;
 }
 

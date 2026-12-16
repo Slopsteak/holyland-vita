@@ -1689,7 +1689,7 @@ public:
         SceGxmInitializeParams init;
         memset(&init, 0, sizeof(init));
         // (with pictures between there are two buffers queued for each of the game's frames)
-        init.displayQueueMaxPendingCount = port_frame_interp() ? 3 : 2;
+        init.displayQueueMaxPendingCount = between_ready() ? 3 : 2;
         init.displayQueueCallback = display_callback;
         init.displayQueueCallbackDataSize = sizeof(DisplayData);
         init.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
@@ -1726,7 +1726,7 @@ public:
         tp.height = SCREEN_H;
         // (how many scenes of the screens' size the chip may have in hand at once: with pictures between, a frame's
         // and its picture's; KF4_VITA_SCENES=N)
-        tp.scenesPerFrame = uint16_t(getenv("KF4_VITA_SCENES") ? atoi(getenv("KF4_VITA_SCENES")) : port_frame_interp() ? 8 : 2);
+        tp.scenesPerFrame = uint16_t(getenv("KF4_VITA_SCENES") ? atoi(getenv("KF4_VITA_SCENES")) : between_ready() ? 8 : 2);
         // (4x multisampling unless KF4_VITA_MSAA says otherwise: 0 or 1 none, 2 2x; docs/port/VITA.md, "4x MSAA")
         msaa_ = SCE_GXM_MULTISAMPLE_4X;
         if (const char *ms = getenv("KF4_VITA_MSAA")) {
@@ -1793,7 +1793,7 @@ public:
         sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
         sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
         sceGxmDepthStencilSurfaceSetBackgroundDepth(&depth_, 0.0f);
-        if (port_frame_interp()) {
+        if (between_ready()) {
             // (the pictures between have a depth buffer of their own, which starts each one at the farthest and is
             // not kept after it: the frames' is as the game's frames left it, and the chip neither reads the one
             // nor writes the other for a picture, 2 MB each way)
@@ -1854,7 +1854,7 @@ public:
         if (vis_base_) {
             memset(vis_base_, 0, (SCREENS + 1) * VIS_BYTES);
         }
-        between_on_ = port_frame_interp() && (!getenv("KF4_VITA_BETWEEN") || atoi(getenv("KF4_VITA_BETWEEN")) != 0);
+        between_on_ = between_ready();
         prim_arenas_ = between_on_ ? PRIM_ARENAS : 3;
         notify_[BETWEEN_NOTIFY] = 0;
         for (int i = 0; i < prim_arenas_; i++) {
@@ -4295,7 +4295,8 @@ private:
                 tape_moves_ = 0;
                 tape_serial_ = 0xFFFFFFFFu;
                 tape_world_size_ = split_open_ && split_slot_ == slot ? screens_[slot].world : 0;
-                tape_live_ = between_active(); // (while the pictures rest, nothing is kept: a frame costs what it did)
+                // (while the pictures rest, or at 30, nothing is kept: a frame costs what it did)
+                tape_live_ = port_frame_interp() && between_active();
             }
             tape_open_ = tape_live_;
             if (tape_open_) {
@@ -6138,6 +6139,13 @@ private:
 
     // Whether pictures between are being made: not in the rests the game's pace (between_pace) and the screen's
     // (between_vsync) call. KF4_VITA_BETWEEN_ALWAYS=1, for tests: whatever those say.
+    // Whether the renderer is made for pictures between: always, unless KF4_VITA_BETWEEN=0, so that the frame rate (the
+    // title's Frame Rate, --frame-rate) can change as the game runs; at 30 no frame's draws are kept, and none is made
+    static bool between_ready() {
+        static const bool ready = !getenv("KF4_VITA_BETWEEN") || atoi(getenv("KF4_VITA_BETWEEN")) != 0;
+        return ready;
+    }
+
     bool between_active() const {
         static const bool always = getenv("KF4_VITA_BETWEEN_ALWAYS") != nullptr;
         return always || (vblanks_ >= slow_until_ && vblanks_ >= between_off_until_);

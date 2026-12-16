@@ -11,15 +11,22 @@
 #define LINE_HEIGHT 20
 #define NAME_LEFT 117
 #define VALUE_LEFT 362
-/* where ten lines go between the frame's top and bottom */
+/* where ten lines go between the frame's top and bottom; more share the same height (SPAN, the first's top to the
+   last's) */
 #define TOP 103
 #define STEP 24
+#define SPAN (9 * STEP)
 
 #define MODE_TITLE 2 /* Menu_Run's, from the title screen's Options */
 #define PART_CURSOR 4
 
 s32 TitleOptions_LineCount(s8 menu_mode) {
     return TITLE_OPTIONS_GAME_LINES + (menu_mode == MODE_TITLE && port_console() ? PORT_TITLE_ROW_COUNT : 0);
+}
+
+/* a line's top, of line_count */
+static s32 line_top(s32 line, s32 line_count) {
+    return line_count > 10 ? TOP + line * SPAN / (line_count - 1) : TOP + line * STEP;
 }
 
 static s32 menus_y(const SpritePacket *part) {
@@ -43,7 +50,7 @@ SpritePacket *TitleOptions_Place(SpritePacket *part, s32 line_count) {
     if (line_count == TITLE_OPTIONS_GAME_LINES || top < GAME_TOP || line >= TITLE_OPTIONS_GAME_LINES || height != LINE_HEIGHT) {
         return part;
     }
-    return moved(part, TOP + line * STEP - (GAME_TOP + line * GAME_STEP));
+    return moved(part, line_top(line, line_count) - (GAME_TOP + line * GAME_STEP));
 }
 
 void TitleOptions_Step(s32 line, s32 by) {
@@ -60,7 +67,7 @@ void TitleOptions_Draw(const SpritePacket *cursor, s32 line_count, s32 chosen, f
     }
     for (line = TITLE_OPTIONS_GAME_LINES; line < line_count; line++) {
         const PortTitleRow row = (PortTitleRow)(line - TITLE_OPTIONS_GAME_LINES);
-        const s32 top = TOP + line * STEP;
+        const s32 top = line_top(line, line_count);
 
         if (cursor != NULL) {
             SpritePacket *mark = moved(cursor, top - menus_y(cursor));

@@ -57,6 +57,7 @@ typedef struct {
 static const Choice hud_sizes[] = {{"1x", 100}, {"1.5x", 150}, {"2x", 200}, {NULL, 0}};
 static const Choice screen_modes[] = {{"4:3", PORT_SHAPE_4_3}, {"16:9", PORT_SHAPE_16_9}, {NULL, 0}};
 static const Choice turn_speeds[] = {{"1x", 100}, {"1.5x", 150}, {"2x", 200}, {"2.5x", 250}, {"3x", 300}, {NULL, 0}};
+static const Choice frame_rates[] = {{"30", 30}, {"60", 60}, {NULL, 0}};
 
 /* (chosen, and for a vblank not yet in force: 0 none, or the shape + 1) */
 static int shape_to_come;
@@ -94,11 +95,29 @@ int port_picture_edges(void) {
     return __atomic_load_n(&edges_brightness, __ATOMIC_RELAXED);
 }
 
+/* (chosen, and for a vblank not yet in force: 0 none): the game's side reads it through a frame (game/frame_interp.c) */
+static int rate_to_come;
+
+static int frame_rate(void) {
+    int to_come = __atomic_load_n(&rate_to_come, __ATOMIC_ACQUIRE);
+
+    return to_come != 0 ? to_come : port_options.frame_rate;
+}
+
+static void set_frame_rate(int rate) {
+    port_settings.frame_rate = rate;
+    __atomic_store_n(&rate_to_come, rate, __ATOMIC_RELEASE);
+}
+
 void port_console_vblank(void) {
     int to_come = __atomic_exchange_n(&shape_to_come, 0, __ATOMIC_ACQ_REL);
 
     if (to_come != 0) {
         port_options.widescreen = to_come - 1;
+    }
+    to_come = __atomic_exchange_n(&rate_to_come, 0, __ATOMIC_ACQ_REL);
+    if (to_come != 0) {
+        port_options.frame_rate = to_come;
     }
 }
 
@@ -117,6 +136,7 @@ static const struct {
     [PORT_TITLE_HUD_SIZE] = {"HUD Size", hud_sizes, port_hud_size, port_hud_size_set},
     [PORT_TITLE_SCREEN_MODE] = {"Screen Mode", screen_modes, screen_mode, set_screen_mode},
     [PORT_TITLE_TURN_SPEED] = {"Turn Speed", turn_speeds, port_twin_stick_view_speed, set_turn_speed},
+    [PORT_TITLE_FRAME_RATE] = {"Frame Rate", frame_rates, frame_rate, set_frame_rate},
 };
 
 /* the place of the value in force among the row's choices: the last not above it, for one set elsewhere */

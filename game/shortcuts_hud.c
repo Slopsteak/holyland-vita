@@ -53,9 +53,11 @@ void Widescreen_Mark(int what);
 #define SHEET "menu/menu.tmx" /* its block 12: the sheet of buttons, 128 x 64, cells 23 texels across */
 #define SHEET_BLOCK 12
 #define CELL 23
-#define LABEL_W 24.0f      /* Select's own glyph over its box (a mod's sheet: port_buttons_has_select), its width */
+#define LABEL_W 36.0f      /* Select's own glyph under its box at its right (a mod's sheet: port_buttons_has_select), its width */
 #define LABEL_TOP 6        /* and the rows of its cell it is drawn from (the sheet's L2 cell, a wide label) */
 #define LABEL_BOTTOM 17
+#define LABEL_TALL (LABEL_W * (float)(LABEL_BOTTOM - LABEL_TOP) / (float)CELL)
+#define LABEL_GAP 2.0f     /* between the box and the glyph */
 
 typedef struct {
     int key;
@@ -384,7 +386,7 @@ void ShortcutsHud_Draw(void) {
     float alpha;
     /* (a larger HUD, larger boxes: 1x, 1.2 at 1.5x, 1.4 at 2x) */
     const float scale = 1.0f + 0.4f * (float)(port_hud_size() - 100) / 100.0f;
-    int slot, glyphs;
+    int slot, glyphs, select_label;
 
     if (game_options[9] == 0 || map_draw_state.hud_shown == 0) {
         return;
@@ -397,6 +399,8 @@ void ShortcutsHud_Draw(void) {
         read_sheet();
     }
     glyphs = sheet_state > 0 && any_glyph();
+    /* (Select's own glyph under the box: the box raised by it, the glyph's bottom where the box's was) */
+    select_label = sheet_state > 0 && moved_button(4) == 0 && port_buttons_has_select();
     alpha = port_hud_fade() != PORT_HUD_FADE_OFF ? port_hud_fade_alpha() : 1.0f;
     HudPacket_QueueFont();
     Widescreen_Mark(PORT_WIDESCREEN_HUD_LEFT);
@@ -423,19 +427,19 @@ void ShortcutsHud_Draw(void) {
     Widescreen_Mark(PORT_WIDESCREEN_HUD_RIGHT);
     HudPacket_QueueFont();
     HudPacket_Begin(&g, SELECT_QUADWORDS,
-                    (HudPlace){HUD_WIDTH - SIDE_MARGIN - BOX * scale, HUD_HEIGHT - END_MARGIN - BOX * scale, scale});
+                    (HudPlace){HUD_WIDTH - SIDE_MARGIN - BOX * scale,
+                               HUD_HEIGHT - END_MARGIN - (BOX + (select_label ? LABEL_GAP + LABEL_TALL : 0.0f)) * scale, scale});
     draw_select_box(&g, alpha);
     draw_picture(&g, 4, alpha);
     if (glyphs && moved_button(4) != 0) {
         use_sheet(&g);
         draw_glyph(&g, 4, alpha);
-    } else if (sheet_state > 0 && moved_button(4) == 0 && port_buttons_has_select()) {
-        /* (Select's own glyph over the box, in place of the word) */
-        const float tall = LABEL_W * (float)(LABEL_BOTTOM - LABEL_TOP) / (float)CELL;
-
+    } else if (select_label) {
+        /* (Select's own glyph under the box, in place of the word over it) */
         use_sheet(&g);
         HudPacket_Texels(&g, (float)(2 * CELL), (float)(CELL + LABEL_TOP), (float)(3 * CELL), (float)(CELL + LABEL_BOTTOM),
-                         (HudBox){BOX - LABEL_W, -1.0f - tall, BOX, -1.0f}, hud_rgba(0x80, 0x80, 0x80, (int)(0x80 * alpha)));
+                         (HudBox){BOX - LABEL_W, BOX + LABEL_GAP, BOX, BOX + LABEL_GAP + LABEL_TALL},
+                         hud_rgba(0x80, 0x80, 0x80, (int)(0x80 * alpha)));
     }
     HudPacket_UseFont(&g);
     draw_count(&g, 4, alpha);

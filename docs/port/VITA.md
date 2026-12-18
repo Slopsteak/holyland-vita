@@ -359,6 +359,12 @@ a frame, movies.
   on the Vita the copy is made as the feed is read, without the IMAGE data that gets a name
   (`pcr_known_uploads_rewrite_from`), since copying a full map's 10 MB of textures a frame took half as long again as
   the frame. On every host a feed that is all the data of an IMAGE tag met earlier is no longer copied.
+- **The King's Map** (2026-12-17; `KF4_FX=mapview=5` on map 29): it draws the maps around as primitives, not native
+  draws, about 11,000 triangles at map 29, more than one block of primitives' memory (1 MB) holds. What came after the
+  block's end was not drawn: part of the map, its gold tint, its frame and its panel. The memory now grows by blocks
+  while a scene needs them and gives them back after (`take_prims`). Its second picture is blended by the frame's alpha
+  (ALPHA 0x54, the game's only one), which `gs_blend` took for the source's. With widescreen its frame is squeezed as
+  its panel is, so that the ring is round, with black beside it (`MapViewer_CoverKingsMapSides`, on every host).
 - **The textures' memory** (32 MB) full: everything kept is let go between two scenes and kept again as it is drawn.
   The menus draw one field while the other is shown, so a scene is open at every vblank there: after three vblanks the
   open scene is ended for it.

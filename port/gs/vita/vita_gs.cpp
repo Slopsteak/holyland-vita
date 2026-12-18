@@ -114,6 +114,7 @@ constexpr uint32_t MESH_BYTES = 24u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES
 // (the primitives' memories: three, and six with pictures between, whose tape reads a frame's until the picture is drawn;
 // BETWEEN_NOTIFY: the place in the chip's notifications of a picture between's scene)
 constexpr int PRIM_ARENAS = 6, BETWEEN_NOTIFY = PRIM_ARENAS;
+constexpr size_t PRIM_MORE = 4; // (the blocks a primitives' memory may have more: take_prims)
 constexpr uint32_t MESH_VERTEX = 28, PRIM_VERTEX = 32, SKIN_VERTEX = 64;
 
 // (every draw call given to the chip, for the counts on the screen)
@@ -3668,8 +3669,8 @@ private:
         s.variant = F_TME | 1 * F_TFX | F_TCC | F_SURF;
         s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
         FragmentProgram *f = fragment_program(s.variant, s.blend, 0, ms);
-        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
-        SceGxmTexture *texture = static_cast<SceGxmTexture *>(prims_[prim_arena_].take(sizeof(SceGxmTexture), 16));
+        uint8_t *v = static_cast<uint8_t *>(take_prims(6 * PRIM_VERTEX, 16));
+        SceGxmTexture *texture = static_cast<SceGxmTexture *>(take_prims(sizeof(SceGxmTexture), 16));
         if (!f || !v || !texture) {
             return;
         }
@@ -3946,7 +3947,7 @@ private:
         s.variant = F_TME | 1 * F_TFX | F_TCC;
         s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
         s.texture = &b;
-        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        uint8_t *v = static_cast<uint8_t *>(take_prims(6 * PRIM_VERTEX, 16));
         bool drawn = false;
         if (v && apply(s, prim_program_, 0)) {
             const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
@@ -4029,7 +4030,7 @@ private:
         s.screen = slot;
         s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
         if (dw < W || dh < H) {
-            uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+            uint8_t *v = static_cast<uint8_t *>(take_prims(6 * PRIM_VERTEX, 16));
             if (v && apply(s, prim_program_, 0)) {
                 for (int i = 0; i < 6; i++) {
                     float q[7] = {corner[i][0] ? 1.0f : -1.0f, corner[i][1] ? -1.0f : 1.0f, 0.0f, 1.0f, 0, 0, 1};
@@ -4043,7 +4044,7 @@ private:
         }
         s.variant = F_TME | 1 * F_TFX | F_TCC;
         s.texture = &b;
-        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        uint8_t *v = static_cast<uint8_t *>(take_prims(6 * PRIM_VERTEX, 16));
         if (v && apply(s, prim_program_, 0)) {
             const float x = dw / W, y = dh / H, u = float(f.width) / float(f.pitch), t = float(f.height) / float(f.rows);
             for (int i = 0; i < 6; i++) {
@@ -4096,7 +4097,7 @@ private:
         sceGxmTextureSetUAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
         sceGxmTextureSetVAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
         s.texture = &b;
-        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        uint8_t *v = static_cast<uint8_t *>(take_prims(6 * PRIM_VERTEX, 16));
         if (v && apply(s, prim_program_, 0)) {
             const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
             const float edge = float(t.w) / t.vw; // (the whole buffer: the view is the middle of it)
@@ -4283,6 +4284,18 @@ private:
             }
             arena_gen_[prim_arena_]++;
             prims_[prim_arena_].used = 0;
+            if (!prims_more_[prim_arena_].empty()) {
+                prims_[prim_arena_].base = prims_base_[prim_arena_];
+                if (prims_at_[prim_arena_] == 0) {
+                    for (uint8_t *block : prims_more_[prim_arena_]) { // (the chip is done with them: waited for above)
+                        sceGxmUnmapMemory(block);
+                        sceKernelFreeMemBlock(sceKernelFindMemBlockByAddr(block, 0));
+                    }
+                    prims_more_[prim_arena_].clear();
+                    fprintf(stderr, "[vita gs] primitives' memory %d: as it was\n", prim_arena_);
+                }
+                prims_at_[prim_arena_] = 0;
+            }
         }
         if (sc.depth) {
             // (its depth starts at 0, the farthest, each frame: the GS's is in the frames' depth buffer, which the game
@@ -4413,7 +4426,7 @@ private:
         sceGxmTextureSetUAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
         sceGxmTextureSetVAddrMode(&b.texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
         s.texture = &b;
-        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        uint8_t *v = static_cast<uint8_t *>(take_prims(6 * PRIM_VERTEX, 16));
         if (v && apply(s, prim_program_, 0)) {
             const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
             const float edge = float(t.w) / t.vw; // (the whole buffer: the view is the middle of it)
@@ -4468,7 +4481,7 @@ private:
                 kept++;
                 continue;
             }
-            uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(h.count * PRIM_VERTEX, 4));
+            uint8_t *v = static_cast<uint8_t *>(take_prims(h.count * PRIM_VERTEX, 4));
             h.setup.texture = h.textured ? &h.bound : nullptr;
             if (!v || !apply(h.setup, prim_program_, 0)) {
                 continue;
@@ -4877,7 +4890,7 @@ private:
                 s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_NONE);
             }
         }
-        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(12 * PRIM_VERTEX, 16));
+        uint8_t *v = static_cast<uint8_t *>(take_prims(12 * PRIM_VERTEX, 16));
         if (!v) {
             return;
         }
@@ -4894,7 +4907,7 @@ private:
         static const bool test = getenv("KF4_VITA_GS_TEST") != nullptr;
         uint32_t count = 12;
         if (test) { // (a green square in the middle of every scene: the chip draws, whatever the game's draws do)
-            if (uint8_t *t = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 4))) {
+            if (uint8_t *t = static_cast<uint8_t *>(take_prims(6 * PRIM_VERTEX, 4))) {
                 for (int i = 0; i < 6; i++) {
                     float f[7] = {corner[i][0] ? 0.2f : -0.2f, corner[i][1] ? 0.2f : -0.2f, 0.0f, 1.0f, 0, 0, 1};
                     memcpy(t + i * PRIM_VERTEX, f, sizeof(f));
@@ -5033,7 +5046,7 @@ private:
         s.variant = F_TME | F_TCC | F_SURF; // (modulated: the vertices' colour is the brightness)
         s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_ALL);
         s.texture = &idol_;
-        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        uint8_t *v = static_cast<uint8_t *>(take_prims(6 * PRIM_VERTEX, 16));
         if (v && apply(s, prim_program_, 0)) {
             // (the statue fills the middle half of its picture's width; the picture is kept at half height, so the
             // middle half is as tall again as it is wide)
@@ -5088,7 +5101,7 @@ private:
         s.draw = true;
         s.screen = open_;
         s.blend = SCE_GXM_COLOR_MASK_ALL;
-        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(12 * PRIM_VERTEX, 16));
+        uint8_t *v = static_cast<uint8_t *>(take_prims(12 * PRIM_VERTEX, 16));
         if (!v || !apply(s, prim_program_, 0)) {
             return;
         }
@@ -5117,7 +5130,7 @@ private:
     // (KF4_VITA_GS_EDGES=0: left as they are.)
     void edges() {
         static const bool on = !getenv("KF4_VITA_GS_EDGES") || atoi(getenv("KF4_VITA_GS_EDGES")) != 0;
-        uint8_t *v = on && open_ >= 0 && open_ < SCREENS ? static_cast<uint8_t *>(prims_[prim_arena_].take(12 * PRIM_VERTEX, 16)) : nullptr;
+        uint8_t *v = on && open_ >= 0 && open_ < SCREENS ? static_cast<uint8_t *>(take_prims(12 * PRIM_VERTEX, 16)) : nullptr;
         if (!v) {
             return;
         }
@@ -5173,7 +5186,7 @@ private:
 
     // The stencil to 0 over the whole frame, in the scene that is open: a rectangle that writes nothing else
     void clear_stencil() {
-        uint8_t *v = static_cast<uint8_t *>(prims_[prim_arena_].take(6 * PRIM_VERTEX, 16));
+        uint8_t *v = static_cast<uint8_t *>(take_prims(6 * PRIM_VERTEX, 16));
         FragmentProgram *f = fragment_program(0, blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE,
                                                           SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_NONE), 0, ms_for(open_));
         if (!v || !f) {
@@ -5210,19 +5223,23 @@ private:
     }
 
     // The GS's blend (A - B) C + D as the chip's: the source's and the frame's coefficients, each 0, 1, c, -c, 1 - c
-    // or 1 + c (drawn as 1)
+    // or 1 + c (drawn as 1). c is the source's alpha, or FIX in its place (AFIX), or the frame's (the King's Map's second
+    // picture, over the map only where the first left its alpha)
     static uint32_t gs_blend(uint64_t alpha, uint32_t mask) {
+        const bool ad = bits(alpha, 4, 2) == 1;
+        const uint32_t by_c = ad ? SCE_GXM_BLEND_FACTOR_DST_ALPHA : SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+        const uint32_t less_c = ad ? SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_ALPHA : SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         uint32_t a = bits(alpha, 0, 2), b = bits(alpha, 2, 2), d = bits(alpha, 6, 2);
         int ks_c = (a == 0) - (b == 0), ks_1 = d == 0; // (the source's: of c, and of 1)
         int kd_c = (a == 1) - (b == 1), kd_1 = d == 1;
-        auto factor = [](int c, int one) -> uint32_t {
+        auto factor = [by_c, less_c](int c, int one) -> uint32_t {
             if (c == 0) {
                 return one ? SCE_GXM_BLEND_FACTOR_ONE : SCE_GXM_BLEND_FACTOR_ZERO;
             }
             if (c > 0) {
-                return one ? SCE_GXM_BLEND_FACTOR_ONE : SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+                return one ? uint32_t(SCE_GXM_BLEND_FACTOR_ONE) : by_c;
             }
-            return one ? SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+            return one ? less_c : by_c;
         };
         uint32_t func = SCE_GXM_BLEND_FUNC_ADD;
         if (ks_c < 0 && !ks_1) {
@@ -6594,7 +6611,7 @@ private:
                 }
             }
         }
-        uint8_t *v = static_cast<uint8_t *>((prim_held_ ? hold_ : prims_[prim_arena_]).take(n * PRIM_VERTEX, 4));
+        uint8_t *v = static_cast<uint8_t *>(prim_held_ ? hold_.take(n * PRIM_VERTEX, 4) : take_prims(n * PRIM_VERTEX, 4));
         if (!v && prim_held_) {
             // (the memory for kept batches is full: this buffer's drawn now)
             flush_prims();
@@ -6603,7 +6620,7 @@ private:
             }
             begin_scene(s.screen);
             prim_held_ = false;
-            v = static_cast<uint8_t *>(prims_[prim_arena_].take(n * PRIM_VERTEX, 4));
+            v = static_cast<uint8_t *>(take_prims(n * PRIM_VERTEX, 4));
         }
         if (!v || (prim_first_ && v != prim_first_ + size_t(prim_count_) * PRIM_VERTEX)) {
             flush_prims();
@@ -6777,6 +6794,38 @@ private:
             fprintf(stderr, "\n");
         }
         counts_.prim_batches++;
+    }
+
+    // Memory for primitives, of the scene's. One block (PRIM_BYTES, 10,922 triangles) holds any frame of play, whose models
+    // are native draws; the King's Map draws the world around as primitives, and what came after the block's end (the
+    // rest of the map, its tint, its frame and its panel) was not drawn. A full block is followed by another, made the
+    // first time it is wanted, out of the contiguous memory, and given back by the first scene that takes this memory again
+    // after one that did not want it (begin_scene): a movie's pictures may need it
+    void *take_prims(uint32_t bytes, uint32_t align) {
+        Arena &a = prims_[prim_arena_];
+        if (void *v = a.take(bytes, align)) {
+            return v;
+        }
+        std::vector<uint8_t *> &more = prims_more_[prim_arena_];
+        size_t &at = prims_at_[prim_arena_];
+        if (at == more.size()) {
+            if (bytes + align > PRIM_BYTES || more.size() >= PRIM_MORE) {
+                return nullptr;
+            }
+            uint8_t *block = static_cast<uint8_t *>(
+                gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, PRIM_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
+            if (!block) {
+                return nullptr;
+            }
+            if (more.empty()) {
+                prims_base_[prim_arena_] = a.base;
+            }
+            more.push_back(block);
+            fprintf(stderr, "[vita gs] primitives' memory %d: %u KB more\n", prim_arena_, PRIM_BYTES >> 10);
+        }
+        a.base = more[at++];
+        a.used = 0;
+        return a.take(bytes, align);
     }
 
     // ---- The native draws -----------------------------------------------------------------------------
@@ -8166,6 +8215,9 @@ private:
     bool prev_cams_ok_ = false, cams_cut_ = false;
     uint64_t clock_ = 0, scene_serial_ = 0;
     Arena meshes_arena_, textures_arena_, pictures_, prims_[PRIM_ARENAS];
+    uint8_t *prims_base_[PRIM_ARENAS] = {}; // (take_prims: the first block of each, the blocks added, and those in use)
+    std::vector<uint8_t *> prims_more_[PRIM_ARENAS];
+    size_t prims_at_[PRIM_ARENAS] = {};
     uint32_t reset_waits_ = 0;
     int prim_arena_ = 0;
     volatile unsigned int *notify_ = nullptr;

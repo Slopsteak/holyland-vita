@@ -191,7 +191,7 @@ index 304150659bbc58d3906b3f06ea4d296c605830b6..7bf73550a34875ee71c43c3c49921af0
  
  #endif
 diff --git a/src/game/ui/map_viewer.c b/src/game/ui/map_viewer.c
-index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc7990655c9ef655 100644
+index bf418608acb7435fefdee97b9c274838dc07670e..82c492c2fbf96c412f68550ae3f86d88ba2293e6 100644
 --- a/src/game/ui/map_viewer.c
 +++ b/src/game/ui/map_viewer.c
 @@ -12,6 +12,10 @@
@@ -230,10 +230,11 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
  void Game_ApplyBrightness(int);
  void Packet_AppendToChain(u32 *, u32 *);
  u32 *Packet_Alloc(int);
-@@ -58,12 +58,8 @@ void Packet_EndGsRegisters(void);
+@@ -58,12 +58,9 @@ void Packet_EndGsRegisters(void);
  void GsDraw_QueueFlush(void);
  void GsDraw_QueueTexFlush(void);
  void GsDraw_QueueTexturedSprite(void *);
++void GsDraw_QueueFlatSprite(void *);
 +void Widescreen_Mark(int); /* PC: --widescreen (game/widescreen.c) */
  void TextureTable_QueueOne(TextureTableHeader *, s32);
 -void sceVu0ViewScreenMatrix(void *, float, float, float, float, float, float, float, float, float);
@@ -244,7 +245,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
  void Vector_Scale(float *, float *, float);
  void Vector_Subtract(void *, void *, void *);
  void GsDraw_QueueVu1Matrix(void *);
-@@ -99,8 +95,10 @@ extern MapDrawState map_draw_state;
+@@ -99,8 +96,10 @@ extern MapDrawState map_draw_state;
  extern MapLightBlock viewer_default_lights;
  extern char kings_map_overlay_rect[0x40];
  extern char kings_map_corner_rect[0x40];
@@ -257,7 +258,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
  
  /* the map viewer: the picture data read into the spare area, the viewer picked, and its animation */
  static char *viewer_data;                   /* 0x44705C the spare area the viewer's textures are read into */
-@@ -126,7 +124,7 @@ void MapViewer_OpenForItem(int viewer_number) {
+@@ -126,7 +125,7 @@ void MapViewer_OpenForItem(int viewer_number) {
  
      if (!(((u32)game_status[9] >> 8) & 1) && ((viewer_index = viewer_number - 1) < 5U)) {
          if (viewer_number == 5) {
@@ -266,7 +267,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
              if (MapViewer_IsKingsMapUsable(row[1]) == 0) {
                  Message_ShowNotice(0, 0, 0, 1, 0x2D, MSG_UNABLE_TO_USE_HERE);
                  return;
-@@ -177,8 +175,8 @@ static void MapViewer_RestorePacketBuffers(void) {
+@@ -177,8 +176,8 @@ static void MapViewer_RestorePacketBuffers(void) {
  }
  
  static inline char *align16(char *address) {
@@ -277,7 +278,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
      }
      return address;
  }
-@@ -205,7 +203,7 @@ static int MapViewer_Load(void) {
+@@ -205,7 +204,7 @@ static int MapViewer_Load(void) {
      Packet_LayOutBuffers(2);
      viewer_data = NULL;
      viewer_data_size = 0;
@@ -286,7 +287,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
      memset(viewer_data, 0, viewer_data_size);
      size = File_Read(file, viewer_data, -1);
      File_Close(file);
-@@ -321,11 +319,12 @@ void MapViewer_DrawPictureMap(void) {
+@@ -321,11 +320,12 @@ void MapViewer_DrawPictureMap(void) {
      Packet_BeginGsRegisters();
      Packet_AddGsRegister(GS_REG_ALPHA_1, 0x44);
      Packet_AddGsRegister(GS_REG_TEST_1, 0x30000);
@@ -300,7 +301,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
      GsDraw_QueueTexturedSprite(&viewer_picture_rect);
      found = ((int (*)(int *, int *))entry->locate_player_fn)(&x, &y);
      if (found == 1) {
-@@ -362,11 +361,11 @@ void MapViewer_DrawPictureMap(void) {
+@@ -362,11 +362,11 @@ void MapViewer_DrawPictureMap(void) {
          *packet++ = 0;
          *packet++ = 0;
          *packet++ = 0x6C0FC000;
@@ -315,7 +316,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
          packet += 2;
          *packet++ = 6;
          *packet++ = 0;
-@@ -436,6 +435,7 @@ void MapViewer_DrawPictureMap(void) {
+@@ -436,6 +436,7 @@ void MapViewer_DrawPictureMap(void) {
      Packet_BeginGsRegisters();
      Packet_AddGsRegister(GS_REG_ZBUF_1, 0xA000118);
      Packet_EndGsRegisters();
@@ -323,7 +324,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
      Game_ApplyBrightness(game_options[10]);
  }
  
-@@ -594,7 +594,7 @@ int MapViewer_LocateOnEarthFolksMap(int *map_x, int *map_y) {
+@@ -594,7 +595,7 @@ int MapViewer_LocateOnEarthFolksMap(int *map_x, int *map_y) {
      int area;
      char *entry;
  
@@ -332,18 +333,44 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
      area = ((u8 *)entry)[1];
      if (area >= 0x11) {
          if (area < 0x14) {
-@@ -650,7 +650,9 @@ void MapViewer_RunKingsMap(void) {
+@@ -650,7 +651,9 @@ void MapViewer_RunKingsMap(void) {
          int held;
          int pressed;
  
 -        sceVu0ViewScreenMatrix(view_screen, 512.0f, 1.0f, 1.0f, 2048.0f, 2048.0f, 1.0f, 1048560.0f, 1.0f, 65535.0f);
-+        /* PC: --widescreen: the map is as wide as the world's view; its frame stretches, its panel does not */
++        /* PC: --widescreen: the map is as wide as the world's view; its frame and its panel keep 4:3 */
 +        sceVu0ViewScreenMatrix(view_screen, 512.0f, port_widescreen_squeeze(), 1.0f, 2048.0f, 2048.0f, 1.0f,
 +                               1048560.0f, 1.0f, 65535.0f);
          do {
              VuVector4 move;
  
-@@ -774,16 +776,16 @@ static void MapViewer_DrawKingsMap(void) {
+@@ -750,6 +753,25 @@ void MapViewer_RunKingsMap(void) {
+     }
+ }
+ 
++/* PC: --widescreen: black beside the King's Map's frame, which is squeezed so that its ring stays round, over the map,
++   which is drawn as wide as the picture */
++static void MapViewer_CoverKingsMapSides(void) {
++    int half = (int)(0x1400 * port_widescreen_squeeze()); /* half the frame's 640 pixels, squeezed */
++    ScreenSprite side;
++
++    if (half >= 0x1400) {
++        return;
++    }
++    memcpy(&side, kings_map_overlay_rect, sizeof(side));
++    side.prim = 0; /* not blended */
++    memset(side.rgba, 0, sizeof(side.rgba));
++    side.vertex[1].x = 0x8000 - half;
++    GsDraw_QueueFlatSprite(&side);
++    side.vertex[0].x = 0x8000 + half;
++    side.vertex[1].x = 0x9400;
++    GsDraw_QueueFlatSprite(&side);
++}
++
+ /* Draws the map viewer: the pointer model, pulsing, then every record of the
+    ordinary maps in one flat colour, then the viewer's four pictures. */
+ static void MapViewer_DrawKingsMap(void) {
+@@ -774,16 +796,16 @@ static void MapViewer_DrawKingsMap(void) {
      Packet_AddGsRegister(GS_REG_TEST_2, 0x51001);
      Packet_AddGsRegister(GS_REG_ALPHA_2, ((s64)alpha << 32) | 0x68);
      Packet_EndGsRegisters();
@@ -363,7 +390,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
      Packet_EndGsRegisters();
      GsDraw_QueueFlush();
      for (map = 0; map < 2; map++) {
-@@ -812,16 +814,16 @@ static void MapViewer_DrawKingsMap(void) {
+@@ -812,16 +834,16 @@ static void MapViewer_DrawKingsMap(void) {
                              continue;
                          }
                          if (flags & 0x10) {
@@ -388,15 +415,16 @@ index bf418608acb7435fefdee97b9c274838dc07670e..7ef561cf365c8865260200fbbc799065
                      }
                      break;
              }
-@@ -855,6 +857,7 @@ static void MapViewer_DrawKingsMap(void) {
+@@ -844,6 +866,8 @@ static void MapViewer_DrawKingsMap(void) {
+     Packet_AddGsRegister(8, 5);
      Packet_EndGsRegisters();
      GsDraw_QueueFlush();
-     GsDraw_QueueTexturedSprite(kings_map_overlay_rect);
++    MapViewer_CoverKingsMapSides(); /* PC */
 +    Widescreen_Mark(PORT_WIDESCREEN_2D); /* PC */
-     TextureTable_QueueOne((TextureTableHeader *)viewer_data, 2);
+     GsDraw_QueueTexturedSprite(kings_map_overlay_rect);
+     TextureTable_QueueOne((TextureTableHeader *)viewer_data, 1);
      GsDraw_QueueTexFlush();
-     GsDraw_QueueFlush();
-@@ -874,6 +877,7 @@ static void MapViewer_DrawKingsMap(void) {
+@@ -874,6 +898,7 @@ static void MapViewer_DrawKingsMap(void) {
      Packet_EndGsRegisters();
      GsDraw_QueueFlush();
      GsDraw_QueueTexturedSprite(kings_map_corner_rect);

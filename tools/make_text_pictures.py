@@ -4,7 +4,7 @@ in IPA P Mincho (port/gs/shared/text_pictures.h). Committed: building the port n
 only changing the words does.
 
     python3 tools/make_text_pictures.py --iso kfiv_us.iso [--iso kfiv_pal.iso --iso kfiv_jp.iso]
-                                        [--font port/ui/res/fonts/HolylandMincho.ttf]
+                                        [--font third_party/ipa-fonts/HolylandMincho.ttf]
 
 Needs numpy, Pillow (pip install numpy pillow). Each disc gives its pictures' texels, of which only a hash is written
 (to know the picture when the game sends it); the font gives the letters, written as pictures of text, which the IPA
@@ -29,7 +29,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "port", "gs", "shared", "text_pictures_data.h")
-FONT = os.path.join(ROOT, "port", "ui", "res", "fonts", "HolylandMincho.ttf")
+FONT = os.path.join(ROOT, "third_party", "ipa-fonts", "HolylandMincho.ttf")
 
 SCALE = 4  # (text_picture_scale: the finer picture's texels across one of the game's)
 CAP = 20 * SCALE  # (the letters' capitals' height, in finer texels: the menu buttons', drawn as they are)

@@ -13,7 +13,7 @@ Promotion Agency, Japan (IPA).
 hints) drawn from `HolylandMincho.ttf` (IPA P Mincho, below) by `tools/make_text_pictures.py`; the
 game shows them in place of its own words (`port/gs/shared/text_pictures.h`). Pictures of text, as above.
 
-`port/ui/res/fonts/HolylandMincho.ttf`, the player menu's and the launcher's font, is a Derived Program of IPA P Mincho
+`HolylandMincho.ttf` is a Derived Program of IPA P Mincho
 (`ipamp.ttf`, 003.03), made by `tools/make_menu_font.py`: its Latin letters and punctuation only, any embedded bitmaps
 dropped, renamed (Article 3, Paragraph 1: under this agreement, a copy beside it, a name without the original's). To
 put the original back, copy IPA P Mincho's `ipamp.ttf` over it under that name.

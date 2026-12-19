@@ -288,12 +288,6 @@ void port_fiber_delete(PortFiber *fiber);
 /* Saves the running fiber in from and runs to. */
 void port_fiber_switch(PortFiber *from, PortFiber *to);
 
-#ifdef __APPLE__
-/* macOS: gives Granite and SDL the one Vulkan library to load (port/platform/vulkan_library_macos.c); main calls
-   it before either loads Vulkan */
-void port_vulkan_choose_library(void);
-#endif
-
 /* ---- The EE's integer division (port/platform/int_divide.c) --------------------------------
    INT_MIN / -1 gives INT_MIN and remainder 0, as the EE's DIV does, where x86's IDIV traps; a division
    by zero says where it was before the program ends (the PS2 stops there too: ee-gcc's break 7). */

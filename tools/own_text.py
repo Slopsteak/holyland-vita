@@ -30,29 +30,8 @@ TEXT = os.path.join(ROOT, "port", "text")
 LANGUAGES = ("fr", "de", "it", "es", "ja")
 
 # (path, how its words are found): "shown" or "marked"
-SOURCES = [
-    ("port/ui/settings_rows.cpp", "shown"),
-    ("port/ui/mods_rows.cpp", "shown"),
-    ("port/ui/player_ui.cpp", "shown"),
-    ("port/ui/rows_rml.cpp", "shown"),
-    ("port/ui/setup_pages.cpp", "shown"),
-    ("port/ui/setup_view.cpp", "shown"),
-    ("port/ui/setup_model.cpp", "shown"),
-    ("port/ui/emulator_saves.cpp", "shown"),
-    ("port/ui/res/menu.rml", "shown"),
-    ("launcher/session.cpp", "shown"),
-    ("launcher/setup_pages.cpp", "shown"),
-    ("launcher/setup_flow.cpp", "shown"),
-    ("launcher/window.cpp", "shown"),
-    ("launcher/res/home.rml", "shown"),
-    ("launcher/res/setup.rml", "shown"),
-    ("launcher/res/building.rml", "shown"),
-    ("launcher/res/failed.rml", "shown"),
-    ("launcher/res/stopped.rml", "shown"),
-    ("launcher/res/updating.rml", "shown"),
-    ("launcher/res/update_failed.rml", "shown"),
-]
-MARKED_DIRS = ["game", "port/include", "port/platform", "port/overlay", "port/ui", "port/sdk", "launcher", "port/gs/scene"]
+SOURCES = []
+MARKED_DIRS = ["game", "port/include", "port/platform", "port/overlay", "port/sdk", "port/gs/vita"]
 
 MARKERS = ("port_own_text", "own_text_in", "OWN_WORD", "own_format", "port_own_format", "port_own_glyphs", "Smith_InfoWord")
 # calls whose literals are never shown to the player

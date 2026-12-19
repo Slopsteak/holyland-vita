@@ -6,7 +6,7 @@ nor the disc, only changing the letters does):
 - port/gs/shared/full_letters.zst: every character's picture, zstd-packed (the build carries it in the game);
 - port/gs/shared/jp_font_cells_data.h: which character each of the sheet's cells holds (tools/jp_font_cells.py).
 
-    python3 tools/make_full_letters.py [--font port/ui/res/fonts/HolylandMincho.ttf] [--preview out.png]
+    python3 tools/make_full_letters.py [--font third_party/ipa-fonts/HolylandMincho.ttf] [--preview out.png]
 
 Needs Pillow and Python 3.14 (compression.zstd). The letters are pictures of text, which the IPA Font License
 (third_party/ipa-fonts/) lets us ship.
@@ -33,7 +33,7 @@ import jp_font_cells  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BLOB = os.path.join(ROOT, "port", "gs", "shared", "full_letters.zst")
 CELLS = os.path.join(ROOT, "port", "gs", "shared", "jp_font_cells_data.h")
-FONT = os.path.join(ROOT, "port", "ui", "res", "fonts", "HolylandMincho.ttf")
+FONT = os.path.join(ROOT, "third_party", "ipa-fonts", "HolylandMincho.ttf")
 
 SCALE = 4
 CELL = 20 * SCALE      # (fine texels across and down a cell)

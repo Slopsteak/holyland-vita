@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the player menu's and the launcher's font, port/ui/res/fonts/HolylandMincho.ttf, from IPA P Mincho: the
+"""Makes the player menu's and the launcher's font, third_party/ipa-fonts/HolylandMincho.ttf, from IPA P Mincho: the
 proportional cut of IPA Mincho, the font the game's own letters are drawn again from (tools/make_font_letters.py, which
 uses the fixed-width cut for the game's letter cells), so the menus read as the game does.
 
@@ -29,7 +29,7 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "port", "ui", "res", "fonts", "HolylandMincho.ttf")
+OUT = os.path.join(ROOT, "third_party", "ipa-fonts", "HolylandMincho.ttf")
 FAMILY = "Holyland Mincho"
 
 KEPT = [

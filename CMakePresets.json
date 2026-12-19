@@ -6,89 +6,48 @@
       "hidden": true,
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/out/${presetName}",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "KF4_LTO": "OFF" }
-    },
-    {
-      "name": "windows-clang",
-      "displayName": "Windows, clang (llvm-mingw or LLVM's clang)",
-      "inherits": "base",
-      "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
-    },
-    {
-      "name": "linux-gcc",
-      "displayName": "Linux, gcc",
-      "inherits": "base",
-      "cacheVariables": { "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++", "KF4_FRAME_POINTERS": "ON" }
-    },
-    {
-      "name": "linux-clang",
-      "displayName": "Linux, clang",
-      "inherits": "base",
-      "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++", "KF4_FRAME_POINTERS": "ON" }
-    },
-    {
-      "name": "macos-clang",
-      "displayName": "macOS (Apple Silicon), Apple's clang (docs/port/MACOS.md)",
-      "inherits": "base",
-      "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++", "KF4_FRAME_POINTERS": "ON" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
     },
     {
       "name": "arm32-linux",
-      "displayName": "32-bit ARM Linux, gcc, no renderer: the Vita's CPU to test on (docs/port/VITA.md)",
+      "displayName": "32-bit ARM Linux, gcc, nothing drawn: the Vita's CPU to test on (docs/port/VITA.md)",
       "inherits": "base",
       "cacheVariables": {
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchains/arm32-linux.cmake",
-        "KF4_USE_PARALLEL_GS": "OFF",
-        "KF4_USE_SDL": "OFF"
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchains/arm32-linux.cmake"
       }
     },
     {
       "name": "vita",
-      "displayName": "PS Vita, VitaSDK, no renderer yet (docs/port/VITA.md)",
+      "displayName": "PS Vita, VitaSDK (docs/port/VITA.md)",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchains/vita.cmake",
-        "KF4_USE_PARALLEL_GS": "OFF",
-        "KF4_USE_SDL": "OFF",
         "KF4_TESTS": "OFF"
       }
     },
     {
-      "name": "release",
-      "hidden": true,
-      "cacheVariables": { "KF4_FRAME_POINTERS": "OFF", "KF4_LTO": "ON", "KF4_PLAYER_BUILD": "ON" }
-    },
-    {
-      "name": "windows-clang-release",
-      "displayName": "Windows, clang, release (LTO, no frame pointers)",
-      "inherits": [ "release", "windows-clang" ]
-    },
-    {
-      "name": "linux-gcc-release",
-      "displayName": "Linux, gcc, release (LTO, no frame pointers)",
-      "inherits": [ "release", "linux-gcc" ]
-    },
-    {
-      "name": "linux-clang-release",
-      "displayName": "Linux, clang, release (LTO, no frame pointers)",
-      "inherits": [ "release", "linux-clang" ]
-    },
-    {
-      "name": "macos-clang-release",
-      "displayName": "macOS (Apple Silicon), clang, release (LTO, no frame pointers)",
-      "inherits": [ "release", "macos-clang" ]
+      "name": "mac-tests",
+      "displayName": "This computer (macOS or Linux), clang, nothing drawn: the unit tests and the game's logic",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "windows-clang", "configurePreset": "windows-clang" },
-    { "name": "arm32-linux", "configurePreset": "arm32-linux" },
-    { "name": "vita", "configurePreset": "vita", "targets": [ "kf4.vpk" ] },
-    { "name": "linux-gcc", "configurePreset": "linux-gcc" },
-    { "name": "linux-clang", "configurePreset": "linux-clang" },
-    { "name": "windows-clang-release", "configurePreset": "windows-clang-release" },
-    { "name": "linux-gcc-release", "configurePreset": "linux-gcc-release" },
-    { "name": "linux-clang-release", "configurePreset": "linux-clang-release" },
-    { "name": "macos-clang", "configurePreset": "macos-clang" },
-    { "name": "macos-clang-release", "configurePreset": "macos-clang-release" }
+    {
+      "name": "arm32-linux",
+      "configurePreset": "arm32-linux"
+    },
+    {
+      "name": "vita",
+      "configurePreset": "vita",
+      "targets": [
+        "kf4.vpk"
+      ]
+    }
   ]
 }

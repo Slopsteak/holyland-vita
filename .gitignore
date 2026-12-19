@@ -1,8 +1,6 @@
 # --- Never commit game data: disc images, executables, extracted files ---
 *.iso
 *.bin
-# (the PC renderer's pipeline seed: renderer state, none of the game's data, tools/pipeline_seed.py)
-!port/gs/pc/pipeline_seed.bin
 *.cue
 *.chd
 # (iso9660_test's CHDs: a 24-sector image the test makes itself, none of the game's data; tests/iso9660_test.c)
@@ -23,7 +21,6 @@ build/
 *.o
 *.a
 *.map
-!third_party/vk-sync2-layer/extension-layer/layers/libVkLayer_khronos_synchronization2.map
 build.ninja
 objdiff.json
 .ninja_log
@@ -44,7 +41,7 @@ __pycache__/
 *.swp
 .splache
 
-# --- PC port build output ---
+# --- The build output ---
 out/
 
 # --- tools/patches.py working copy ---
@@ -53,6 +50,3 @@ dist/
 
 # --- macOS Finder ---
 .DS_Store
-# made by tools/build_shaders.py
-pcr_shaders.h
-scn_shaders.h

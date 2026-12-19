@@ -24,7 +24,7 @@
      the one drawn with a copy of the screen, Entity_PrepareScreenTexturedDraw), each frame, when it is
      there (only once the story has woken it; this one changes the game)
    - creature=ROW[:DIST]: once, when a creature of chr record ROW has been there 60 frames, the player put
-     DIST (600) before it along the heading the player has, so it is ahead (tools/motion_compare.py's combat
+     DIST (600) before it along the heading the player has, so it is ahead (tools/motion_cases.py's combat
      and creature cases; this one changes the game)
    - copytex: what the Dark Succubus' draw does to the screen without it: GsDraw_CopyFrameToTexture
      into its 256 x 256 texture at 0x3540, then a 256 x 256 sprite in the middle of the screen drawn

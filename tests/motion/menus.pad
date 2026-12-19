@@ -1,4 +1,4 @@
-# tools/motion_compare.py, case "menus": every top-level page of the menu (after tests/newgame.pad, with
+# tools/motion_cases.py, case "menus": every top-level page of the menu (after tests/newgame.pad, with
 # --cheats all, so the lists are full). <vblank> <buttons> [vblanks held]; the player has control from 1800.
 # The pages fade in and out over about 30 vblanks: presses are 60 apart.
 1800 CIRCLE 4     # the menu (it fades in over the game)

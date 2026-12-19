@@ -387,7 +387,7 @@ foreach(patch ${KF4_PATCHES})
     endif()
 endforeach()
 
-# macOS (docs/port/MACOS.md): a few of the game's globals name their ELF section (__attribute__((section(".bss"))),
+# macOS: a few of the game's globals name their ELF section (__attribute__((section(".bss"))),
 # kept from the decomp's matching); Mach-O names a segment and a section. The staging copy gets the Mach-O names
 # for them: .bss and .data in __DATA, .rodata in __DATA_CONST,__const (it holds pointers, which a
 # position-independent program relocates: __TEXT takes none). Elsewhere the copy is as the patches leave it.
@@ -578,7 +578,7 @@ target_link_libraries(kf4 PRIVATE kf4_port ${CMAKE_DL_LIBS})
 set_target_properties(kf4 PROPERTIES ENABLE_EXPORTS ON)
 if(APPLE)
     # arm64 macOS links every program position independent, with ASLR: save states, which need the program at a
-    # fixed address, are off there (port/platform/savestate.c); quick saves work (docs/port/MACOS.md)
+    # fixed address, are off there (port/platform/savestate.c); quick saves work
 elseif(KF4_VITA)
     # the package to install: kf4.vpk (installed to ux0:app/HOLY00001, its title ID)
     include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
@@ -925,12 +925,6 @@ if(KF4_TESTS)
     add_test(NAME mods_install COMMAND mods_install_test ${CMAKE_CURRENT_BINARY_DIR}/mods_install_test_tmp)
 endif()
 
-# A controller's buttons as the player menu's pictures (port/ui/pad_glyphs.hpp): each family's buttons against SDL's
-# own labels, bindings to buttons, the RML written
-
-# The pictures' thread's copy of ImGui's draw lists (port/platform/kept_overlay.hpp): never one naming textures ImGui
-# has destroyed since
-
 # The GIF front end (port/gs/shared/pcr_gif.cpp; the PC and scene renderers'): GIF packets into events, no VRAM, no drawing
 add_library(kf4_pc_gif STATIC port/gs/shared/pcr_gif.cpp port/gs/shared/known_uploads.cpp)
 target_include_directories(kf4_pc_gif PUBLIC port/gs/shared PRIVATE port/include)
@@ -1043,8 +1037,8 @@ set_target_properties(vu1_record_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_RE
 target_link_libraries(vu1_record_test PRIVATE m)
 add_test(NAME vu1_record COMMAND vu1_record_test)
 
-# The reflection's rippled water's record and ADC (port/render/ripple.cpp), and the S and T arithmetic of its shader
-# (port/render/shaders/ripple_maths.h), against Wobble_DrawRippledModel's maths as game/native_draw/nd_water.c writes it
+# The reflection's rippled water's record and ADC (port/render/ripple.cpp), and the S and T arithmetic of its shader,
+# against Wobble_DrawRippledModel's maths as game/native_draw/nd_water.c writes it
 add_executable(ripple_test tests/ripple_test.cpp port/render/ripple.cpp)
 target_include_directories(ripple_test PRIVATE port/include)
 target_compile_options(ripple_test PRIVATE -frounding-math -ffp-contract=off)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the player menu's and the launcher's font, third_party/ipa-fonts/HolylandMincho.ttf, from IPA P Mincho: the
+"""Makes the font the sharper words are drawn from, third_party/ipa-fonts/HolylandMincho.ttf, from IPA P Mincho: the
 proportional cut of IPA Mincho, the font the game's own letters are drawn again from (tools/make_font_letters.py, which
 uses the fixed-width cut for the game's letter cells), so the menus read as the game does.
 

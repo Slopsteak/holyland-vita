@@ -8,6 +8,8 @@ at full speed (16.7 ms a vblank); the first cave, with its fire, at about 20. Th
 the Vita's sound output (written and measured; nobody has listened to it yet). Saves are the Vita's own saved data
 ("Saves", below).
 There is no menu of the port's own (the PC's F1): settings are a file.
+This branch is the Vita's alone since 2026-12-19: the PC version, where this page speaks of the PC renderer, the menu (F1)
+or paraLLEl-GS, is on `main`.
 
 Not checked by a person yet: the buttons and the front screen by hand, the sound by ear, a save made at a save point.
 
@@ -1507,15 +1509,15 @@ tools/arm32/run.sh ctest --test-dir out/arm32-linux
 hash of every geometry packet VU1 made. Its 64-bit side is a build without the renderer, as the 32-bit one is:
 
 ```sh
-cmake --preset macos-clang -B out/mac-nogs -DKF4_USE_PARALLEL_GS=OFF -DKF4_USE_SDL=OFF
-cmake --build out/mac-nogs
-KF4_DISC=<image> tools/arm32/compare.py --exe out/mac-nogs/kf4 --maps 0,9,22
+cmake --preset mac-tests
+cmake --build out/mac-tests
+KF4_DISC=<image> tools/arm32/compare.py --exe out/mac-tests/kf4 --maps 0,9,22
 ```
 
 The speed under qemu says nothing about a Vita's.
 
 Result (2026-12-12, and again 2026-12-13 after the speed work, against arm64 macOS): the logs and the geometry are the same, byte for byte, in all 83 runs: the 6
-scripts in `tests/`, the 13 cases of `motion_compare.py`, and all 64 maps stood in for about 500 vblanks.
+scripts in `tests/`, the 13 cases of `motion_cases.py`, and all 64 maps stood in for about 500 vblanks.
 
 Both sides run with `--test-dma-wait`. Without it a few maps (27, 29, 34, 39, 42) do not have the same geometry from run to
 run, on any build: the game sends a frame, then writes the next frame's wave coordinates (`Wobble_ApplyWaveUvs`) into the

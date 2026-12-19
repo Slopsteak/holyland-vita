@@ -23,32 +23,6 @@ The language: `--language en|fr|de|it|es|ja`, else settings.json's `"game": {"la
 (`LANG`/`LC_*`, Windows' user locale). The player chooses it in F1, General, Language, and on the first-start setup's
 Welcome page, on every disc (see "Several discs" below). It takes effect at the next start (the archive is chosen as
 the disc opens): the menu offers Restart Now, and the setup restarts as it ends when it was changed.
-Each language shows its flag before its name, in the row and in its list, so a player who picked a language they
-cannot read still finds the row and their own; English's tells the two Englishes apart (USA: the North American disc,
-UK: the European). `language_flag` in `port/ui/disc_choice.cpp`; the pictures are `port/ui/art/flag_*.svg` (Wikimedia
-Commons, public domain), made into `port/ui/res/flag_*.rgba` by `tools/ui_masks.py`.
-
-## Several discs (`port/include/port/disc_list.hpp`, `port/ui/disc_choice.hpp`)
-
-A player may add more than one disc and choose between them at each start. The data folder's `launcher.json` keeps
-`"discs"` (each a path, its release's serial and its languages) beside `"disc"`, the one to play. A disc is
-remembered where it is, never copied, and checked again when it is played; one disc a release (another copy of a
-release takes the earlier one's place).
-
-- The Language row offers every language of every release in `disc_release.c`'s table: English twice (the North
-  American disc's and the European one's), French, German, Italian and Spanish (European), Japanese. A language is
-  dimmed unless its disc is the one played or one in the list that is still there.
-- Add Disc..., under it, opens the system's file chooser (SDL's); the disc is checked as the launcher checks one
-  (`port/include/port/disc_check.hpp`, shared with the launcher) and joins the list, its languages offered at once.
-- Choosing another release's language writes `"disc"` for the next start; Restart Now starts again on it
-  (`port_game_restart_on_disc`): through the launcher, which reads `"disc"` after every run of the game and plays it
-  when it passes the check, or, started without the launcher, by starting itself again with `KF4_DISC_CHOSEN`, which
-  beats `--disc`. A launcher started with `--disc` (RecompLauncher) plays that disc at its next start.
-- The launcher adds every disc it is given or shown to the list, so a player's first disc is there already.
-- Tests: `KF4_ADD_DISC_FILE=PATH` answers Add Disc... with that file, in the file chooser's place.
-- What carries over between discs: the save points' saves, quick saves and the explored automap; save states load only
-  on their own disc and language.
-
 `port_disc_info()` gives the boot, serial, region, the languages present and the one played; the log names them:
 
 ```
@@ -106,7 +80,7 @@ program draws other glyphs there, one a label, from other pens (issue 334, left 
 
 - Mods' `text.json` is written in the English font's codes: it applies only when the disc plays English, and is left
   out (logged) otherwise. `files/` apply on any disc (docs/port/MODS.md).
-- The menu and launcher font (`HolylandMincho.ttf`, `tools/make_menu_font.py`) has Latin-1 and Latin Extended-A and
+- The font the sharper words are drawn from (`third_party/ipa-fonts/HolylandMincho.ttf`, `tools/make_menu_font.py`) has Latin-1 and Latin Extended-A and
   every character of JIS X 0208 (kana, full-width forms, 6,355 kanji): about 4.5 MB. IPA P Mincho has no `Ÿ`.
 - The sharp in-game font (`--font sharp`, Graphics, Font) knows every disc's sheets (`port/gs/shared/font_sheet.cpp`,
   each set by a hash of its cells). The Japanese sheet's kana, kanji and full-width signs are drawn again from IPA P
@@ -119,26 +93,21 @@ program draws other glyphs there, one a label, from other pens (issue 334, left 
 
 ## Holyland's own words (`port/include/port/own_text.h`, `port/text/`)
 
-Everything Holyland adds that a player reads (the F1 menu and the first-start setup, the launcher, notices, the
-automap and its creature names, the extended stats, the Item menu's categories and the Smith's costs) is written in
-English in the code and shown in the language played: `port/text/fr.inc`, `de.inc`, `it.inc`, `es.inc`, `ja.inc`,
-looked up by the English. The launcher, which has no disc yet, uses `game.language` in settings.json, else the
-system's language.
+Words Holyland adds that a player reads (notices, the automap and its creature names, the extended stats, the Item menu's
+categories and the Smith's costs) are written in English in the code and shown in the language played: `port/text/fr.inc`,
+`de.inc`, `it.inc`, `es.inc`, `ja.inc`, looked up by the English. The Vita's own pages (the title's settings, the buttons,
+the Extras) and its dialogs are English only so far.
 
-- The RmlUi screens translate every text as RmlUi reads it (`ui::SystemTies::TranslateString`): their words need no
-  call. Anywhere else the code asks, `port_own_text("...")`, or marks a constant table's English with `OWN_WORD`. A
-  sentence with numbers or names is translated as one format (`port_own_text` on the format, `port_own_format`),
-  never pieced together, and the launcher's messages put a sentence on its own line and its details (a path, a
-  code) on the next.
+- The code asks, `port_own_text("...")`, or marks a constant table's English with `OWN_WORD`. A sentence with numbers or
+  names is translated as one format (`port_own_text` on the format, `port_own_format`), never pieced together.
 - The translations use each disc's own terms (its menu words, item and spell names: `tools/text_glossary.py` lists
   them side by side from the three discs), and one translation for an English term throughout. One English word
   with two meanings needs two English words ("Body", the armour slot, and "Chest", the container).
 - Words drawn with the game's font (`port_own_glyphs`) need every letter on the disc's sheet; the Japanese sheet has
   only the kana and the kanji the game uses, so a translation it cannot draw shows the English.
 - `python3 tools/own_text.py check` (the `own_text_complete` test) finds the English in the code and names any word a
-  language lacks, a format whose conversions differ, and text that would be translated in pieces. `missing LANG`
+  language lacks and a format whose conversions differ. `missing LANG`
   writes the untranslated as JSON, `merge LANG file.json` takes translations back, `tidy` drops unused ones.
-  `port/text/not_words.txt` lists the shown files' text that is not words (CSS classes, ids, names).
 - Left English: the developers' tools (save states, the profiler, debug notices), SDL's key names, technical details
   under a message (an error's code, a path), crash reports, and the console's `--progress-lines`.
 

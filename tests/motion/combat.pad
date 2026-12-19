@@ -1,4 +1,4 @@
-# tools/motion_compare.py, case "combat" (with --cheats all, --teleport 2200:2:0, KF4_FX=creature=0:400):
+# tools/motion_cases.py, case "combat" (with --cheats all, --teleport 2200:2:0, KF4_FX=creature=0:400):
 # after tests/newgame.pad, the menu's Equipment page, the first weapon (a club) put on, the menu closed; then on
 # map 002 a Maneater before the player, and the club swung at it (SQUARE) every 50 vblanks.
 1800 CIRCLE 4     # the menu

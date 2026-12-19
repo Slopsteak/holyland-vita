@@ -1,6 +1,4 @@
 # The patches must keep LF endings on every platform: they are applied to the decomp as committed.
 *.patch -text
 
-# cmd reads its labels wrong in a .bat with LF endings
-*.bat text eol=crlf
 tests/data/delta/* -text

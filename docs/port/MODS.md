@@ -5,97 +5,13 @@ of the disc's. Nothing on the disc changes, and taking a mod's folder away puts 
 
 ## Where
 
-`<data folder>/mods/` (on Windows `%APPDATA%\holyland\mods\`, on Linux `~/.local/share/holyland/mods/`),
-or the folder given with `--mods DIR`. `--mods none` turns mods off for a run. A scripted run
+`ux0:data/holyland/mods/`, or the folder given with `--mods DIR`. `--mods none` turns mods off for a run. A scripted run
 (`--headless` or `--input`) has no mods unless `--mods DIR` names a folder, the way it reads no `settings.json`, so
-tests and picture comparisons play the disc as it is; `KF4_READ_SETTINGS=1` (or `KF4_OVERLAY_SHOT`) reads the data
-folder's mods too.
+tests and picture comparisons play the disc as it is; `KF4_READ_SETTINGS=1` reads the data folder's mods too.
 
 Each folder inside is one mod. They are applied in name order, so where two mods change the same thing the later
-one wins. Holyland notes each overlap (`port_mods_overlaps`, kept per game file, message and name): the log says
-`[mods]   msg/m0034.tm2 replaces the copy from better-signs, which is not used` (and `3 messages or names replace
-those from ...`), both mods show **On, overlaps** in the Mods tab (as do mods that hook the same game function), and
-each one's page says which mod's changes are used. Tests: `mods_test`. A folder whose name starts with `.` or `_` is skipped: rename `kf4-retranslation` to
-`_kf4-retranslation` to turn it off.
-
-## Installing and removing
-
-The player menu's **Mods** tab (F1) starts with **Open Mod Library**, the mods site
-(`https://verdite.org/mods/holyland/`, or a test's `KF4_MODS_URL`) in the system's browser, then lists the mods in the
-mods folder, each with how it stands: On, Off, or what
-changes at the next start (On after restart, Off after restart, Updates on restart, Removed on restart). Enter on a
-mod opens its page: Enabled, its settings, its keys with what they are bound to (once it is applied; Enter shows that
-key in Key Bindings), Remove (Undo Remove once marked), Back. Back (Esc, B or a right click) also goes back to the
-list. `port/ui/mods_rows.cpp`.
-
-A `.hlmod` (or `.zip`) dropped on the window opens the menu on it (there is no file chooser: the mods site's Install
-links and dropping a file are the ways in). A page shows what the package is (its mod.json: name, version, author,
-description, whether it contains code, its size) with Install, or Update when a mod of that id is there, and Cancel.
-**Open the Mods Folder** opens it in the system's file manager.
-
-A `.hlmod` file is a zip of one mod: its folder's contents at the top, or one folder holding them (`hello/mod.json`,
-`hello/files/...`). It needs a `mod.json`, a `files/` folder or a `text.json` at that top. The mod's id, its folder's
-name in `mods/`, is that one folder's name, else the file's name without `.hlmod`. A package with a path that would
-leave the mod's folder (`../`, `/`, `C:`, `\`) or an `api` newer than this Holyland's is refused whole. macOS's
-`__MACOSX/` and `.DS_Store` entries are left out. Make one with any zip tool:
-`cd mods && zip -r hello.hlmod hello`.
-
-Nothing in use changes while Holyland runs (a plugin stays loaded, sign pictures are read as they are needed), so
-(`port/platform/mods_install.cpp`, `port/include/port/mods_install.h`):
-
-- a new mod is unpacked to `mods/<id>/` at once (through `mods/.installing-<id>/`), on, and applied from the next start;
-- an update waits as `mods/.update-<id>/` and takes the old folder's place at the next start;
-- Remove writes `mods/<id>/.remove`, and the folder is deleted at the next start (Undo Remove takes the mark away).
-  Its settings stay in `settings.json`, should it come back.
-
-**Restart Holyland?** When the menu closes (F1, Esc, Start, or Back on the list) while changes to mods wait for the next
-start (a mod turned on or off, installed, updated or removed), the Mods tab asks first: Restart Now or Later. Later,
-or Back, closes the menu, and it is not asked again until the changes are others. Restart Now saves the settings and
-restarts (`port/include/port/game_restart.h`): under the launcher (`KF4_LAUNCHER=1`) the game exits with
-`PORT_EXIT_RESTART` (71) and the launcher starts it again; run any other way it starts itself again (on Linux by
-exec). Play since the last save is not kept, and the page says so.
-
-`port_mods_tidy` does the waiting changes at start, before the folder is read, and logs them (`[mods] hello updated`,
-`[mods] hello removed`). Tests: `mods_install_test` (tests/mods_install_test.cpp).
-
-## Installing from the mods site
-
-A mod's page on verdite.org has **Install**, a link to `holyland://install/<id>`. The system hands the link to the
-launcher, which hands it to the game; the game's Mods tab does the rest:
-
-1. The launcher puts the link in `<data folder>/mod-link.txt` (`port/include/port/mod_link_request.hpp`). If a game is
-   running (it holds a lock on `<data folder>/game.running` while it runs) the launcher exits; otherwise it starts the
-   game as it always does. A link waiting longer than ten minutes is dropped.
-2. The player menu looks for the file once a second, whether it is open or not (`port_player_ui_vblank`, from
-   `port_overlay_vblank`), once play has begun and the first-start setup is not showing (`port/ui/player_ui.cpp`,
-   `take_mod_link`), and opens the menu on the Mods tab with the link (`port/ui/mods_rows.cpp`):
-   **Getting hello from verdite.org**, with its progress under Cancel.
-3. On its own thread (`port/include/port/mod_link.hpp`) it fetches `https://verdite.org/mods/holyland/<id>/entry.json`
-   and `entry.json.sig`, checks the signature against the mod list key built in (`port/include/port/mod_list_key.h`:
-   Ed25519 over the entry's exact bytes, 128 hex digits and a line end, made by the site's `tools/mod-sync/sign.ts`),
-   checks the entry is a Holyland mod's (`game`, `id`, an `https://` download, its SHA-256 and size), downloads the
-   package to `<data folder>/mod-<id>.download` (`port/include/port/https.hpp`: libcurl on Linux, WinHTTP on
-   Windows), and checks its size, SHA-256, contents and that its one folder is the entry's `folder`.
-4. The package's page then shows as for a dropped `.hlmod`, with "From verdite.org, checked against its list of mods."
-   Install puts it in the mods folder; it is used from the next start. If anything fails the page says why, with
-   Try Again, Open the Mod's Page and Back. The download is removed once the page is left.
-
-The link is registered for the player at each start of a release (`launcher/platform.h`, `register_mod_links`):
-on Windows `HKEY_CURRENT_USER\Software\Classes\holyland` (the installer writes the same keys and removes them on
-uninstall: `packaging/windows/installer.iss`); on Linux `~/.local/share/applications/holyland-link.desktop`, pointing
-at the AppImage, made the handler with `xdg-mime`. The AppImage's own desktop entry names the link too, for tools that
-integrate AppImages. A developer's build registers nothing.
-
-**Testing an install link** without the site: a folder as the site (`<site>/<id>/entry.json` and `.sig`), signed with a
-key of your own, and the game pointed at it:
-
-```sh
-KF4_MODS_URL=file:///path/to/site KF4_MODS_KEY=<the key's public half, 64 hex digits> out/linux-clang/kf4 ...
-KF4_DATA_DIR=<the same data folder> out/launcher-linux/holyland holyland://install/hello   # or write mod-link.txt
-```
-
-The entry's `download.url` must then be a `file://` address. `KF4_OVERLAY_SHOT=shown@1500` pictures the page the
-link opened. Tests: `mod_link_test` (links, signed entries good and bad, the handover file, the lock).
+one wins; the log notes each overlap. A folder whose name starts with `.` or `_` is skipped: rename `kf4-retranslation` to
+`_kf4-retranslation` to turn it off. Tests: `mods_test`.
 
 ## What a mod can hold
 

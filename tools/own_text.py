@@ -10,15 +10,8 @@ The English is in the code. This finds it, so that every language's file can be 
     python3 tools/own_text.py merge fr a.json    the filled-in words written into port/text/fr.inc
     python3 tools/own_text.py tidy               every language's file rewritten in the words' order, unused ones out
 
-Where the words are found (SOURCES):
-- "shown" files: the player menu's, the setup's and the launcher's C++ and RML, whose text goes through RmlUi's
-  TranslateString (port/ui/player_ui.cpp, launcher/window.cpp): every string literal and RML text that reads as
-  words, less the ones NOT_WORDS names;
-- "marked" files: only the words in port_own_text("..."), own_text_in("...", ...), and OWN_WORD("..."); the
-  game patches (patches/) are marked files too, the lines they add.
-
-A word with a format's conversions (%d, %s) or that the code joins to other text with + in a "shown" file is
-translated whole only if the code asks for it (port_own_text on the format): `check` names any that is not.
+The words are found in port_own_text("..."), own_text_in("...", ...) and OWN_WORD("...") (MARKERS) in the code
+(MARKED_DIRS) and in the lines the game patches (patches/) add.
 """
 import json
 import os
@@ -29,21 +22,9 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 TEXT = os.path.join(ROOT, "port", "text")
 LANGUAGES = ("fr", "de", "it", "es", "ja")
 
-# (path, how its words are found): "shown" or "marked"
-SOURCES = []
 MARKED_DIRS = ["game", "port/include", "port/platform", "port/overlay", "port/sdk", "port/gs/vita"]
 
 MARKERS = ("port_own_text", "own_text_in", "OWN_WORD", "own_format", "port_own_format", "port_own_glyphs", "Smith_InfoWord")
-# calls whose literals are never shown to the player
-QUIET_CALLS = {"fprintf", "printf", "port_event", "getenv", "snprintf_path", "Log", "find_attribute", "tab_of",
-               "set_classes", "show_page", "take_action", "scroll_to_end", "field", "set_field", "GetElementById",
-               "SetAttribute", "GetAttribute", "SetClass", "IsClassSet", "LoadFontFace", "LoadDocument",
-               "LoadDocumentFromMemory", "port_settings_key", "strcmp", "strncmp", "fopen", "open_file",
-               "find_setting_row", "input_rml", "key_rml", "key_glyph_rml", "set_rml", "SetProperty", "RemoveProperty",
-               "Dispatch", "GetParameter", "SDL_SetHint", "SDL_GetHint", "cJSON_GetObjectItem",
-               "cJSON_AddStringToObject", "cJSON_AddBoolToObject", "cJSON_AddNumberToObject", "port_log"}
-
-NOT_WORDS_FILE = os.path.join(TEXT, "not_words.txt")
 
 
 def c_unescape(body):
@@ -192,45 +173,6 @@ def c_literals(source):
     return out
 
 
-def rml_texts(source):
-    """An RML document's text: what is between its tags (the title's too), trimmed"""
-    body = re.sub(r"<!--.*?-->", "", source, flags=re.S)
-    body = re.sub(r"<style>.*?</style>", "", body, flags=re.S)
-    out = []
-    for m in re.finditer(r">([^<]+)<", body):
-        text = " ".join(m.group(1).split())
-        text = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
-        if text:
-            out.append(Literal(text, body.count("\n", 0, m.start()) + 1, "", False, ""))
-    return out
-
-
-def not_words():
-    if not os.path.exists(NOT_WORDS_FILE):
-        return set()
-    out = set()
-    for raw in open(NOT_WORDS_FILE, encoding="utf-8"):
-        raw = raw.rstrip("\n")
-        if raw and not raw.startswith("#"):
-            out.add(c_unescape(raw))
-    return out
-
-
-def reads_as_words(text):
-    """A literal that a player could read: letters, and not code (RML, a key, an id, a file name, a format alone)"""
-    if not re.search(r"[A-Za-z]{2}", text):
-        return False
-    if re.search(r"[<>{}=]|&[a-z]+;", text):
-        return False
-    if re.fullmatch(r"[a-z0-9_.\-/:]+", text):  # an id, a key in settings.json, a file name, a path
-        return False
-    if re.fullmatch(r"[A-Za-z0-9_\-]+\.[a-z0-9]{1,5}", text):  # a file
-        return False
-    if re.fullmatch(r"(%[-+ 0-9.]*[a-z]+|[^A-Za-z])*", text):
-        return False
-    return True
-
-
 CONVERSION = re.compile(r"%[-+ #0]*[0-9*]*(\.[0-9*]+)?(hh|h|ll|l|z|j|t)?[diouxXeEfgGcsp%]")
 
 
@@ -239,45 +181,20 @@ def conversions(text):
 
 
 def marked_files():
-    shown = {p for p, _ in SOURCES}
     for d in MARKED_DIRS:
         for base, _, names in os.walk(os.path.join(ROOT, d)):
             for name in sorted(names):
                 if name.endswith((".c", ".cpp", ".h", ".hpp")):
-                    path = os.path.relpath(os.path.join(base, name), ROOT).replace(os.sep, "/")
-                    if path not in shown and not path.startswith(("launcher/tests/", "launcher/build/")):
-                        yield path
+                    yield os.path.relpath(os.path.join(base, name), ROOT).replace(os.sep, "/")
 
 
 def words(warnings=None):
     """{english: [where, ...]}, in the order found"""
     found = {}
-    skip = not_words()
 
     def add(text, where):
         found.setdefault(text, []).append(where)
 
-    for path, how in SOURCES:
-        full = os.path.join(ROOT, path)
-        source = open(full, encoding="utf-8").read()
-        lits = rml_texts(source) if path.endswith(".rml") else c_literals(source)
-        expanded = []
-        for lit in lits:  # (a raw string of RML: its text, as RmlUi reads it)
-            if lit.prefix == "R" or (path.endswith(".cpp") and re.search(r"<[a-z]+[ >]", lit.text)):
-                expanded += [Literal(t.text, lit.line + t.line - 1, "", False, "") for t in rml_texts(lit.text)]
-            else:
-                expanded.append(lit)
-        for lit in expanded:
-            where = "%s:%d" % (path, lit.line)
-            if lit.call in MARKERS:
-                add(lit.text, where)
-                continue
-            if lit.call in QUIET_CALLS or lit.text in skip or not reads_as_words(lit.text):
-                continue
-            add(lit.text, where)
-            if warnings is not None and (conversions(lit.text) or lit.joined):
-                warnings.append("%s: \"%s\" is %s: translated only as port_own_text(...) on the whole" % (
-                    where, c_escape(lit.text), "a format" if conversions(lit.text) else "joined to other text"))
     for path in marked_files():
         source = open(os.path.join(ROOT, path), encoding="utf-8", errors="replace").read()
         if not any(m + "(" in source for m in MARKERS):

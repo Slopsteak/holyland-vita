@@ -43,7 +43,7 @@ std::vector<unsigned short> ascii_codes(const char *text) {
 
 void words() {
     check("a translated word: Japanese", std::strcmp(own_text_in("Poison", DISC_LANGUAGE_JAPANESE), "毒") == 0);
-    check("a translated word: German", std::strcmp(own_text_in("Shield", DISC_LANGUAGE_GERMAN), "Schild") == 0);
+    check("a translated word: German", std::strcmp(own_text_in("Door", DISC_LANGUAGE_GERMAN), "Tür") == 0);
     const char *unknown = "Not a word of Holyland's";
     check("a word no table has: the English itself", own_text_in(unknown, DISC_LANGUAGE_FRENCH) == unknown);
     check("English: the English itself", own_text_in("Poison", DISC_LANGUAGE_ENGLISH) != nullptr &&
@@ -55,7 +55,7 @@ void words() {
 
 void formats() {
     check("a format filled in from the translation",
-          own_format(DISC_LANGUAGE_JAPANESE, "%s %.0f s", "毒", 3.0) == std::string("毒 3秒"));
+          own_format(DISC_LANGUAGE_GERMAN, "item %d", 3) == std::string("Gegenstand 3"));
     check("a format with no translation: the English's",
           own_format(DISC_LANGUAGE_FRENCH, "%d of %s (untranslated)", 2, "x") == "2 of x (untranslated)");
     std::string long_text(3000, 'a');
@@ -74,25 +74,25 @@ void game_font() {
     std::vector<unsigned short> unknown_letter = {ascii('C'), ascii('?')};
     check("a letter the font lacks, in the English too: '?'",
           glyphs("Cé", DISC_LANGUAGE_ENGLISH, OWN_TEXT_FONT_USA) == unknown_letter);
-    // あ: page 0's first kana (75); the full-width space (72); 毒 and 盾 page 0's cells 290 and 219 from 75
+    // あ: page 0's first kana (75); the full-width space (72); 毒 page 0's cell 290 from 75
     std::vector<unsigned short> japanese = {75, 72, 75 + 290};
     check("Japanese font: kana, the full-width space, kanji",
           glyphs("あ　毒", DISC_LANGUAGE_ENGLISH, OWN_TEXT_FONT_JAPANESE) == japanese);
-    std::vector<unsigned short> shield = {75 + 219};
+    std::vector<unsigned short> poison = {75 + 290};
     check("a translation the Japanese font can draw",
-          glyphs("Shield", DISC_LANGUAGE_JAPANESE, OWN_TEXT_FONT_JAPANESE) == shield);
+          glyphs("Poison", DISC_LANGUAGE_JAPANESE, OWN_TEXT_FONT_JAPANESE) == poison);
     check("a translation with a letter the font lacks: the English (麻痺: 麻 is not on the sheet)",
           glyphs("Paralysis", DISC_LANGUAGE_JAPANESE, OWN_TEXT_FONT_JAPANESE) == ascii_codes("Paralysis"));
     check("the European translation",
-          glyphs("Shield", DISC_LANGUAGE_FRENCH, OWN_TEXT_FONT_EUROPEAN) == ascii_codes("Bouclier"));
+          glyphs("Door", DISC_LANGUAGE_FRENCH, OWN_TEXT_FONT_EUROPEAN) == ascii_codes("Porte"));
 
     unsigned short out[4] = {1, 2, 3, 4};
     int n = own_glyphs_in("Bouclier", DISC_LANGUAGE_ENGLISH, OWN_TEXT_FONT_USA, out, 3);
     check("room for 3: two codes and the end", n == 2 && out[0] == ascii('B') && out[1] == ascii('o') && out[2] == 0xFFFF &&
                                                    out[3] == 4);
-    check("no room: nothing written", own_glyphs_in("Shield", DISC_LANGUAGE_FRENCH, OWN_TEXT_FONT_EUROPEAN, out, 0) == 0 &&
+    check("no room: nothing written", own_glyphs_in("Door", DISC_LANGUAGE_FRENCH, OWN_TEXT_FONT_EUROPEAN, out, 0) == 0 &&
                                           out[0] == ascii('B'));
-    check("no buffer: nothing", own_glyphs_in("Shield", DISC_LANGUAGE_FRENCH, OWN_TEXT_FONT_EUROPEAN, nullptr, 8) == 0);
+    check("no buffer: nothing", own_glyphs_in("Door", DISC_LANGUAGE_FRENCH, OWN_TEXT_FONT_EUROPEAN, nullptr, 8) == 0);
     n = own_glyphs_in(nullptr, DISC_LANGUAGE_FRENCH, OWN_TEXT_FONT_EUROPEAN, out, 4);
     check("no text: the end alone", n == 0 && out[0] == 0xFFFF);
     // a UTF-8 sequence cut short or a stray continuation byte: '?' each, never read past the end

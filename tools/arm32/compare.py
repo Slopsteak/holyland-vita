@@ -3,7 +3,7 @@
 
     KF4_DISC=<image> tools/arm32/compare.py --exe out/mac-nogs/kf4 [--maps 0,9,63] [--frames N] [--jobs N] [--only NAME]
 
-Runs every pad script in tests/ and every case of tools/motion_compare.py (or those --only names, comma-separated), and
+Runs every pad script in tests/ and every case of tools/motion_cases.py (or those --only names, comma-separated), and
 tests/newgame.pad taken to each map of --maps, headless with nothing drawn and a fixed clock, with the 64-bit program --exe here and with
 out/arm32-linux/kf4 in the container (tools/arm32/run.sh), and compares the logs: each vblank's events, the map, the
 player's place, heading and HP; and --stats' line for VU1: its cycles and a hash of every geometry packet it made for the
@@ -19,7 +19,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-import motion_compare  # noqa: E402
+import motion_cases  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, "out", "arm32-compare")
@@ -120,11 +120,11 @@ def main():
         if not only or name in only:
             frames = args.frames or max(3000, last_vblank(pad) + 300)
             runs.append((name, ["--input", os.path.relpath(pad, ROOT), "--frames", str(frames)], ""))
-    for case_name, case in motion_compare.CASES.items():
+    for case_name, case in motion_cases.CASES.items():
         name = case_name.replace(" ", "_")
         if not only or name in only:
             pad = os.path.join(OUT, name + ".pad")
-            motion_compare.write_pad(pad, case)
+            motion_cases.write_pad(pad, case)
             frames = args.frames or max(max(case["frames"]), last_vblank(pad)) + 300
             runs.append((name, ["--input", os.path.relpath(pad, ROOT), "--frames", str(frames)] + case["args"], case["fx"]))
     for number in [m for m in args.maps.split(",") if m]:

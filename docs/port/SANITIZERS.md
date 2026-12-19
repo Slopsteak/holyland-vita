@@ -7,21 +7,21 @@ fibers' stack switches, save states' raw copies).
 ## ASan + UBSan
 
 ```sh
-cmake --preset linux-clang -B out/linux-clang-asan -DKF4_SANITIZE=address,undefined
-cmake --build out/linux-clang-asan
+cmake --preset mac-tests -B out/asan -DKF4_SANITIZE=address,undefined
+cmake --build out/asan
 ```
 
-Known reports, not the port's (docs/port/PC_RENDERER.md): the decomp's calls through function pointers cast to
+Known reports, not the port's: the decomp's calls through function pointers cast to
 another type. (`SoundDriver_Remote`'s stack-buffer-underflow, its eight words read whatever the caller passed, is fixed
 since 2026-11-27: sound.h passes eight zeros after every call's own.)
 
 ## ThreadSanitizer
 
 ```sh
-cmake --preset linux-clang -B out/linux-clang-tsan -DKF4_SANITIZE=thread
-cmake --build out/linux-clang-tsan
+cmake --preset mac-tests -B out/tsan -DKF4_SANITIZE=thread
+cmake --build out/tsan
 TSAN_OPTIONS="suppressions=$PWD/tools/tsan.supp halt_on_error=0 second_deadlock_stack=1 report_signal_unsafe=0 log_path=/tmp/tsan" \
-  KF4_DATA_DIR=/tmp/kf4data setarch $(uname -m) -R out/linux-clang-tsan/kf4 --disc <image> --renderer pc --headless \
+  KF4_DATA_DIR=/tmp/kf4data setarch $(uname -m) -R out/tsan/kf4 --disc <image> --headless \
   --no-audio --saves none --input tests/newgame.pad --teleport 1900:9:0 --invincible --frame-rate 240 \
   --frames 2300 --dump-frames 2299 --dump-dir /tmp/kf4dump --stats
 ```

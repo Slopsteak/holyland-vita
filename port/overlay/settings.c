@@ -79,6 +79,7 @@
 #include "port/file_replace.h"
 #include "port/console.h"
 #include "port/extras.h"
+#include "port/session.h"
 #include "port/hands.h"
 #include "port/hud_fade.h"
 #include "port/controls.h"
@@ -917,7 +918,15 @@ static void write_controls(cJSON *controls) {
     put(controls, "bindings", bindings);
 }
 
+static void write_settings(void);
+
 void port_settings_save(void) {
+    if (!port_session_playing()) { /* (a replay leaves the settings it was recorded with as they are) */
+        write_settings();
+    }
+}
+
+static void write_settings(void) {
     const PortSettings *s = &port_settings;
     cJSON *display;
     cJSON *audio;

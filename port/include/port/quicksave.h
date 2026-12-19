@@ -83,6 +83,8 @@ void port_quick_request_save_file(const char *path);
 /* A quick load from a file (the history's: port/include/port/quick_history.h); path is copied. A file has no exact
    state beside it: the game loads its save image. */
 void port_quick_request_load_file(const char *path);
+/* (port/platform/session.c) the same, waiting for as long as the game cannot; a NULL path takes it back */
+void port_quick_request_session(int load, const char *path);
 /* A teleport (port/include/port/teleport.h): the game's image as it is now, with the map and the
    player's place changed, loaded as a made-up file is. patient: the command line's, which waits. */
 void port_quick_request_teleport(int map, const float position[3], float heading, const char *label, int patient);

@@ -171,6 +171,7 @@ add_library(kf4_port STATIC
     port/sdk/walk_keys.c
     port/sdk/libsdr.c
     port/platform/savestate.c
+    port/platform/session.c
     port/platform/quick_info.c
     port/platform/quick_history.c
     port/platform/quick_history_rules.c

@@ -197,6 +197,8 @@
                          sound follows the game's clock); replay from the same start: --clock,
                          --quick-load and the data folder (KF4_DATA_DIR, KF4_READ_SETTINGS=1);
                          tools/record_input.py records and replays so (tools/README.md)
+       --session FOLDER  play a recorded session again (port/include/port/session.h); with KF4_DATA_DIR at the
+                         folder and KF4_READ_SETTINGS=1 with the settings it was played with
        --state-save-at VBLANK[:SLOT|:FILE],...
                          save a state at these vblanks (port/platform/savestate.c)
        --state-load [VBLANK:]SLOT|FILE
@@ -259,6 +261,7 @@
 #include "port/savestate.h"
 #include "port/scene_depth.h"
 #include "port/quicksave.h"
+#include "port/session.h"
 #include "port/save_files.h"
 #include "port/card_import.h"
 #include "port/teleport.h"
@@ -347,7 +350,7 @@ static void usage(const char *program) {
             "          [--clock YYYY-MM-DDTHH:MM:SS] [--headless] [--no-gs] [--ps2-scanout] [--host-dir DIR]\n"
             "          [--dump-frames N,N,...] [--dump-dir DIR] [--stats]\n"
             "          [--audio-dump FILE] [--no-audio] [--saves DIR|none] [--import-card FILE] [--mods DIR|none]\n"
-            "          [--record-input FILE] [--state-save-at VBLANK[:SLOT|:FILE],...]\n"
+            "          [--record-input FILE] [--session FOLDER] [--state-save-at VBLANK[:SLOT|:FILE],...]\n"
             "          [--state-load [VBLANK:]SLOT|FILE] [--quick-save-at VBLANK[:SLOT|:FILE],...]\n"
             "          [--quick-load [VBLANK:]SLOT|FILE,...] [--widescreen[=SHAPE]] [--widescreen-hud-centred] [--fov N]\n"
             "          [--gs-capture-at VBLANK[:N],...] [--profile-at VBLANK:SECONDS:FILE] [--flash-recorder off|on|SECONDS[,HEIGHT]] [--myus-necklace] [--no-hit-jolt] [--auto-loot-gold] [--extended-stats] [--automap] [--automap-cheats] [--hands] [--show-fps] [--invincible] [--cinematic-camera] [--enemies-ignore] [--cheats LIST] [--fpu-round zero|nearest]\n"
@@ -893,6 +896,8 @@ static void parse_options(int argc, char **argv) {
             port_options.state_load = value;
         } else if (strcmp(option, "--quick-save-at") == 0) {
             port_options.quick_save_at = value;
+        } else if (strcmp(option, "--session") == 0) {
+            port_session_play(value);
         } else if (strcmp(option, "--quick-load") == 0) {
             port_options.quick_load = value;
         } else if (strcmp(option, "--cheats") == 0) {

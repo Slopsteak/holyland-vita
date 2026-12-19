@@ -6,6 +6,7 @@
 #include "port/console.h"
 #include "port/extras.h"
 #include "port/platform.h"
+#include "port/session.h"
 #include "port/settings.h"
 
 static int switches[PORT_EXTRA_ALL]; /* (written by the game's thread, read by the renderer's) */
@@ -58,6 +59,9 @@ void port_extras_start(void) {
 
 void port_extra_choose(PortExtra which, int on) {
     port_extra_set(which, on);
+    if (which == PORT_EXTRA_RECORD) {
+        port_session_record(on);
+    }
     if (which >= PORT_EXTRA_COUNT) {
         return; /* (for this run only: a recording is never started by itself) */
     }

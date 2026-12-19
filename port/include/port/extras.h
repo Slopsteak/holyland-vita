@@ -7,7 +7,8 @@
      in port/host.h, with which nothing is lost at all.)
    - One-hit kills: whatever the player's weapon hits dies, people apart.
    - Unseen: no enemy notices the player (port_enemies_ignore, port/cinematic.h).
-   - Record Performance (a Vita's, never kept): each vblank's times written to ux0:data/holyland/perf/ (port/gs/vita). */
+   - Record Session (a Vita's, never kept): the play from here on and each frame's times, to play it again on another
+     build (port/include/port/session.h). */
 #ifndef PORT_EXTRAS_H
 #define PORT_EXTRAS_H
 

@@ -1085,6 +1085,29 @@ below row 160.
   again.
 - The boot notice and the title are drawn by the game into the buffer it shows, so the first of those counts them.
 
+### Late for ever, and the rests (2026-12-19)
+
+A player's recording had most of its time at 30 pictures a second where the game kept its full speed. Two causes, found by
+playing one session again and again:
+
+- **The rests were long.** Two slow seconds stopped the pictures between for 5 s, and each try that failed doubled that, up to
+  30 s; four pictures late in 64 frames stopped them for 4 s. A late picture is now only left out, which is what lets the
+  screen catch up; 24 in 64 rest them, for 1 s. The slow rests are 2 s, up to 8. (`KF4_VITA_BETWEEN_OLD=1`: as before.)
+- **Late for ever.** After one long frame the game was late by its clock and ran without waiting for its vblanks, to catch up.
+  It cannot: the screen takes a picture a vblank and no more. So it did two vblanks at once, filled the screen's queue, and
+  waited 34 ms for a buffer in every second frame, for good, with three pictures queued (50 ms between a button and
+  the picture). The renderer now says how long it waited for the screen or the chip, and the game lets go of that much of its
+  lateness (`port_vita_screen_waited_us`, `port/platform/kernel.c`; `KF4_VITA_LATE=1`: not).
+
+| the same 26 s of play, map 96 | pictures a second | the slowest 5% of frames | waiting, ms a vblank |
+| --- | --- | --- | --- |
+| before | 47.0 | 52.5 ms | 4.8 |
+| short rests | 56.0 | 51.6 | 4.1 |
+| and lateness let go | 55.8 | 36.1 | 0.2 |
+
+`KF4_VITA_FLOW=FROM,TO` writes a timeline of the buffers between two of the game's vblanks into the log: each one drawn, queued,
+on the screen, waited for.
+
 ### Dots and stripes in the walls, and pictures between at 16:9 (2026-12-14)
 
 - **Two layers of the same triangles.** Some surfaces of the maps are two layers: the second is the same triangles with
@@ -1418,12 +1441,37 @@ music playing on. Nothing was left to read: log.txt is written again at each sta
   the player and left alone, with one line in the log.
 - Every 5 minutes it writes the memory left (`free memory after N minutes`), which a leak would show going down.
 
-### A performance recording (2026-12-15)
+### A recorded session (2026-12-19)
 
-The System menu's Extras page has **Record Performance** (on a Vita; never kept in settings.json, so each recording
-is started by hand; `KF4_EXTRAS=record` for a test). While it is on, the renderer writes a line for each frame shown into
-`ux0:data/holyland/perf/perf_<date>_<time>.csv`; it ends when it is turned off or the game is closed (the last half
-second may be lost then). The lines go into a ring on the renderer's thread and a low thread writes them twice a second.
+The System menu's Extras page has **Record Session** (never kept in settings.json, so each is started by hand). Turned on,
+the game waits for the menu to close, is quick saved into `ux0:data/holyland/sessions/<date>_<time>/` and loaded from
+there at once (the picture fades and comes back). From the first frame of play on it keeps what the pad sends, where the
+player is and each frame's times, until it is turned off or the game is closed (the last few seconds may be lost then).
+The player's quick saves and saves are not touched.
+
+`--session FOLDER` plays it again on any build: the same start, settings and random numbers, the same input at the same
+vblanks (the game counts its time in vblanks, however long each takes). The enemies' ways can still differ a little, so
+each game frame the player is put where they were then; the log says how often that was needed (`port/platform/session.c`).
+
+```sh
+VITA_IP=<address> tools/vita_session.py run --name before       # the last session on the Vita, with out/vita/kf4.vpk
+VITA_IP=<address> tools/vita_session.py run --name after        # ... and after a change
+tools/vita_session.py report after before                       # the two side by side, every 10 seconds of play
+```
+
+Sessions hold the player's save and settings: they are kept in `~/holyland-perf/sessions`, never in the repository.
+`KF4_SESSION_RECORD_AT=VBLANK` records a pad script's play, to test the recorder.
+
+For places nobody has played, `tools/vita_survey.py` puts the player at several places of each map, turns them right round
+at real speed and lists the maps and the views by speed; `--compare` sets it beside an earlier survey.
+
+### The times (perf.csv)
+
+While a session is recorded or `KF4_EXTRAS=record` is on, the renderer writes a line for each frame shown into the session's
+`perf.csv`, or `ux0:data/holyland/perf/perf_<date>_<time>.csv`. The lines go into a ring on the renderer's thread and a low
+thread writes them twice a second. A game frame can be two lines: sum them over the `vblank` column, as both tools do.
+(Before 2026-12-19 the frames shown early, `show_swapped`, had no line of their own: while the pictures between rested, whole
+stretches of up to 20 s were one line.)
 
 | column | what |
 |---|---|
@@ -1440,6 +1488,9 @@ second may be lost then). The lines go into a ring on the renderer's thread and 
 | between | pictures between shown (--frame-rate 60) |
 | size, mhz | the world's size (dynamic resolution: 0 whole) and the CPU's clock |
 | map, x, z, heading | where the player was |
+| vblank | the game's vblanks so far (a session's: from its start); 60 a second is full speed |
+| waited_ms | of dma_ms, waiting for the screen's buffers or the chip, not work |
+| rest | why no pictures between are made: 1 the game was slow, 2 the screen was behind |
 
 ### Crash dumps
 

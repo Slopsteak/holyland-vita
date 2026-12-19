@@ -64,6 +64,7 @@ extern "C" {
 #include "port/console.h"
 #include "../../platform/vita_movie.h"
 #include "port/extras.h"
+#include "port/session.h"
 #include "port/host.h"
 #include "port/signs.h"
 #include "port/interp_camera.h"
@@ -866,6 +867,46 @@ constexpr int PHYS_SPARE = SCREENS, PHYS_BETWEEN = SCREENS + 1, PHYS_COUNT = SCR
 std::atomic<int> on_screen[PHYS_COUNT];
 std::atomic<int> display_queued; // the buffers queued for the screen and not on it yet
 
+// KF4_VITA_FLOW=FROM,TO: between these vblanks of the game's, when each buffer is drawn, queued, put on the screen
+// and waited for, in the log at the run's end (buffers: 0 and up the game's, then the spare, then the pictures between)
+struct FlowLog {
+    struct Event {
+        uint32_t us, vblank;
+        const char *what;
+        int a, b;
+    };
+    static constexpr uint32_t MOST = 6000;
+    Event *events = nullptr;
+    std::atomic<uint32_t> used{0};
+    std::atomic<uint32_t> vblank{0};
+    uint32_t from = 0, to = 0;
+
+    void start() {
+        const char *range = getenv("KF4_VITA_FLOW");
+        if (range && sscanf(range, "%u,%u", &from, &to) == 2) {
+            events = new Event[MOST];
+            atexit([] { extern void flow_print(); flow_print(); });
+        }
+    }
+    void note(const char *what, int a = 0, int b = 0) {
+        const uint32_t v = vblank.load(std::memory_order_relaxed);
+        if (events && v >= from && v <= to) {
+            const uint32_t i = used.fetch_add(1);
+            if (i < MOST) {
+                events[i] = {uint32_t(now_us()), v, what, a, b};
+            }
+        }
+    }
+} flow;
+void flow_print() {
+    const uint32_t n = std::min(flow.used.load(), FlowLog::MOST);
+    for (uint32_t i = 0; i < n; i++) {
+        const FlowLog::Event &e = flow.events[i];
+        fprintf(stderr, "[flow] %8.2f ms (+%5.2f) vblank %u: %s %d %d\n", double(e.us - flow.events[0].us) / 1000.0,
+                i ? double(e.us - flow.events[i - 1].us) / 1000.0 : 0.0, e.vblank, e.what, e.a, e.b);
+    }
+}
+
 struct DisplayData {
     void *address;
     const volatile unsigned int *done; // null, or where the chip writes the number of the scene it has drawn
@@ -875,6 +916,7 @@ struct DisplayData {
     int size;                          // the size it was drawn at (SIZES)
     int world;                         // the size its world was drawn at
     int vblanks;                       // its time on the screen: 1 with pictures between, 2 while they rest
+    int phys;                          // its own index
     uint64_t queued_us;                // when it was handed to the chip's queue (the performance recording)
 };
 
@@ -1229,8 +1271,8 @@ void upscale(const uint8_t *pixels, int size, uint32_t *out, size_t out_stride) 
     }
 }
 
-// ---- The performance recording (the System menu's Extras: Record Performance; docs/port/VITA.md, "A performance
-// recording") -----------------------------------------------------------------------------------------------------
+// ---- The performance recording (the System menu's Extras: Record Session; docs/port/VITA.md, "The
+// times") ---------------------------------------------------------------------------------------------------------
 // While it is on, each vblank's line goes into ux0:data/holyland/perf/perf_<date>_<time>.csv: how long the vblank was,
 // what the game's thread, the DMA thread and the chip took, the draws, the uploads, the disc's reading, the size the
 // world was drawn at, the map and where the player stood and faced. The renderer's thread puts each into a ring; a
@@ -1240,7 +1282,7 @@ std::atomic<uint32_t> rec_screen_us{0}; // (the longest a picture took from the 
 
 struct RecLine {
     uint32_t us, vblank_us, game_us, dma_us, chip_us, screen_us, disc_us;
-    uint32_t draws, triangles, uploads, upload_kb, resets, between;
+    uint32_t draws, triangles, uploads, upload_kb, resets, between, vblank, waited_us, rest;
     uint8_t flipped, size, mhz_div4, pad;
     int16_t map;
     float x, z, heading;
@@ -1258,16 +1300,20 @@ int rec_writer(SceSize, void *) {
         sceKernelDelayThread(500000);
         const bool on = rec_on.load(std::memory_order_acquire) != 0;
         if (on && !f) {
+            const char *session = port_session_folder();
             sceIoMkdir(PORT_VITA_DATA "/perf", 0777);
             SceDateTime t;
             sceRtcGetCurrentClockLocalTime(&t);
             snprintf(path, sizeof(path), PORT_VITA_DATA "/perf/perf_%04d%02d%02d_%02d%02d%02d.csv", t.year, t.month, t.day,
                      t.hour, t.minute, t.second);
+            if (session) {
+                snprintf(path, sizeof(path), "%s/perf.csv", session);
+            }
             f = fopen(path, "w");
             if (f) {
                 fprintf(stderr, "[vita gs] recording the performance into %s\n", path);
                 fprintf(f, "ms,frame_ms,shown,game_ms,dma_ms,chip_ms,to_screen_ms,disc_ms,draws,triangles,uploads,new_texture_kb,resets,"
-                           "between,size,mhz,map,x,z,heading\n");
+                           "between,size,mhz,map,x,z,heading,vblank,waited_ms,rest\n");
                 rec_got.store(rec_put.load(std::memory_order_acquire), std::memory_order_relaxed);
             }
         }
@@ -1280,10 +1326,10 @@ int rec_writer(SceSize, void *) {
             }
             for (; got != put; got++) {
                 const RecLine &r = rec_ring[got % REC_RING];
-                fprintf(f, "%.1f,%.2f,%u,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%d,%.0f,%.0f,%.3f\n", r.us / 1000.0,
+                fprintf(f, "%.1f,%.2f,%u,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%d,%.0f,%.0f,%.3f,%u,%.2f,%u\n", r.us / 1000.0,
                         r.vblank_us / 1000.0, r.flipped, r.game_us / 1000.0, r.dma_us / 1000.0, r.chip_us / 1000.0,
                         r.screen_us / 1000.0, r.disc_us / 1000.0, r.draws, r.triangles, r.uploads, r.upload_kb, r.resets, r.between, r.size,
-                        r.mhz_div4 * 4u, r.map, r.x, r.z, r.heading);
+                        r.mhz_div4 * 4u, r.map, r.x, r.z, r.heading, r.vblank, r.waited_us / 1000.0, r.rest);
             }
             rec_got.store(got, std::memory_order_relaxed);
             if (!on) {
@@ -1343,6 +1389,7 @@ void display_callback(const void *data) {
         sceDisplayWaitVblankStart();
     }
     flip_pace.shown();
+    flow.note("on the screen, instead of", d->phys, d->before);
     if (d->before >= 0) {
         on_screen[d->before].fetch_sub(1);
         display_queued.fetch_sub(1);
@@ -1773,6 +1820,7 @@ public:
             abort();
         });
         renderer_for_handler = this;
+        flow.start();
         SceGxmInitializeParams init;
         memset(&init, 0, sizeof(init));
         // (with pictures between there are two buffers queued for each of the game's frames)
@@ -2111,6 +2159,8 @@ public:
         Stage stage(ST_VSYNC);
         uint64_t pmode = privileged[0];
         vblanks_++;
+        flow.vblank.store(uint32_t(vblanks_), std::memory_order_relaxed);
+        flow.note("vsync");
         if (dialog_wanted.load(std::memory_order_acquire) || dialog_backdrop_ != nullptr) {
             if (dialog_vblank()) {
                 return;
@@ -2231,7 +2281,8 @@ public:
             flips_held.store(vblanks_ + 8 < std::max(slow_until_, between_off_until_), std::memory_order_relaxed);
             between_vsync(slot, flipped);
         }
-        record_vblank(flipped);
+        record_vblank(flipped || rec_early_); // (shown before its vblank, show_swapped: a frame shown as well)
+        rec_early_ = false;
         water_unseen_now.store(water_unseen(), std::memory_order_relaxed); // (for the game: vita_gs_water_unseen)
         screens_[slot].drawn = false;
         screens_[slot].used = ++clock_;
@@ -4246,6 +4297,7 @@ private:
         shown_ = now;
         counts_.shown++;
         counts_.shown_early++;
+        rec_early_ = true;
     }
 
     void begin_scene(int slot) {
@@ -4270,6 +4322,7 @@ private:
                 SceGxmNotification n = {&notify_[prim_arena_], notify_want_[prim_arena_]};
                 sceGxmNotificationWait(&n); // (the scene that last read this memory is still being drawn)
                 counts_.us_arena_waits += now_us() - from;
+                screen_waited(now_us() - from);
             }
             if (between_reads_[prim_arena_]) {
                 // (and so may be the last picture between whose tape read it: the chip writes the pictures' numbers
@@ -4281,6 +4334,7 @@ private:
                     waited = true;
                 }
                 counts_.between_arena_waits += waited;
+                screen_waited(now_us() - from);
                 between_reads_[prim_arena_] = false;
             }
             arena_gen_[prim_arena_]++;
@@ -4324,6 +4378,7 @@ private:
             std::swap(sc.h, spare_.h);
             std::swap(sc.vw, spare_.vw);
             std::swap(sc.vx, spare_.vx);
+            flow.note("frame goes into the spare, left", sc.phys, spare_.phys);
             // (what the game's buffer held is copied in, for the pixels the frame leaves as they were: the first
             // row, the cracks between some meshes. The chip draws the copy only where nothing solid of the frame
             // covers it, which costs it nothing that shows in a run. KF4_VITA_BETWEEN_COPY=0, a test: without.)
@@ -4596,11 +4651,14 @@ private:
             Screen &sc = screens_[open_];
             if (on_display_phys_ != sc.phys && on_screen[sc.phys].load() > 0) {
                 const uint64_t from = now_us();
+                flow.note("waits for buffer", sc.phys);
                 for (int i = 0; i < 300 && on_screen[sc.phys].load() > 0; i++) { // (30 ms at most: never for good)
                     sceKernelDelayThread(100);
                 }
+                flow.note("waited for buffer", sc.phys);
                 counts_.between_waits++;
                 counts_.us_between_waits += now_us() - from;
+                screen_waited(now_us() - from);
             }
             sc.done_slot = uint32_t(prim_arena_);
             sc.done_serial = uint32_t(scene_serial_);
@@ -4614,6 +4672,7 @@ private:
         }
         const uint64_t end_from = now_us();
         checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene");
+        flow.note("scene ended", open_ < SCREENS ? screens_[open_].phys : -1);
         counts_.us_end_call[open_ < SCREENS ? 0 : 1] += now_us() - end_from;
         if (scene_time) {
             sceGxmFinish(context_);
@@ -4760,7 +4819,7 @@ private:
 
     // A vblank's line of the performance recording (rec_writer), while the Extras page's switch is on
     void record_vblank(bool flipped) {
-        const bool on = port_extra(PORT_EXTRA_RECORD) != 0;
+        const bool on = port_extra(PORT_EXTRA_RECORD) != 0 && !port_session_waiting();
         if (on != (rec_on.load(std::memory_order_relaxed) != 0)) {
             if (on && rec_thread < 0) {
                 rec_thread = sceKernelCreateThread("kf4-perf-record", rec_writer, 0xB0, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
@@ -4803,9 +4862,14 @@ private:
             r.x = xzh[0];
             r.z = xzh[1];
             r.heading = xzh[2];
+            int begun;
+            r.vblank = uint32_t(vblanks_ - port_session_base(&begun)); // (as a recorded session counts them)
+            r.waited_us = waited_us_;
+            r.rest = uint32_t(vblanks_ < slow_until_) + 2u * uint32_t(vblanks_ < between_off_until_);
             rec_put.fetch_add(1, std::memory_order_release);
         }
         rec_started_ = true;
+        waited_us_ = 0;
         if (!rec_.start) {
             rec_.start = now;
         }
@@ -6256,7 +6320,7 @@ private:
     // A buffer queued for the screen, after the one that is there
     void show(Screen &s) {
         if (!between_on_) {
-            DisplayData d = {s.pixels, nullptr, 0, -1, uint32_t(vblanks_), s.size, s.world, 2, now_us()};
+            DisplayData d = {s.pixels, nullptr, 0, -1, uint32_t(vblanks_), s.size, s.world, 2, s.phys, now_us()};
             sceGxmPadHeartbeat(&s.surface, s.sync);
             checked(sceGxmDisplayQueueAddEntry(screens_[shown_].sync, s.sync, &d), "sceGxmDisplayQueueAddEntry");
             return;
@@ -6266,20 +6330,23 @@ private:
         }
         // (the comment at on_screen: the queue's own sync objects are two that no scene has)
         DisplayData d = {s.pixels, s.done_any ? &notify_[s.done_slot] : nullptr, s.done_serial, on_display_phys_, uint32_t(vblanks_),
-                         s.size, s.world, between_active() ? 1 : 2, now_us()};
+                         s.size, s.world, between_active() ? 1 : 2, s.phys, now_us()};
         SceGxmSyncObject *from = flip_sync_[flips_ & 1], *to = flip_sync_[~flips_ & 1];
         flips_++;
         on_screen[s.phys].fetch_add(1);
         display_queued.fetch_add(1);
         sceGxmPadHeartbeat(&s.surface, to);
+        const uint64_t add_from = now_us();
         checked(sceGxmDisplayQueueAddEntry(from, to, &d), "sceGxmDisplayQueueAddEntry");
+        flow.note("queued, others queued", s.phys, display_queued.load() - 1);
+        screen_waited(now_us() - add_from); // (the queue full: the screen is behind)
         on_display_phys_ = s.phys;
     }
 
     // Each 60 vblanks, how long they took: when that is over 2.5% more than the PS2's twice in a row (the game is
-    // running slow), no picture between is drawn for the next 300 vblanks, so that they are never what holds the
+    // running slow), no picture between is drawn for the next 120 vblanks, so that they are never what holds the
     // game under its speed for long; then they are tried again, and a try that is slow again at once rests twice as
-    // long, up to half a minute. Once is not enough, and a vblank of over 100 ms counts as one of the PS2's: a map's
+    // long, up to 8 seconds. Once is not enough, and a vblank of over 100 ms counts as one of the PS2's: a map's
     // load or a mesh first seen is not the game running slow. (Not in a run that is not paced: --fast.)
     void between_pace() {
         const uint64_t now = now_us();
@@ -6303,13 +6370,13 @@ private:
             pace_was_active_ = active;
             if (slow && active) {
                 slow_until_ = vblanks_ + slow_rest_;
-                slow_rest_ = std::min<uint64_t>(slow_rest_ * 2, 1800);
+                slow_rest_ = std::min<uint64_t>(slow_rest_ * 2, between_old() ? 1800 : 480);
                 slow_tried_ = 0;
                 counts_.between_slow_windows++;
             } else if (slow) {
                 slow_until_ = std::max(slow_until_, vblanks_ + 120); // (without them: no use trying yet)
             } else if (active && ++slow_tried_ >= 3) {
-                slow_rest_ = 300; // (three seconds at speed with them)
+                slow_rest_ = between_old() ? 300 : 120; // (three seconds at speed with them)
             }
         }
         pace_sum_ = 0;
@@ -6320,6 +6387,11 @@ private:
     // (between_vsync) call. KF4_VITA_BETWEEN_ALWAYS=1, for tests: whatever those say.
     // Whether the renderer is made for pictures between: always, unless KF4_VITA_BETWEEN=0, so that the frame rate (the
     // title's Frame Rate, --frame-rate) can change as the game runs; at 30 no frame's draws are kept, and none is made
+    static bool between_old() {
+        static const bool old = getenv("KF4_VITA_BETWEEN_OLD") != nullptr;
+        return old;
+    }
+
     static bool between_ready() {
         static const bool ready = !getenv("KF4_VITA_BETWEEN") || atoi(getenv("KF4_VITA_BETWEEN")) != 0;
         return ready;
@@ -6369,8 +6441,8 @@ private:
         }
         // Not when the screen is behind: two buffers queued for it besides this vblank's own. The chip then takes
         // longer over a frame and its picture than the game's frame lasts, and each picture more would hold the
-        // game up. After four such in 64 frames, none for the next 240 vblanks: the game's own frames, evenly, and
-        // then another try.
+        // game up: none for this frame, which lets the screen catch up by one. After 24 such in 64 frames, none for
+        // the next 60 vblanks: the game's own frames, evenly, and then another try.
         static const bool always = getenv("KF4_VITA_BETWEEN_ALWAYS") != nullptr;
         between_frames_++;
         if (display_queued.load() - (flipped ? 1 : 0) >= 2 && !always) {
@@ -6379,8 +6451,8 @@ private:
                 between_behind_from_ = between_frames_;
                 between_behind_count_ = 0;
             }
-            if (++between_behind_count_ >= 4) {
-                between_off_until_ = vblanks_ + 240;
+            if (++between_behind_count_ >= (between_old() ? 4 : 24)) {
+                between_off_until_ = vblanks_ + (between_old() ? 240 : 60);
                 between_behind_count_ = 0;
                 counts_.between_rests++;
             }
@@ -6479,6 +6551,7 @@ private:
             sceGxmFinish(context_);
             counts_.us_gpu_idle2 += now_us() - again;
         }
+        flow.note("picture between drawn", sc.phys);
         counts_.between_drawn++;
         counts_.between_words += tape_.size();
         counts_.us_between += now_us() - t0;
@@ -8176,6 +8249,12 @@ private:
     const bool solid_ = !getenv("KF4_VITA_SOLID") || atoi(getenv("KF4_VITA_SOLID")) != 0; // (solid_of)
     // (pictures between: the comment at T_VERTEX)
     bool leaving_ = false; // (show_swapped)
+    void screen_waited(uint64_t us) {
+        waited_us_ += uint32_t(us);
+        __atomic_fetch_add(&port_vita_screen_waited_us, uint32_t(us), __ATOMIC_RELAXED);
+    }
+    uint32_t waited_us_ = 0; // (this thread's waits for the chip and the screen: the performance recording)
+    bool rec_early_ = false; // (a frame shown by show_swapped since the last vblank: the performance recording)
     bool between_on_ = false;
     uint64_t tex0_seen_[2] = {~uint64_t(0), ~uint64_t(0)};
     uint32_t movie_number_ = ~0u; // (movie_over: the replacement's picture last drawn, and where)
@@ -8194,7 +8273,7 @@ private:
     int between_ready_ = -1;          // the picture (between_'s index) drawn at the last vblank, to be shown at this one
     int between_last_ = 0;
     uint64_t between_frames_ = 0, between_off_until_ = 0, between_behind_from_ = 0; // (in moving frames)
-    uint64_t pace_last_ = 0, pace_sum_ = 0, slow_until_ = 0, slow_rest_ = 300;
+    uint64_t pace_last_ = 0, pace_sum_ = 0, slow_until_ = 0, slow_rest_ = 120;
     uint32_t slow_tried_ = 0;
     bool pace_was_active_ = true, pace_was_slow_ = false;
     bool tape_live_ = false;          // the frame's draws are kept (said at its first scene)

@@ -26,6 +26,10 @@ int port_mouse_turning(void);
 unsigned int port_controls_run_held(unsigned int held, unsigned int action_bit);
 int port_controls_run_state(void); /* running (1) or not (0); -1 under a pad script */
 
+/* A recorded session's pad script (port/include/port/session.h): 1 when the file could be made */
+int port_pad_record_start(const char *path);
+void port_pad_record_stop(void);
+
 /* ---- Recording and replaying the PC's controls (port/sdk/libpad.c, --record-input and --input) ---- */
 int port_pad_script_run(void);                      /* the script's run= at this vblank; -1 none */
 int port_pad_replay_look(float *yaw, float *pitch); /* the recorded turn of this call (1) or none (0); -1 no turns */

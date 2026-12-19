@@ -44,6 +44,7 @@
 #include "port/profile_run.h"
 #include "port/savestate.h"
 #include "port/quicksave.h"
+#include "port/session.h"
 #include "port/teleport.h"
 #include "port/render.h"
 #include "port/zones.h"
@@ -505,6 +506,22 @@ static void vblank_start(void) {
         }
         double due = pace_start_wall + host_seconds(game_s);
 
+#ifdef __vita__
+        /* Late, and the renderer has waited for the screen (its buffers all shown or queued): the screen still had
+           pictures to show, so nothing is made up by hurrying. The game then ran flat out for ever, two vblanks at once
+           and 34 ms of waiting, with three pictures queued: as much of its lateness as was waited for is let go.
+           (docs/port/VITA.md, "Late for ever") */
+        {
+            double waited = (double)__atomic_exchange_n(&port_vita_screen_waited_us, 0, __ATOMIC_RELAXED) / 1e6;
+
+            if (now > due && waited > 0.0 && port_vita_lets_go()) {
+                double off = now - due < waited ? now - due : waited;
+
+                pace_start_wall += off;
+                due += off;
+            }
+        }
+#endif
         if (now - due > 0.25) {
             /* the host fell behind (a breakpoint, a slow load): start counting again from here */
             pace_start_wall = now - host_seconds(game_s);
@@ -545,6 +562,7 @@ static void vblank_start(void) {
     port_host_float_end(mode);
     port_teleport_vblank();
     port_quick_vblank();
+    port_session_vblank();
     /* the settings overlay can hold the game while it is open: EE time stands still, and the pacing
        starts again from here. A save state asked for meanwhile is taken below, at once. */
     /* the renderer's pipelines made ahead (docs/port/RENDERER.md, "Pipelines made ahead"): when play starts (the

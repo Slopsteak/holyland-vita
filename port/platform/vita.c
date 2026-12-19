@@ -308,6 +308,17 @@ static void profile_vblank_passed(void) { /* KF4_PROFILE_FROM=N: from that vblan
    thread are at every 0.1 ms, and the end of the run prints each part's share and its ms a vblank. */
 volatile unsigned char port_stage_dma, port_stage_game;
 int port_hud;
+uint32_t port_vita_screen_waited_us;
+
+int port_vita_lets_go(void) {
+    static int lets = -1;
+
+    if (lets < 0) {
+        lets = getenv("KF4_VITA_LATE") == NULL;
+    }
+    return lets;
+}
+
 volatile uint32_t port_hud_game_idle_us, port_hud_dma_work_us;
 
 uint32_t port_hud_us(void) {

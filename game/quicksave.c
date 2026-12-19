@@ -43,6 +43,7 @@
 #include "port/hands.h"
 #include "port/mod_api.h"
 #include "port/quicksave.h"
+#include "port/session.h"
 #include "port/teleport.h"
 #include "port/update_offer.h"
 
@@ -682,6 +683,8 @@ void Quick_PollGame(void) {
     Cheat_Poll(); /* the debug cheats (game/cheats.c) */
     Automap_Poll(); /* the automap mod (game/automap.c) */
     Hands_Poll(); /* the hands mod (game/hands.c) */
+    port_session_frame(map_slots[current_map_slot & 1].tag, (float *)&player_state.position,
+                       (float *)&player_state.rotation);
 
     if (wanted == PORT_QUICK_SAVE) {
         quick_save();

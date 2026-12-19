@@ -21,6 +21,9 @@ extern volatile uint32_t port_vita_flips;
 /* Counted at each of the game's pad reads and each scene drawn: a game that reads the pad and draws nothing waits for the
    player (paused), and is no freeze */
 extern volatile uint32_t port_vita_pad_reads, port_vita_scenes;
+/* the renderer's waits for the screen's buffers and the chip since the game's last vblank (port/platform/kernel.c) */
+extern uint32_t port_vita_screen_waited_us;
+int port_vita_lets_go(void); /* 0 with KF4_VITA_LATE=1, a test: late for ever, as it was */
 
 /* The CPU's clock now: a plugin (PSVshell) can change it while the program runs */
 int port_vita_mhz(void);

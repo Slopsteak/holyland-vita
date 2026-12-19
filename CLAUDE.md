@@ -25,6 +25,8 @@ ctest --test-dir out/mac-tests -j8                      # the unit tests (names:
 - `docs/port/VITA.md` is the port's own document: building, running, the renderer, timings, how to look into things.
 - A test's options go in `run.txt` (the scripts write it); the player's own are `args.txt`. When runs are over:
   `tools/vita_run.sh --quit`.
+- Speed: `tools/vita_session.py` plays the player's recorded session again on a build; `tools/vita_survey.py` measures every
+  map, place and heading.
 - `tools/vita_tour.py` pictures every map on the Vita beside a computer's pictures. That side needs a PC build from `main`
   (`--exe`): the one here draws nothing. `tools/vita_dump.py` reads crash dumps.
 - 32-bit ARM Linux in a container (`tools/arm32/run.sh`, the `arm32-linux` preset; `tools/arm32/compare.py` against

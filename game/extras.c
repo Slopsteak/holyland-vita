@@ -56,10 +56,10 @@ static const struct {
     {PORT_EXTRA_INVINCIBILITY, "Invincibility", {"You still take damage,", "but never drop below", "1 HP."}},
     {PORT_EXTRA_ONE_HIT_KILLS, "One-Hit Kills", {"Any weapon kills an", "enemy in one hit.", ""}},
     {PORT_EXTRA_UNSEEN, "Unseen by Enemies", {"Enemies go about their", "ways and never notice", "you."}},
-    {PORT_EXTRA_RECORD, "Record Performance", {"Writes each frame's", "times to a file, to", "find slowdowns."}},
+    {PORT_EXTRA_RECORD, "Record Session", {"Keeps what you do, so a", "new version can be", "timed on the same play."}},
 };
 
-/* the rows on the page: Record Performance only where there is a recorder (the Vita's renderer) */
+/* the rows on the page: Record Session only where there is a recorder (the Vita's renderer) */
 static int row_count(void) {
 #ifdef __vita__
     return PORT_EXTRA_ALL;

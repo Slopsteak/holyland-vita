@@ -55,6 +55,7 @@
 #endif
 #include "port/quicksave.h"
 #include "port/savestate.h"
+#include "port/session.h"
 #include "port/hands.h"
 #include "port/cinematic.h"
 
@@ -105,6 +106,7 @@ typedef struct {
 
 static ScriptLine *script;
 static int script_lines;
+static int script_sorted = 1; /* each line begins no earlier than the one before */
 
 /* A recording's mouse turns and PC keys (look and event lines), in their order */
 #define REPLAY_LOOK 0
@@ -129,6 +131,19 @@ static FILE *record_file;
 static PadInput record_run;
 static uint64_t record_first;
 static uint64_t record_count;
+static int record_session; /* a session's (port/include/port/session.h): no write is waited for at every line */
+
+/* The vblank as a recording counts them: from the session's start, or the program's */
+static uint64_t recorded_vblank(void) {
+    int begun;
+
+    return port_vblank_count() - port_session_base(&begun);
+}
+
+/* ... and as a pad script's lines are read */
+static uint64_t script_vblank(void) {
+    return port_session_playing() ? recorded_vblank() : port_vblank_count();
+}
 
 static void record_flush(void) {
     size_t i;
@@ -156,7 +171,9 @@ static void record_flush(void) {
         fprintf(record_file, " run=%d", record_run.run);
     }
     fprintf(record_file, " %llu\n", (unsigned long long)record_count);
-    fflush(record_file); /* (a crash keeps what was played) */
+    if (!record_session) {
+        fflush(record_file); /* (a crash keeps what was played) */
+    }
     record_count = 0;
 }
 
@@ -166,6 +183,20 @@ static void record_close(void) {
         fclose(record_file);
         record_file = NULL;
     }
+}
+
+int port_pad_record_start(const char *path) {
+    if (record_file != NULL || (record_file = fopen(path, "w")) == NULL) {
+        return 0;
+    }
+    setvbuf(record_file, NULL, _IOFBF, 0x4000);
+    record_session = 1;
+    record_count = 0;
+    return 1;
+}
+
+void port_pad_record_stop(void) {
+    record_close();
 }
 
 /* Once a vblank: what the game reads until the next one. The pad is read again within a vblank while the game
@@ -371,19 +402,41 @@ static void load_script(const char *path) {
                 PORT_FATAL("out of memory for the pad script");
             }
         }
+        script_sorted = script_sorted && (script_lines == 0 || script[script_lines - 1].first <= line.first);
         script[script_lines++] = line;
     }
     fclose(file);
 }
 
-static PadInput script_input(uint64_t vblank) {
+/* The lines that may still cover a vblank: those before `from` ended before it (a long recording's lines, one
+   for nearly every vblank, are not all read at each) */
+static PadInput script_input(void) {
+    static int from;
+    static uint64_t from_vblank;
+    uint64_t vblank = script_vblank();
     PadInput input;
     int i;
 
     memset(&input, 0, sizeof(input));
     input.axis[0] = input.axis[1] = input.axis[2] = input.axis[3] = 0x80;
     input.twin = input.run = -1;
-    for (i = 0; i < script_lines; i++) {
+    if (port_session_playing()) {
+        int begun;
+
+        port_session_base(&begun);
+        if (!begun) { /* (its load, on the title: the notice that there is nowhere to save) */
+            input.buttons = vblank >= 100 && vblank < 104 ? BUTTON_CROSS : 0;
+            return input;
+        }
+    }
+    if (vblank < from_vblank) {
+        from = 0;
+    }
+    from_vblank = vblank;
+    while (from < script_lines && script[from].first + script[from].count <= vblank) {
+        from++;
+    }
+    for (i = from; i < script_lines && (!script_sorted || script[i].first <= vblank); i++) {
         const ScriptLine *line = &script[i];
         int axis;
 
@@ -408,11 +461,11 @@ static PadInput script_input(uint64_t vblank) {
 
 /* ---- What a recording hands the PC's controls (port/include/port/controls.h) ------------------- */
 int port_pad_script_run(void) {
-    return port_options.input ? script_input(port_vblank_count()).run : -1;
+    return port_options.input ? script_input().run : -1;
 }
 
 int port_pad_replay_look(float *yaw, float *pitch) {
-    uint64_t vblank = port_vblank_count();
+    uint64_t vblank = script_vblank();
     static int warned;
 
     *yaw = *pitch = 0.0f;
@@ -438,13 +491,13 @@ int port_pad_replay_look(float *yaw, float *pitch) {
 
 void port_pad_record_look(float yaw, float pitch) {
     if (record_file != NULL) {
-        fprintf(record_file, "%llu look %a %a\n", (unsigned long long)port_vblank_count(), (double)yaw, (double)pitch);
+        fprintf(record_file, "%llu look %a %a\n", (unsigned long long)recorded_vblank(), (double)yaw, (double)pitch);
     }
 }
 
 void port_pad_record_event(const char *name, int slot) {
     if (record_file != NULL) {
-        fprintf(record_file, "%llu event %s %d\n", (unsigned long long)port_vblank_count(), name, slot);
+        fprintf(record_file, "%llu event %s %d\n", (unsigned long long)recorded_vblank(), name, slot);
     }
 }
 
@@ -457,8 +510,13 @@ void port_pad_record_note(const char *note) {
 
 /* At each poll: the recording's PC keys up to this vblank */
 static void replay_events(void) {
-    uint64_t vblank = port_vblank_count();
+    uint64_t vblank = script_vblank();
+    int begun;
 
+    port_session_base(&begun);
+    if (port_session_playing() && !begun) {
+        return;
+    }
     while (event_next < event_count && events[event_next].vblank <= vblank) {
         const ReplayItem *item = &events[event_next++];
 
@@ -629,11 +687,11 @@ static void vita_read(void) {
 /* (--record-input) at each poll: what the game reads until the next */
 static void record_poll(void) {
     if (record_file != NULL) {
-        PadInput recorded = live;
+        PadInput recorded = port_options.input != NULL ? script_input() : live;
 
         recorded.twin = port_twin_stick_on();
         recorded.run = port_controls_run_state();
-        record_vblank(&recorded, port_vblank_count());
+        record_vblank(&recorded, recorded_vblank());
     }
 }
 
@@ -725,7 +783,7 @@ void port_pad_poll(void) {
 
     if (port_options.input) {
         replay_events();
-        port_twin_stick_replayed(script_input(port_vblank_count()).twin);
+        port_twin_stick_replayed(script_input().twin);
         menu_pointer_script(port_vblank_count());
     }
 #ifdef KF4_HAVE_SDL
@@ -798,7 +856,7 @@ int scePadRead(int port, int slot, void *data) {
         out[0] = 0xFF;
         return 0;
     }
-    input = port_options.input ? script_input(port_vblank_count()) : live;
+    input = port_options.input ? script_input() : live;
     held = ~input.buttons & 0xFFFF; /* the pad sends a pressed button as 0 */
     out[0] = 0;
     out[1] = !analog ? 0x41 : pressure ? 0x79 : 0x73;

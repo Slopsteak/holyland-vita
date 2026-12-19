@@ -4,6 +4,8 @@
 |---|---|
 | `vita_run.sh` | a run on a Vita (`VITA_IP`): the program sent, its options, its log (docs/port/VITA.md) |
 | `vita_emu.sh` | the same in Vita3K |
+| `vita_session.py` | plays a session recorded on the Vita again there, and sets builds' times side by side |
+| `vita_survey.py` | the speed on the Vita at several places of every map, all the way round |
 | `vita_tour.py` | every map pictured on the Vita beside a computer's picture of it (a PC build from `main`, `--exe`) |
 | `vita_dump.py` | a crash dump: what stopped, and where |
 | `vita_profile.py` | the profiles and recordings the Vita writes, read |

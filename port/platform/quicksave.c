@@ -54,6 +54,7 @@
 #include "port/quicksave.h"
 #include "port/own_text.h"
 #include "port/savestate.h"
+#include "port/session.h"
 #include "port/settings.h"
 
 #define QUICK_MAGIC "KF4QUICK"
@@ -339,6 +340,17 @@ void port_quick_request_load_file(const char *path) {
     ask(PORT_QUICK_LOAD, -1, kept, 0);
 }
 
+void port_quick_request_session(int load, const char *path) {
+    static char kept[1100];
+
+    snprintf(kept, sizeof(kept), "%s", path != NULL ? path : "");
+    if (path == NULL) {
+        request.kind = PORT_QUICK_NONE;
+    } else {
+        ask(load ? PORT_QUICK_LOAD : PORT_QUICK_SAVE, -1, kept, 1);
+    }
+}
+
 void port_quick_request_teleport(int map, const float position[3], float heading, const char *label, int patient) {
     request.map = map;
     memcpy(request.position, position, sizeof(request.position));
@@ -589,6 +601,7 @@ void port_quick_placed(const PortQuickInfo *now) {
                now->position[0], now->position[1], now->position[2], now->rotation[1], now->rotation[0], now->hp,
                now->mp, exact ? " (as saved)" : near ? " (a step from where it was saved)" : " (not where it was saved)");
     port_gs_interp_cut_reset();
+    port_session_placed(); /* (a recorded session starts here) */
     if (near) {
         set_message(OWN_WORD("loaded: map %02X, level %d, HP %d/%d"), now->map_tag, now->level, now->hp, now->hp_max);
     } else {

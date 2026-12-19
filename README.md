@@ -1,3 +1,8 @@
+<h1 align="center">🚧 IN DEVELOPMENT, NOT READY!!!111 🚧</h1>
+
+> [!CAUTION]
+> **IN DEVELOPMENT, NOT READY!!!111** This is an unfinished PS Vita port of Holyland. There is no release to download.
+
 <p align="center">
   <img width="700" alt="Holyland logo" src="port/ui/art/holyland.png" />
 </p>

@@ -20,6 +20,7 @@
 
 extern "C" {
 #include "port/gs_capture_format.h"
+#include "port/stage.h"
 }
 
 RdStats rd_stats;
@@ -886,6 +887,7 @@ static RdMesh mesh_from_block(const uint8_t *bytes, uint32_t qwords, uint32_t ke
         }
         return it->second.mesh->id;
     }
+    PortGameStage parsing(GST_PARSE);
     auto mesh = std::make_shared<RdMeshData>();
     mesh->key = key;
     mesh->gen = want;
@@ -936,6 +938,7 @@ extern "C" RdMesh rd_mesh_from_block(const void *block, uint32_t qwords, uint32_
 
 extern "C" int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t key, RdVertexFormat fmt, RdMesh *meshes,
                                      uint32_t *program) {
+    PortGameStage finding(GST_LISTS);
     const uint8_t *block = static_cast<const uint8_t *>(first);
 #ifdef __vita__
     static const bool lists = !getenv("KF4_ND_LISTS") || atoi(getenv("KF4_ND_LISTS")) != 0;

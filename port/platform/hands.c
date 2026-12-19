@@ -14,6 +14,9 @@
 #endif
 
 #include "cJSON.h"
+#ifdef __vita__
+#include "port/vita.h"
+#endif
 #include "port/file_replace.h"
 #include "port/console.h"
 #include "port/hands.h"
@@ -233,6 +236,16 @@ static int write_hands(const char *name) {
     }
     folder(dir, sizeof(dir));
     snprintf(path, sizeof(path), "%s/%s", dir, name);
+#ifdef __vita__
+    {
+        char *copy = strdup(line);
+
+        if (copy != NULL && port_vita_write_later(path, copy, strlen(copy))) {
+            return 1;
+        }
+        free(copy);
+    }
+#endif
     snprintf(temp, sizeof(temp), "%s.part", path);
     file = fopen(temp, "w");
     ok = file != NULL && fputs(line, file) >= 0;
@@ -257,6 +270,9 @@ static int read_file(const char *sub, const char *name) {
     int ok;
 
     snprintf(path, sizeof(path), "%s/%s/%s", port_data_dir(), sub, name);
+#ifdef __vita__
+    port_vita_card_finish(60000); /* (one still to be written) */
+#endif
     file = fopen(path, "r");
     if (file == NULL) {
         return 0;

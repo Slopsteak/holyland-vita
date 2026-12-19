@@ -1406,10 +1406,10 @@ index 7e713c82bf342d08c684c940eee9f846d35a9fce..c273360f77d9fd746c04ece28dbc0f63
  
  #endif
 diff --git a/src/game/gfx/packet_buffer.c b/src/game/gfx/packet_buffer.c
-index dcf2a52beaaf10c4a77004b85984e517627efa29..cff45121d8a471d9c3afc263a42d7b3fce6cb593 100644
+index dcf2a52beaaf10c4a77004b85984e517627efa29..9c3d18e4bb971c4d95e727ef7fc7aecf2575e44e 100644
 --- a/src/game/gfx/packet_buffer.c
 +++ b/src/game/gfx/packet_buffer.c
-@@ -3,26 +3,26 @@
+@@ -3,26 +3,27 @@
  #include "common.h"
  #include <eeregs.h>
  #include <libdma.h>
@@ -1417,6 +1417,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..cff45121d8a471d9c3afc263a42d7b3f
  #include "gfx/gs.h"
  #include "gfx/packet.h"
 +#include <string.h>
++#include "port/platform.h" /* [port] port_dmac_wait */
  
  /* sends a packet to VIF1 and waits for the transfer to end */
  #define SEND_TO_VIF1(packet)                    \
@@ -1440,7 +1441,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..cff45121d8a471d9c3afc263a42d7b3f
  extern char packet_overflow_message[];   /* a line of 70 '!', printed when a packet overruns the buffer */
  extern u32 *gs_register_list;       /* the register list being built, NULL: none */
  extern int gs_register_count;       /* registers in it */
-@@ -47,7 +47,7 @@ static int gs_send_pending[2];       /* 0x447028 [0] set while the GS reads a bu
+@@ -47,7 +48,7 @@ static int gs_send_pending[2];       /* 0x447028 [0] set while the GS reads a bu
  static void *packet_buffer[2];        /* 0x447030 start of each buffer */
  static void *packet_next;             /* 0x447038 next free quadword */
  static int packet_overflowed;        /* 0x44703C the buffer overflowed: everything after goes to its start */
@@ -1449,7 +1450,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..cff45121d8a471d9c3afc263a42d7b3f
  static int spare_area_size;          /* 0x447044 its size */
  
  /* Lays out the largest packet buffers and uploads the VU1 microprograms. */
-@@ -93,7 +93,7 @@ void Packet_AppendToChain(u32 *packet, u32 *packet_end) {
+@@ -93,7 +94,7 @@ void Packet_AppendToChain(u32 *packet, u32 *packet_end) {
      packet_head = &packet_chain_head[packet_fill_index];
      packet_tail = &packet_chain_tail[packet_fill_index];
      if (packet_overflowed == 0) {
@@ -1458,7 +1459,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..cff45121d8a471d9c3afc263a42d7b3f
              puts(packet_overflow_message);
              while (1) {
              }
-@@ -101,7 +101,7 @@ void Packet_AppendToChain(u32 *packet, u32 *packet_end) {
+@@ -101,7 +102,7 @@ void Packet_AppendToChain(u32 *packet, u32 *packet_end) {
              if (*packet_head != 0) {
                  DmaTag *tail_tag = *packet_tail;
                  tail_tag->id_and_qwc = 0x20000000;
@@ -1467,7 +1468,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..cff45121d8a471d9c3afc263a42d7b3f
                  tail_tag->unk0C = tail_tag->unk08 = 0;
              } else {
                  *packet_head = packet;
-@@ -122,7 +122,7 @@ void Packet_SendChain(void) {
+@@ -122,7 +123,7 @@ void Packet_SendChain(void) {
          if (packet_overflowed == 0) {
              gs_send_pending[0] = 1;
              Packet_BeginGsRegisters();
@@ -1476,7 +1477,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..cff45121d8a471d9c3afc263a42d7b3f
              Packet_EndGsRegisters();
              end_tag = packet_chain_tail[packet_fill_index];
              end_tag->id_and_qwc = 0x70000000;
-@@ -136,8 +136,14 @@ void Packet_SendChain(void) {
+@@ -136,8 +137,14 @@ void Packet_SendChain(void) {
              FlushCache(0);
              *D1_QWC = 0;
              *D1_MADR = 0;
@@ -1492,7 +1493,19 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..cff45121d8a471d9c3afc263a42d7b3f
          }
      }
  }
-@@ -157,7 +163,7 @@ void Packet_WaitForSend(void) {
+@@ -146,9 +153,11 @@ void Packet_SendChain(void) {
+ void Packet_WaitForSend(void) {
+     if (gs_send_pending[0] != 0) {
+         gs_send_pending[0] = 0;
++        port_dmac_wait(1); /* [port] a wait that sleeps now and then, and is counted as one */
+         do {
+         } while (*D1_CHCR & D_CHCR_STR);
+         sceGsSyncPath(0, 0);
++        port_dmac_wait_finish(); /* [port] */
+         do {
+         } while ((*GS_CSR & 2) == 0);
+     }
+@@ -157,7 +166,7 @@ void Packet_WaitForSend(void) {
  /* Lays out the packet buffers in the packet area for the given size (0 = largest). */
  void Packet_LayOutBuffers(int size_index) {
      u32 size;
@@ -1501,7 +1514,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..cff45121d8a471d9c3afc263a42d7b3f
      int half;
  
      packet_fill_index = 0;
-@@ -218,8 +224,8 @@ u32 *Packet_Alloc(int quadwords) {
+@@ -218,8 +227,8 @@ u32 *Packet_Alloc(int quadwords) {
  }
  
  /* Returns the spare area's address and size. */

@@ -60,6 +60,9 @@ void gsn_vram_write(uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t bw, uint3
    each, into out; each of in written as gsn_vram_write would */
 void gsn_vram_read_row(const uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y,
                        uint32_t count, uint32_t *out);
+/* A row of an indexed format from its start, a byte an index (gsn_vram_read_row's values) */
+void gsn_vram_read_indices(const uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t y, uint32_t count,
+                           uint8_t *out);
 void gsn_vram_write_row(uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y,
                         uint32_t count, const uint32_t *in);
 
@@ -90,6 +93,11 @@ void gsn_upload_begin(GsnUpload *u, uint64_t bitbltbuf, uint64_t trxpos, uint64_
    when no pixel was written. (A transfer that wraps at 4 MB reports 0..511.) */
 int gsn_upload_data(GsnUpload *u, uint8_t *vram, const void *data, size_t bytes, uint32_t *page_lo,
                     uint32_t *page_hi);
+
+/* A whole host->local transfer, its data at hand: VRAM as gsn_upload_begin and gsn_upload_data leave it, but only in
+   the blocks whose bit is set in `blocks` (16384 bits; NULL: all) */
+void gsn_vram_write_blocks(uint8_t *vram, uint64_t bitbltbuf, uint64_t trxpos, uint64_t trxreg, const void *data,
+                           size_t bytes, const uint32_t *blocks);
 
 /* A local->local transfer (TRXDIR 2), pixel by pixel in the order TRXPOS's DIR asks for (bit 0:
    rows from the bottom up; bit 1: each row from right to left), which is what makes an overlapping

@@ -1,6 +1,7 @@
 // Texture uploads known by where they come from (known_uploads.h).
 #include "known_uploads.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -100,24 +101,28 @@ bool KnownUploads::same_bytes(Block &b, std::span<const uint8_t> data) {
     // A Vita compares the 10 MB a frame of a full map far too slowly to do it at each send (a third of a frame's
     // time; even a few bytes at 64 places of each block cost a tenth, in cache misses). The game builds its upload
     // packets once, when a texture table is loaded, so there a block is looked at once in 128 names (about a frame
-    // at a full map): 16 bytes at each of 16 places spread over it, and the whole of it every 64th look (every 16th
-    // cost map 9 1.5 ms a vblank on the thread that paces it: 230 KB compared). A change to a texture's pixels is seen
-    // up to a frame late where a place has it, two seconds where none does.
+    // at a full map): 16 bytes at each of 16 places spread over it, and every 8th look the next 4 KB of it whole (the
+    // blocks' 8ths apart, by their ids). It was the whole block every 64th look, and as a map's blocks are first named
+    // together they were all compared whole in one frame: 35 to 55 ms, every two seconds. A change to a texture's pixels
+    // is seen up to a frame late where a place has it, some seconds (64 KB: four) where none does.
     // NOT exact, unlike every other host.
     if (data.size() >= 4096) {
         if (serial_ - b.last_checked < 128) {
             return true;
         }
         b.last_checked = serial_;
-        if (b.named_times++ % 64 != 0) {
-            const size_t step = (data.size() - 16) / 15;
-            for (size_t i = 0; i < 16; i++) {
-                if (std::memcmp(b.bytes->data() + i * step, data.data() + i * step, 16) != 0) {
-                    return false;
-                }
+        const size_t step = (data.size() - 16) / 15;
+        for (size_t i = 0; i < 16; i++) {
+            if (std::memcmp(b.bytes->data() + i * step, data.data() + i * step, 16) != 0) {
+                return false;
             }
+        }
+        if ((b.named_times++ + b.id) % 8 != 0) {
             return true;
         }
+        const size_t from = b.next_part < data.size() ? b.next_part : 0, part = std::min<size_t>(4096, data.size() - from);
+        b.next_part = from + part;
+        return std::memcmp(b.bytes->data() + from, data.data() + from, part) == 0;
     }
 #endif
     return std::memcmp(b.bytes->data(), data.data(), data.size()) == 0;
@@ -190,13 +195,24 @@ uint32_t KnownUploads::add(uint64_t key, std::span<const uint8_t> data) {
 
 // The least recently named blocks let go while the kept bytes are past the cap (never keep_key's, just named)
 void KnownUploads::let_go_past_cap(uint64_t keep_key) {
-    while (counts_.kept_bytes > cap_ && by_place_.size() > 1) {
-        auto oldest = by_place_.end();
-        for (auto it = by_place_.begin(); it != by_place_.end(); ++it) {
-            if (it->first != keep_key && (oldest == by_place_.end() || it->second.last_named < oldest->second.last_named)) {
-                oldest = it;
-            }
+    if (counts_.kept_bytes <= cap_ || by_place_.size() <= 1) {
+        return;
+    }
+    // (an eighth of the cap at once: the blocks are all looked through for it, which at each new block past the cap took
+    // a Vita 50 ms in the frames a map's new pictures came in)
+    std::vector<std::pair<uint64_t, uint64_t>> by_age; // (last named, key)
+    by_age.reserve(by_place_.size());
+    for (const auto &[key, block] : by_place_) {
+        if (key != keep_key) {
+            by_age.emplace_back(block.last_named, key);
         }
+    }
+    std::sort(by_age.begin(), by_age.end());
+    for (const auto &[named, key] : by_age) {
+        if (counts_.kept_bytes <= cap_ - cap_ / 8) {
+            break;
+        }
+        auto oldest = by_place_.find(key);
         forgets_.push_back(oldest->second.id);
         counts_.forgotten++;
         counts_.kept_bytes -= oldest->second.bytes->size();
@@ -247,8 +263,8 @@ namespace {
 pcr::KnownUploads &process_known_uploads() {
 #ifdef __vita__
     // (a Vita's heap is 112 MB for everything: the copies kept of the game's upload blocks stay small. A map's are 2
-    // to 4 MB.)
-    static pcr::KnownUploads uploads(pcr::process_known_blocks(), size_t(12) << 20);
+    // to 4 MB; the textures' store shares them.)
+    static pcr::KnownUploads uploads(pcr::process_known_blocks(), size_t(20) << 20);
 #else
     static pcr::KnownUploads uploads(pcr::process_known_blocks());
 #endif

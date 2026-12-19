@@ -113,6 +113,7 @@ static void build_tables(void) {
 typedef struct {
     const uint16_t *table;
     uint32_t page_w, page_h; /* log2 */
+    uint32_t block_w;        /* log2 */
     uint32_t stride;         /* pages from one row of pages to the next */
     uint32_t bp;
     uint32_t z_xor;          /* the Z formats' block arrangement */
@@ -156,6 +157,7 @@ static void layout_init(Layout *l, uint32_t psm, uint32_t bp, uint32_t bw) {
     l->table = page_table[n];
     l->page_w = layout_size[n].page_w;
     l->page_h = layout_size[n].page_h;
+    l->block_w = layout_size[n].block_w;
     l->stride = (n == LAYOUT_8 || n == LAYOUT_4) ? bw >> 1 : bw;
     l->bp = bp;
 }
@@ -274,10 +276,48 @@ void gsn_vram_write(uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t bw, uint3
     pixel_put(vram, l.kind, pixel_nibble(&l, x, y), value);
 }
 
+/* `body` for each of `count` pixels (i) of a row, from (x, y) rightwards, with `nib` the nibble it starts at
+   (pixel_nibble's): the block is worked out once for its part of the row */
+#define ROW_BY_BLOCKS(l, x, y, count, body)                                                          \
+    do {                                                                                             \
+        const uint32_t xmask_ = (1u << (l)->page_w) - 1, bmask_ = (1u << (l)->block_w) - 1;          \
+        const uint32_t page_row_ = ((y) >> (l)->page_h) * (l)->stride;                               \
+        const uint16_t *row_ = (l)->table + (((y) & ((1u << (l)->page_h) - 1)) << (l)->page_w);      \
+        uint32_t i = 0;                                                                              \
+        while (i < (count)) {                                                                        \
+            uint32_t at_ = (x) + i, end_ = i + (bmask_ + 1 - (at_ & bmask_));                        \
+            const uint16_t *in_ = row_ + (at_ & xmask_);                                             \
+            uint32_t page_ = page_row_ + (at_ >> (l)->page_w);                                       \
+            uint32_t base_ = ((page_ * 32 + (((l)->bp + (*in_ >> 9)) ^ (l)->z_xor)) * 512) & NIBBLE_MASK; \
+            if (end_ > (count)) {                                                                    \
+                end_ = (count);                                                                      \
+            }                                                                                        \
+            for (; i < end_; i++) {                                                                  \
+                uint32_t nib = base_ + (*in_++ & 511);                                               \
+                body;                                                                                \
+            }                                                                                        \
+        }                                                                                            \
+    } while (0)
+
 static inline __attribute__((always_inline)) void read_row_as(const Layout *l, const uint8_t *vram, int kind, uint32_t x,
                                                                uint32_t y, uint32_t count, uint32_t *out) {
-    for (uint32_t i = 0; i < count; i++) {
-        out[i] = pixel_get(vram, kind, pixel_nibble(l, x + i, y));
+    ROW_BY_BLOCKS(l, x, y, count, out[i] = pixel_get(vram, kind, nib));
+}
+
+static inline __attribute__((always_inline)) void read_indices_as(const Layout *l, const uint8_t *vram, int kind,
+                                                                   uint32_t y, uint32_t count, uint8_t *out) {
+    ROW_BY_BLOCKS(l, 0, y, count, out[i] = (uint8_t)pixel_get(vram, kind, nib));
+}
+
+void gsn_vram_read_indices(const uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t y, uint32_t count,
+                           uint8_t *out) {
+    Layout l;
+
+    layout_init(&l, psm, bp, bw);
+    switch (l.kind) {
+    case KIND_8: read_indices_as(&l, vram, KIND_8, y, count, out); break;
+    case KIND_4: read_indices_as(&l, vram, KIND_4, y, count, out); break;
+    default: read_indices_as(&l, vram, l.kind, y, count, out); break;
     }
 }
 
@@ -486,6 +526,82 @@ int gsn_upload_data(GsnUpload *u, uint8_t *vram, const void *data, size_t bytes,
         *page_hi = hi;
     }
     return changed;
+}
+
+/* One row of gsn_vram_write_blocks: `count` pixels from x0, the first of them pixel `first` of data */
+static inline __attribute__((always_inline)) void write_row_blocks(const Layout *l, uint8_t *vram, uint32_t x0,
+                                                                    uint32_t y, uint32_t count, const uint8_t *data,
+                                                                    size_t first, int bits, int kind,
+                                                                    const uint32_t *blocks) {
+    const uint32_t xmask = (1u << l->page_w) - 1, bmask = (1u << l->block_w) - 1;
+    const uint32_t page_row = (y >> l->page_h) * l->stride;
+    const uint16_t *row = l->table + ((y & ((1u << l->page_h) - 1)) << l->page_w);
+
+    for (uint32_t i = 0; i < count;) {
+        uint32_t x = (x0 + i) & 2047, n = bmask + 1 - (x & bmask);
+        const uint16_t *in = row + (x & xmask);
+        uint32_t block = ((page_row + (x >> l->page_w)) * 32 + ((l->bp + (*in >> 9)) ^ l->z_xor)) & 16383;
+
+        if (n > count - i) {
+            n = count - i;
+        }
+        if (blocks == NULL || (blocks[block >> 5] >> (block & 31) & 1)) {
+            for (uint32_t k = 0; k < n; k++) {
+                uint32_t in_block = in[k] & 511;
+                uint8_t *p = vram + block * 256 + (in_block >> 1);
+                size_t at = first + i + k;
+
+                if (bits == 32 && kind == KIND_32) {
+                    memcpy(p, data + at * 4, 4);
+                } else if (bits == 16 && kind == KIND_16) {
+                    memcpy(p, data + at * 2, 2);
+                } else if (bits == 8 && kind == KIND_8) {
+                    *p = data[at];
+                } else {
+                    uint32_t v;
+
+                    switch (bits) {
+                    case 32: v = load32(data + at * 4); break;
+                    case 24: v = data[at * 3] | (uint32_t)data[at * 3 + 1] << 8 | (uint32_t)data[at * 3 + 2] << 16; break;
+                    case 16: v = data[at * 2] | (uint32_t)data[at * 2 + 1] << 8; break;
+                    case 8: v = data[at]; break;
+                    default: v = (data[at >> 1] >> ((at & 1) * 4)) & 0xF; break;
+                    }
+                    pixel_put(vram, kind, block * 512 + in_block, v);
+                }
+            }
+        }
+        i += n;
+    }
+}
+
+void gsn_vram_write_blocks(uint8_t *vram, uint64_t bitbltbuf, uint64_t trxpos, uint64_t trxreg, const void *data,
+                           size_t bytes, const uint32_t *blocks) {
+    const uint8_t *from = (const uint8_t *)data;
+    GsnUpload u;
+    Layout l;
+    size_t pixels;
+    int bits;
+
+    gsn_upload_begin(&u, bitbltbuf, trxpos, trxreg);
+    if (!u.active) {
+        return;
+    }
+    layout_init(&l, u.psm, u.bp, u.bw);
+    bits = gsn_psm_bits(u.psm);
+    pixels = bytes * 8 / (size_t)bits;
+    for (uint32_t j = 0; j < u.h && (size_t)j * u.w < pixels; j++) {
+        size_t first = (size_t)j * u.w;
+        uint32_t n = pixels - first < u.w ? (uint32_t)(pixels - first) : u.w, y = (u.y0 + j) & 2047;
+
+        switch (l.kind) {
+        case KIND_32: write_row_blocks(&l, vram, u.x0, y, n, from, first, 32, KIND_32, blocks); break;
+        case KIND_16: write_row_blocks(&l, vram, u.x0, y, n, from, first, 16, KIND_16, blocks); break;
+        case KIND_8: write_row_blocks(&l, vram, u.x0, y, n, from, first, 8, KIND_8, blocks); break;
+        case KIND_4: write_row_blocks(&l, vram, u.x0, y, n, from, first, 4, KIND_4, blocks); break;
+        default: write_row_blocks(&l, vram, u.x0, y, n, from, first, bits, l.kind, blocks); break;
+        }
+    }
 }
 
 int gsn_vram_copy(uint8_t *vram, uint64_t bitbltbuf, uint64_t trxpos, uint64_t trxreg) {

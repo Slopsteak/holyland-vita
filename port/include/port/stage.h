@@ -37,6 +37,8 @@ enum {
     ST_BETWEEN,  /* a picture between two frames, drawn from the frame's kept draws (--frame-rate 60) */
     ST_HASH,     /* an upload named by its bytes: hashed */
     ST_STORE,    /* the texture store given uploads, copies and palettes (the GS's memory written) */
+    ST_DECODE,   /* a texture not seen before: its texels read out of the uploads */
+    ST_KEEP,     /* ... and put into the chip's memory */
     ST_COUNT
 };
 
@@ -46,6 +48,8 @@ enum {
     GST_DMA,     /* waiting for the DMA thread in the port's calls (the game's own loops on a channel count as its work) */
     GST_VBLANK,  /* asleep until a vblank */
     GST_SOUND,   /* the sound chip, when it has the game's clock */
+    GST_LISTS,   /* native draws: a part's meshes found (rd_meshes_from_blocks) */
+    GST_PARSE,   /* ... and made from a block not seen before */
     GST_COUNT
 };
 
@@ -72,6 +76,21 @@ uint32_t port_hud_us(void);
 #define PORT_STAGE_OUT() ((void)0)
 #define PORT_GAME_STAGE_IN(n) ((void)0)
 #define PORT_GAME_STAGE_OUT() ((void)0)
+#endif
+
+#ifdef __cplusplus
+/* the game's thread at `n` until the end of the block */
+struct PortGameStage {
+#ifdef __vita__
+    unsigned char was = port_stage_game;
+    explicit PortGameStage(unsigned char n) { port_stage_game = n; }
+    ~PortGameStage() { port_stage_game = was; }
+#else
+    explicit PortGameStage(unsigned char) {}
+    ~PortGameStage() {}
+#endif
+    PortGameStage(const PortGameStage &) = delete;
+};
 #endif
 
 #endif

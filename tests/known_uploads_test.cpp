@@ -261,8 +261,9 @@ void test_cap() {
     }
     CHECK(pair.same());
     CHECK(pair.uploads.counts().kept_bytes <= 64 * 16 * 3);
-    CHECK(pair.blocks.count() == 3);
-    CHECK(pair.uploads.counts().forgotten == pair.uploads.counts().added - 3);
+    // (past the cap, they are let go down to seven eighths of it: of three blocks' room, two stay)
+    CHECK(pair.blocks.count() == 2);
+    CHECK(pair.uploads.counts().forgotten == pair.uploads.counts().added - 2);
 }
 
 void test_random_streams() {

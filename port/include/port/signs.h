@@ -40,6 +40,9 @@ int port_buttons_finer(const void *texels, uint32_t unit, uint32_t width, uint32
                        uint32_t *scale);
 /* (game/shortcuts_hud.c) the sheet's colours as it sends them (128 x 64, the GS's alpha) */
 void port_buttons_sheet_sent(const uint32_t *rgba);
+/* (a Vita's start, once the mods are known) reads a mod's pictures ahead, on the third core: the hints' took the first
+   menu opened 0.6 s */
+void port_buttons_start(void);
 /* 1 when the sheet drawn is a mod's, whose L2 cell is the Select button (game/shortcuts_hud.c draws it for Select) */
 int port_buttons_has_select(void);
 

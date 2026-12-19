@@ -110,7 +110,7 @@ struct KnownUploadsCounts {
 // replaced by an A+D tag (the same EOP) writing PCR_KNOWN_UPLOAD_REG with the block's id, and after it the ids of the
 // blocks let go since the last named. A block is the IMAGE data at one EE address and of one size; its bytes are
 // kept, and named again while the data there is the same bytes; other bytes there are a new block (the old one let
-// go). The least recently named are let go past kept_bytes_cap.
+// go). Past kept_bytes_cap the least recently named are let go, down to seven eighths of it.
 class KnownUploads {
 public:
     explicit KnownUploads(KnownBlocks &blocks, size_t kept_bytes_cap = size_t(128) << 20, uint32_t min_qwords = 8);

@@ -715,7 +715,7 @@ bool run_seed(uint64_t seed) {
     printf("seed %llu: %llu uploads (%llu sent again, %llu from their chunk), %llu draws, %llu copies (%llu read back as uploads), %llu read-backs, %llu forgets; textures %llu from uploads, %llu drawn, "
            "%llu not uploaded (%llu mipmapped, %llu in another format); %llu texels compared; CLUTs %llu compared (%llu "
            "CSM2, %llu of 16); store: %llu chunks kept, %llu decodes, %llu hits, %llu answered kept, %llu CLUT decodes, %llu refused; "
-           "%llu stretches compared\n",
+           "%llu stretches compared; %llu decodes of one upload as it is\n",
            (unsigned long long)seed, (unsigned long long)t.uploads, (unsigned long long)t.sent_again, (unsigned long long)t.made_again,
            (unsigned long long)t.draws,
            (unsigned long long)t.copies, (unsigned long long)t.copies_checked, (unsigned long long)t.read_backs, (unsigned long long)t.forgets, (unsigned long long)t.answers[0],
@@ -723,10 +723,11 @@ bool run_seed(uint64_t seed) {
            (unsigned long long)t.other_format, (unsigned long long)t.texels, (unsigned long long)t.clut_compared,
            (unsigned long long)t.clut_csm2, (unsigned long long)t.clut_16, (unsigned long long)c.chunks_kept,
            (unsigned long long)c.decodes, (unsigned long long)c.decode_hits, (unsigned long long)c.resolves_kept,
-           (unsigned long long)c.clut_decodes, (unsigned long long)c.uploads_refused, (unsigned long long)t.stretches);
+           (unsigned long long)c.clut_decodes, (unsigned long long)c.uploads_refused, (unsigned long long)t.stretches,
+           (unsigned long long)c.decodes_straight);
     Tally check = t;
     bool met_all = t.answers[0] > 100 && c.resolves_kept > 100 && t.stretches > 20 && t.answers[1] > 0 && t.answers[2] > 0 && t.mipmapped > 0 && t.other_format > 0 &&
-                   t.clut_compared > 50 && t.sent_again > 0 && t.clut_csm2 > 0 && t.clut_16 > 0 && c.uploads_refused > 0;
+                   t.clut_compared > 50 && t.sent_again > 0 && c.decodes_straight > 0 && t.clut_csm2 > 0 && t.clut_16 > 0 && c.uploads_refused > 0;
     if (!met_all) {
         fail(check, "a kind of answer was not met: the test tests too little");
     }

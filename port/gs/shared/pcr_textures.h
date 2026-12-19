@@ -143,6 +143,7 @@ struct TextureStoreLimits {
 struct TextureStoreCounts {
     uint64_t uploads = 0, upload_bytes = 0, uploads_refused = 0;
     uint64_t chunks_new = 0, chunks_kept = 0, chunk_bytes_kept = 0;
+    uint64_t decodes_straight = 0; // (of decodes: one upload's bytes as they are)
     uint64_t resolves = 0, decodes = 0, decode_hits = 0, decoded_bytes_kept = 0;
     uint64_t resolves_kept = 0; // (of resolves: answered from a kept answer, without the walk)
     uint64_t clut_loads = 0, clut_decodes = 0, clut_hits = 0;
@@ -172,7 +173,9 @@ public:
 
     // A host-to-local transfer, whole: the bytes its IMAGE data carried (past the rectangle ignored; fewer
     // than it needs: the pixels they hold). false when refused (a format the GS does not have, no pixels).
-    bool upload(const TransferRegs &regs, std::span<const uint8_t> bytes);
+    // (`owner`: who holds the bytes, all of them and never changed; kept with it, not copied)
+    bool upload(const TransferRegs &regs, std::span<const uint8_t> bytes,
+                const std::shared_ptr<const std::vector<uint8_t>> *owner = nullptr);
     // The chunk the last upload taken was kept as (0: none yet), and that upload made again from it (the same bytes to
     // the same place, so nothing compared: the pictures between ask for the frame's uploads again). False if the
     // chunk has been let go (the caller sends the bytes again).
@@ -183,7 +186,8 @@ public:
     // An upload whose bytes are a known block's (known_uploads.h: one id is always the same bytes): the chunk the block
     // was kept as when last uploaded to the same place, made again (upload_again, nothing hashed or compared); else as
     // upload, and that chunk noted for the block. The same as upload(regs, bytes) in every answer.
-    bool upload_known(const TransferRegs &regs, std::span<const uint8_t> bytes, uint32_t block);
+    bool upload_known(const TransferRegs &regs, std::span<const uint8_t> bytes, uint32_t block,
+                      const std::shared_ptr<const std::vector<uint8_t>> *owner = nullptr);
 
     // A surface drawn into over this rectangle (in its format: a 24-bit one leaves the top byte the uploads').
     // Returns its pages for callers checking texture overlap, without another walk of the rectangle.

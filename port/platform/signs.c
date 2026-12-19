@@ -7,6 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#endif
 
 #include "port/mods.h"
 #include "port/signs.h"
@@ -279,11 +282,12 @@ typedef struct {
     uint64_t hashes[2];
     int tried;
     uint32_t *picture, scale;
+    char *path; /* (found already, for the thread that reads it: port_mods_find_with's is one for all) */
 } ButtonPicture;
 
 static ButtonPicture button_pictures[] = {
-    {"buttons/sheet.png", 128, 64, {0x8a6cfb7851a3a950ull, 0x9926de7dce105186ull}, 0, NULL, 0},
-    {"buttons/hints.png", 512, 512, {0x09a9bef688af7d86ull, 0x64829617dad7e710ull}, 0, NULL, 0},
+    {"buttons/sheet.png", 128, 64, {0x8a6cfb7851a3a950ull, 0x9926de7dce105186ull}, 0, NULL, 0, NULL},
+    {"buttons/hints.png", 512, 512, {0x09a9bef688af7d86ull, 0x64829617dad7e710ull}, 0, NULL, 0, NULL},
 };
 static uint64_t sheet_colours_hash;
 
@@ -295,7 +299,7 @@ static void buttons_load(ButtonPicture *b) { /* (with the lock) */
     }
     b->tried = 1;
 #ifdef __vita__ /* (the other renderers draw the game's pictures, or their own buttons: Glyphs) */
-    path = port_mods_find_with(b->file, "menu/menu.tmx");
+    path = b->path != NULL ? b->path : port_mods_find_with(b->file, "menu/menu.tmx");
 #else
     path = NULL;
 #endif
@@ -309,6 +313,40 @@ static void buttons_load(ButtonPicture *b) { /* (with the lock) */
         }
     }
 }
+
+#ifdef __vita__
+static int buttons_thread(SceSize size, void *unused) {
+    size_t k;
+
+    (void)size, (void)unused;
+    for (k = 0; k < sizeof(button_pictures) / sizeof(button_pictures[0]); k++) {
+        pthread_mutex_lock(&lock);
+        if (button_pictures[k].path != NULL) {
+            buttons_load(&button_pictures[k]);
+        }
+        pthread_mutex_unlock(&lock);
+    }
+    return sceKernelExitDeleteThread(0);
+}
+
+void port_buttons_start(void) {
+    size_t k;
+    SceUID thread;
+
+    for (k = 0; k < sizeof(button_pictures) / sizeof(button_pictures[0]); k++) {
+        const char *path = port_mods_find_with(button_pictures[k].file, "menu/menu.tmx");
+
+        if (path != NULL) {
+            button_pictures[k].path = strdup(path);
+        }
+    }
+    thread = sceKernelCreateThread("kf4-buttons", buttons_thread, 0xB0, 0x8000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
+
+    if (thread >= 0) {
+        sceKernelStartThread(thread, 0, NULL);
+    }
+}
+#endif
 
 void port_buttons_sheet_sent(const uint32_t *rgba) {
     uint64_t h = 0xcbf29ce484222325ull;

@@ -268,6 +268,7 @@
 #include "port/cheats.h"
 #include "port/crash_note.h"
 #ifdef __vita__
+#include "port/signs.h"
 #include "port/vita.h"
 #include "../audio/vita_ngs.h"
 #include "vita_dialog.h"
@@ -1336,6 +1337,9 @@ int main(int argc, char **argv) {
         port_disc_fixes_apply();
     }
     port_mods_open(port_options.mods); /* replacement files and text, read in place of the disc's */
+#ifdef __vita__
+    port_buttons_start(); /* (a mod's finer pictures of the buttons) */
+#endif
     port_mod_plugins_load(); /* the mods' plugins (port/include/port/mod_api.h) */
     open_save_folder();
     port_kernel_init();

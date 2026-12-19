@@ -413,6 +413,8 @@ void port_dmac_start(void);
 void port_dmac_wake(void);
 /* Waits until a channel's STR is clear. */
 void port_dmac_wait(int channel);
+/* (the game's thread) waits for the GS's FINISH, which a packet's end sets (GS_CSR bit 1) */
+void port_dmac_wait_finish(void);
 /* (the kernel) The game's thread sleeps until a vblank is due (1), or runs again (0): the controller naps
    while it sleeps, as nothing can start a channel then. */
 void port_dmac_game_sleeps(int sleeps);

@@ -134,5 +134,8 @@ void port_fatal(const char *file, int line, const char *fmt, ...) {
     va_end(args);
     fputc('\n', stderr);
     fflush(stderr);
+#ifdef __vita__
+    port_vita_card_finish(5000);
+#endif
     abort();
 }

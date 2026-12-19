@@ -506,7 +506,8 @@ struct TextureStore::State {
     // local copies from uploads made (TextureStore::copied): their registers and source chunks, the chunk they made
     std::unordered_map<std::vector<uint64_t>, uint64_t, WordsHash> copies_made;
 
-    uint64_t keep(const TransferRegs &regs, std::span<const uint8_t> bytes, uint64_t pixels);
+    uint64_t keep(const TransferRegs &regs, std::span<const uint8_t> bytes, uint64_t pixels,
+                  const std::shared_ptr<const std::vector<uint8_t>> *owner);
     void own(uint64_t id);
     bool upload_chunk_again(uint64_t chunk);
     void take_nibbles(uint32_t block, uint64_t id, uint64_t seq, const Cover &cover, std::vector<uint64_t> &now_unowned);
@@ -529,13 +530,15 @@ struct TextureStore::State {
     template <class OnBlock> Owners owners_walk(const VramRect &r, uint32_t level, OnBlock &&on_block) const;
     void write_chunks(const std::vector<uint64_t> &ids, std::span<const VramRect> zeroed);
     std::shared_ptr<const DecodedTexture> decode(const TextureKey &key);
+    bool decode_straight(const TextureKey &key, DecodedTexture &t);
     void keep_decoded(const TextureKey &key, std::shared_ptr<const DecodedTexture> texture);
     std::array<uint32_t, 256> clut_from(const std::vector<uint64_t> &ids, uint64_t tex0, uint64_t texclut);
     void sort_by_upload(std::vector<uint64_t> &ids) const;
 };
 
 // The chunk an upload is: found again (the same bytes to the same place), or kept new
-uint64_t TextureStore::State::keep(const TransferRegs &regs, std::span<const uint8_t> bytes, uint64_t pixels) {
+uint64_t TextureStore::State::keep(const TransferRegs &regs, std::span<const uint8_t> bytes, uint64_t pixels,
+                                   const std::shared_ptr<const std::vector<uint8_t>> *owner) {
     // (most uploads are the last one to the same place again, the game's textures sent each frame: that chunk is
     // compared first, without hashing; there is at most one chunk of the same registers and bytes)
     const uint64_t at = mix(mix(mix(0, regs.bitbltbuf), regs.trxpos), regs.trxreg);
@@ -563,9 +566,13 @@ uint64_t TextureStore::State::keep(const TransferRegs &regs, std::span<const uin
     chunk_by_regs[at] = id;
     Chunk &c = chunks[id];
     c.regs = regs;
-    auto copy = std::make_shared<std::vector<uint8_t>>(bytes.size());
-    memcpy(copy->data(), bytes.data(), bytes.size()); // (libc++ copies a range a byte at a time)
-    c.bytes = std::move(copy);
+    if (owner && (*owner)->data() == bytes.data() && (*owner)->size() == bytes.size()) {
+        c.bytes = *owner; // (the caller's, which never changes: shared)
+    } else {
+        auto copy = std::make_shared<std::vector<uint8_t>>(bytes.size());
+        memcpy(copy->data(), bytes.data(), bytes.size()); // (libc++ copies a range a byte at a time)
+        c.bytes = std::move(copy);
+    }
     c.pixels = pixels;
     c.hash = hash;
     chunk_by_hash.emplace(hash, id);
@@ -874,18 +881,74 @@ void TextureStore::State::sort_by_upload(std::vector<uint64_t> &ids) const {
 
 // The chunks (oldest first) written into the scratch VRAM, over the rectangles' blocks made zero
 void TextureStore::State::write_chunks(const std::vector<uint64_t> &ids, std::span<const VramRect> zeroed) {
+    // (only those blocks, when there are any: an upload can hold many textures)
+    std::array<uint32_t, kBlocks / 32> blocks{};
     for (const VramRect &r : zeroed) {
         each_block(r, [&](uint32_t block, uint32_t, uint32_t) {
+            blocks[block / 32] |= 1u << (block % 32);
             memset(scratch.data() + size_t(block) * 256, 0, 256);
             return true;
         });
     }
     for (uint64_t id : ids) {
         const Chunk &c = chunks.at(id);
-        GsnUpload u;
-        gsn_upload_begin(&u, c.regs.bitbltbuf, c.regs.trxpos, c.regs.trxreg);
-        gsn_upload_data(&u, scratch.data(), c.bytes->data(), c.bytes->size(), nullptr, nullptr);
+        gsn_vram_write_blocks(scratch.data(), c.regs.bitbltbuf, c.regs.trxpos, c.regs.trxreg, c.bytes->data(),
+                              c.bytes->size(), zeroed.empty() ? nullptr : blocks.data());
     }
+}
+
+// A texture that is one upload's picture as it was sent: the same place and format, rows as wide. Half of a map's are.
+// Its texels are the upload's bytes, with no writing into the GS's memory and reading back (a byte at a time, each at
+// an address of its own: a Vita's cache misses). False, and nothing done, when it is not one.
+bool TextureStore::State::decode_straight(const TextureKey &key, DecodedTexture &t) {
+    if (key.levels != 1 || key.chunks.size() != 1 ||
+        (key.psm != GSN_PSMT8 && key.psm != GSN_PSMT4 && key.psm != GSN_PSMCT32)) {
+        return false;
+    }
+    const Chunk &c = chunks.at(key.chunks[0]);
+    if (field(c.regs.bitbltbuf, 56, 6) != key.psm || field(c.regs.bitbltbuf, 32, 14) != key.tbp ||
+        field(c.regs.trxpos, 32, 11) != 0 || field(c.regs.trxpos, 48, 11) != 0) {
+        return false;
+    }
+    const uint32_t w = t.level_width(0), h = t.level_height(0);
+    const uint32_t cw = field(c.regs.trxreg, 0, 12), ch = field(c.regs.trxreg, 32, 12);
+    const uint32_t page_w = page_width_px(key.psm), page_h = page_height_px(key.psm);
+    const uint32_t stride = key.tbw * 64 / page_w, cstride = field(c.regs.bitbltbuf, 48, 6) * 64 / page_w; // (pages a row)
+    // (each pixel of either at a place of its own, and the same pixel at the same place: within the buffer's width and
+    // the GS's 512 pages, with the same width, or a texture of one page)
+    const auto own_places = [&](uint32_t width, uint32_t height, uint32_t pages) {
+        return pages != 0 && width <= pages * page_w && (height + page_h - 1) / page_h * pages <= 512;
+    };
+    const bool one_page = w <= page_w && h <= page_h;
+    if (!own_places(cw, ch, cstride) || !(one_page || (stride == cstride && own_places(w, h, stride)))) {
+        return false;
+    }
+    const uint8_t *from = c.bytes->data();
+    const uint32_t wide = std::min(w, cw);
+    for (uint32_t y = 0; y < std::min(h, ch) && uint64_t(y) * cw < c.pixels; y++) {
+        const uint64_t first = uint64_t(y) * cw;
+        const uint32_t n = uint32_t(std::min<uint64_t>(wide, c.pixels - first));
+        if (key.psm == GSN_PSMCT32) {
+            memcpy(&t.rgba[size_t(y) * w], from + first * 4, size_t(n) * 4);
+        } else if (key.psm == GSN_PSMT8) {
+            memcpy(&t.indices[size_t(y) * w], from + first, n);
+        } else {
+            uint8_t *to = &t.indices[size_t(y) * w];
+            uint32_t x = 0;
+            if (first % 2 == 0) {
+                const uint8_t *two = from + first / 2;
+                for (; x + 2 <= n; x += 2, two++) {
+                    to[x] = *two & 15;
+                    to[x + 1] = *two >> 4;
+                }
+            }
+            for (; x < n; x++) {
+                to[x] = (from[(first + x) / 2] >> ((first + x) % 2 * 4)) & 15;
+            }
+        }
+    }
+    counts.decodes_straight++;
+    return true;
 }
 
 // A texture's levels written from its chunks and read back as its format
@@ -895,8 +958,6 @@ std::shared_ptr<const DecodedTexture> TextureStore::State::decode(const TextureK
         levels[l] = wrapped({key.level_tbp[l], key.level_tbw[l], key.psm, 0, 0, std::max(1u, (1u << key.tw_log2) >> l),
                              std::max(1u, (1u << key.th_log2) >> l)});
     }
-    write_chunks(key.chunks, std::span<const VramRect>(levels.data(), key.levels));
-
     auto t = std::make_shared<DecodedTexture>();
     t->kind = is_palette(key.psm) ? TexelKind::Index8 : TexelKind::Rgba8;
     t->width_px = 1u << key.tw_log2;
@@ -914,19 +975,24 @@ std::shared_ptr<const DecodedTexture> TextureStore::State::decode(const TextureK
     } else {
         t->rgba.resize(texels);
     }
-    std::vector<uint32_t> row;
+    if (decode_straight(key, *t)) {
+        counts.decodes++;
+        return t;
+    }
+    write_chunks(key.chunks, std::span<const VramRect>(levels.data(), key.levels));
+    const bool as_they_are = !is_16bit(key.psm) && key.psm != GSN_PSMCT24 && key.psm != GSN_PSMZ24; // (rgba_of's)
     for (uint32_t l = 0; l < key.levels; l++) {
         uint32_t w = t->level_width(l), h = t->level_height(l);
-        row.resize(w);
         for (uint32_t y = 0; y < h; y++) {
-            gsn_vram_read_row(scratch.data(), key.psm, key.level_tbp[l], key.level_tbw[l], 0, y, w, row.data());
             size_t at = t->level_start[l] + size_t(y) * w;
-            for (uint32_t x = 0; x < w; x++) {
-                if (t->kind == TexelKind::Index8) {
-                    t->indices[at + x] = uint8_t(row[x]);
-                } else {
-                    t->rgba[at + x] = rgba_of(key.psm, row[x]);
-                }
+            if (t->kind == TexelKind::Index8) {
+                gsn_vram_read_indices(scratch.data(), key.psm, key.level_tbp[l], key.level_tbw[l], y, w, &t->indices[at]);
+                continue;
+            }
+            uint32_t *row = &t->rgba[at];
+            gsn_vram_read_row(scratch.data(), key.psm, key.level_tbp[l], key.level_tbw[l], 0, y, w, row);
+            for (uint32_t x = 0; x < w && !as_they_are; x++) {
+                row[x] = rgba_of(key.psm, row[x]);
             }
         }
     }
@@ -981,7 +1047,8 @@ TextureStore::~TextureStore() = default;
 TextureStore::TextureStore(TextureStore &&) noexcept = default;
 TextureStore &TextureStore::operator=(TextureStore &&) noexcept = default;
 
-bool TextureStore::upload(const TransferRegs &regs, std::span<const uint8_t> bytes) {
+bool TextureStore::upload(const TransferRegs &regs, std::span<const uint8_t> bytes,
+                          const std::shared_ptr<const std::vector<uint8_t>> *owner) {
     State &s = *state_;
     TransferRegs dest = destination_of(regs);
     uint32_t psm = field(dest.bitbltbuf, 56, 6);
@@ -995,7 +1062,7 @@ bool TextureStore::upload(const TransferRegs &regs, std::span<const uint8_t> byt
     std::span<const uint8_t> used = bytes.first(size_t((pixels * uint64_t(bits) + 7) / 8));
     s.counts.uploads++;
     s.counts.upload_bytes += used.size();
-    s.last_chunk = s.keep(dest, used, pixels);
+    s.last_chunk = s.keep(dest, used, pixels, owner);
     s.own(s.last_chunk);
     return true;
 }
@@ -1004,7 +1071,8 @@ uint64_t TextureStore::last_chunk() const {
     return state_->last_chunk;
 }
 
-bool TextureStore::upload_known(const TransferRegs &regs, std::span<const uint8_t> bytes, uint32_t block) {
+bool TextureStore::upload_known(const TransferRegs &regs, std::span<const uint8_t> bytes, uint32_t block,
+                                const std::shared_ptr<const std::vector<uint8_t>> *owner) {
     State &s = *state_;
     const TransferRegs dest = destination_of(regs);
     s.counts.uploads_known++;
@@ -1013,7 +1081,7 @@ bool TextureStore::upload_known(const TransferRegs &regs, std::span<const uint8_
         s.counts.uploads_known_again++;
         return true;
     }
-    if (!upload(regs, bytes)) {
+    if (!upload(regs, bytes, owner)) {
         return false;
     }
     if (s.known.size() >= 65536) {

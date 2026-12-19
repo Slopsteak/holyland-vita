@@ -93,6 +93,7 @@ static void print_end(void) {
        them, and its meeting a freed one was a crash dump and an error message on the screen at the end of most
        runs. Every atexit function has run by now (this one was registered first); the open files are written. */
     fflush(NULL);
+    port_vita_card_finish(60000);
     sceKernelExitProcess(0);
 }
 
@@ -164,6 +165,7 @@ static int freeze_watch(SceSize size, void *data) {
         fflush(NULL);
         if (dump == NULL || atoi(dump) != 0) {
             fprintf(stderr, "[vita] FREEZE: stopping with a crash dump of every thread (tools/vita_dump.py)\n");
+            port_vita_card_finish(5000);
             *(volatile int *)8 = 0; /* (a fault of this thread's: the system's dump has every thread's place) */
         }
         still = 0; /* (KF4_VITA_FREEZE_DUMP=0: once each FREEZE_SECONDS while it lasts) */
@@ -194,8 +196,7 @@ void port_vita_start(int *argc, char ***argv) {
        it wrote would otherwise be gone) */
     remove(PORT_VITA_DATA "/log_before.txt");
     rename(PORT_VITA_DATA "/log.txt", PORT_VITA_DATA "/log_before.txt");
-    freopen(PORT_VITA_DATA "/log.txt", "w", stderr);
-    setvbuf(stderr, NULL, _IONBF, 0);
+    port_vita_card_start(PORT_VITA_DATA "/log.txt");
     setenv("KF4_DATA_DIR", PORT_VITA_DATA, 0);
     setenv("KF4_DISC", PORT_VITA_DATA "/kf4.iso", 0);
     atexit(print_end); /* (first, so that it runs last) */
@@ -310,6 +311,22 @@ volatile unsigned char port_stage_dma, port_stage_game;
 int port_hud;
 uint32_t port_vita_screen_waited_us;
 
+void port_vita_spun(unsigned turns) {
+    static __thread unsigned spun;
+    static int never = -1; /* KF4_VITA_SPIN=1, a test: never asleep, as it was */
+
+    if (++spun < turns) {
+        return;
+    }
+    spun = 0;
+    if (never < 0) {
+        never = getenv("KF4_VITA_SPIN") != NULL;
+    }
+    if (!never) {
+        sceKernelDelayThread(50);
+    }
+}
+
 int port_vita_lets_go(void) {
     static int lets = -1;
 
@@ -332,12 +349,15 @@ static const char *const dma_stage_names[ST_COUNT] = {
     "native: the record fetched", "native: the texture found", "native: the texture found again after an upload",
     "native: a mesh out of view's registers", "TEX0 written: its palette named", "native: the view's planes",
     "the buffer drawn into, found", "a picture between drawn",
-    "uploads: hashed by their bytes", "uploads: the texture store given them"};
+    "uploads: hashed by their bytes", "uploads: the texture store given them",
+    "a new texture: read out of its uploads", "a new texture: put into the chip's memory"};
 static const char *const game_stage_names[GST_COUNT] = {"the game's code", "waiting for the DMA thread", "asleep until a vblank",
-                                                        "the sound chip"};
+                                                        "the sound chip", "native: a part's meshes found",
+                                                        "native: a mesh made"};
 static unsigned stage_counts[GST_COUNT][ST_COUNT], stage_vblank, stage_from, stage_first_vblank;
 static uint64_t stage_first_us;
 static volatile int stages_on;
+static double stage_slow_ms; /* KF4_VITA_STAGES_SLOW=MS: each vblank over that long, and what it went to */
 
 static int stage_thread(SceSize size, void *data) {
     (void)size;
@@ -377,11 +397,53 @@ static void stages_print(void) {
     }
 }
 
+static void stage_slow_print(void) {
+    static unsigned was[ST_COUNT], was_game[GST_COUNT];
+    static uint64_t was_us;
+    uint64_t now = sceKernelGetProcessTimeWide();
+    unsigned dma[ST_COUNT] = {0}, game[GST_COUNT] = {0}, total = 0, g, d;
+    double ms = (double)(now - was_us) / 1000.0;
+
+    for (g = 0; g < GST_COUNT; g++) {
+        for (d = 0; d < ST_COUNT; d++) {
+            dma[d] += stage_counts[g][d];
+            game[g] += stage_counts[g][d];
+        }
+    }
+    for (d = 0; d < ST_COUNT; d++) {
+        total += dma[d] - was[d];
+    }
+    if (was_us != 0 && ms > stage_slow_ms && total != 0) {
+        fprintf(stderr, "[slow] vblank %u: %.1f ms; DMA thread:", stage_vblank, ms);
+        for (d = 0; d < ST_COUNT; d++) {
+            double part = ms * (dma[d] - was[d]) / total;
+
+            if (part >= 0.7) {
+                fprintf(stderr, " %.1f %s,", part, dma_stage_names[d]);
+            }
+        }
+        fprintf(stderr, " game:");
+        for (g = 0; g < GST_COUNT; g++) {
+            fprintf(stderr, " %.1f %s,", ms * (game[g] - was_game[g]) / total, game_stage_names[g]);
+        }
+        fprintf(stderr, "\n");
+    }
+    memcpy(was, dma, sizeof was);
+    memcpy(was_game, game, sizeof was_game);
+    was_us = now;
+}
+
 static void stage_vblank_passed(void) {
     if (stage_vblank++ == 0) {
         const char *from = getenv("KF4_VITA_STAGES");
 
+        const char *slow = getenv("KF4_VITA_STAGES_SLOW");
+
         stage_from = from != NULL ? (unsigned)strtoul(from, NULL, 0) : 0;
+        stage_slow_ms = slow != NULL ? atof(slow) : 0.0;
+    }
+    if (stages_on && stage_slow_ms > 0.0) {
+        stage_slow_print();
     }
     if (stage_from != 0 && !stages_on && stage_vblank >= stage_from) {
         SceUID thread = sceKernelCreateThread("kf4-stages", stage_thread, 64, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);

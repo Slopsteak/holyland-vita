@@ -11,6 +11,9 @@
 #endif
 
 #include "cJSON.h"
+#ifdef __vita__
+#include "port/vita.h"
+#endif
 #include "port/file_replace.h"
 #include "port/automap.h"
 #include "port/platform.h"
@@ -171,6 +174,11 @@ static int write_state(const char *name) {
     }
     folder(dir, sizeof(dir));
     snprintf(path, sizeof(path), "%s/%s", dir, name);
+#ifdef __vita__
+    if (port_vita_write_later(path, data, size)) { /* (written in play, every few seconds: never waited for) */
+        return 1;
+    }
+#endif
     snprintf(temp, sizeof(temp), "%s.part", path);
     file = fopen(temp, "wb");
     ok = file != NULL && fwrite(data, 1, size, file) == size;
@@ -197,6 +205,9 @@ static int read_state(const char *name) {
 
     folder(dir, sizeof(dir));
     snprintf(path, sizeof(path), "%s/%s", dir, name);
+#ifdef __vita__
+    port_vita_card_finish(60000); /* (one still to be written) */
+#endif
     file = fopen(path, "rb");
     if (file == NULL) {
         return 0;

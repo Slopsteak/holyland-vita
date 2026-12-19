@@ -43,6 +43,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __vita__
+#include "port/vita.h"
+#endif
 #include "port/host.h"
 #include "port/platform.h"
 #include "port/play_priority.h"
@@ -107,6 +110,8 @@ static pthread_cond_t nap_signal = PTHREAD_COND_INITIALIZER;
 static void cpu_relax(void) {
 #if defined(__x86_64__) || defined(_M_X64)
     __builtin_ia32_pause();
+#elif defined(__vita__)
+    port_vita_spun(16384);
 #endif
 }
 
@@ -801,6 +806,24 @@ void port_dmac_wait(int channel) {
         PORT_GAME_STAGE_IN(GST_DMA);
 
         while (__atomic_load_n(chcr[channel], __ATOMIC_ACQUIRE) & CHCR_STR) {
+            cpu_relax();
+        }
+        PORT_GAME_STAGE_OUT();
+        port_stats.game_wait_ticks += port_ticks() - start;
+#ifdef __vita__
+        port_hud_game_idle_us += (uint32_t)((port_ticks() - start) / 1000u);
+#endif
+    }
+}
+
+void port_dmac_wait_finish(void) {
+    volatile uint64_t *csr = EE_HW(volatile uint64_t *, 0x12001000);
+
+    if (!(__atomic_load_n(csr, __ATOMIC_ACQUIRE) & 2)) {
+        uint64_t start = port_ticks();
+        PORT_GAME_STAGE_IN(GST_DMA);
+
+        while (!(__atomic_load_n(csr, __ATOMIC_ACQUIRE) & 2)) {
             cpu_relax();
         }
         PORT_GAME_STAGE_OUT();

@@ -885,7 +885,20 @@ void port_kernel_spend(uint32_t cycles) {
 }
 
 void port_spin(void) {
+#ifdef __vita__
+    /* (the game's own loops on a channel: its wait for the DMA controller's thread, not its work) */
+    uint32_t from = port_hud ? port_hud_us() : 0;
+    PORT_GAME_STAGE_IN(GST_DMA);
+
+    port_vita_spun(4096);
     port_kernel_spend(256);
+    PORT_GAME_STAGE_OUT();
+    if (port_hud) {
+        port_hud_game_idle_us += port_hud_us() - from;
+    }
+#else
+    port_kernel_spend(256);
+#endif
 }
 
 void port_vsync(void) {

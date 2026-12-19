@@ -781,6 +781,23 @@ struct Blocks {
 };
 
 // An upload that still owns blocks (Renderer::uploaded): what the store is given when a texture needs it
+// A copy into the chip's memory, which is not cached: 64 bytes at a time, as a few large writes cost it what as many
+// small ones do (the C library's copy writes words)
+static void copy_to_chip(uint8_t *to, const uint8_t *from, size_t n) {
+    for (; n >= 64; n -= 64, to += 64, from += 64) {
+        __builtin_prefetch(from + 256);
+        uint8x16x4_t v;
+        v.val[0] = vld1q_u8(from);
+        v.val[1] = vld1q_u8(from + 16);
+        v.val[2] = vld1q_u8(from + 32);
+        v.val[3] = vld1q_u8(from + 48);
+        asm volatile("vstmia %0, {%q1, %q2, %q3, %q4}" : : "r"(to), "w"(v.val[0]), "w"(v.val[1]), "w"(v.val[2]), "w"(v.val[3]) : "memory");
+    }
+    if (n) {
+        memcpy(to, from, n);
+    }
+}
+
 struct Sent {
     uint32_t token = 0, live = 0, block = 0xFFFFFFFFu;
     bool applied = false; // the store has it
@@ -1777,7 +1794,7 @@ public:
     static TextureStoreLimits limits() {
         TextureStoreLimits l;
         l.decoded_bytes = size_t(8) << 20;
-        l.unowned_chunk_bytes = size_t(4) << 20;
+        l.unowned_chunk_bytes = size_t(8) << 20; // (mostly the known uploads' own copies, shared)
         l.answers_kept = 2048;
         return l;
     }
@@ -3320,9 +3337,9 @@ private:
             } else {
                 std::span<const uint8_t> bytes(sent.bytes->data(), sent.size);
                 if (sent.block == 0xFFFFFFFFu) {
-                    store_.upload(regs, bytes);
+                    store_.upload(regs, bytes, &sent.bytes);
                 } else {
-                    store_.upload_known(regs, bytes, sent.block);
+                    store_.upload_known(regs, bytes, sent.block, &sent.bytes);
                 }
                 sent.bytes.reset();
                 counts_.uploads_applied++;
@@ -5371,7 +5388,9 @@ private:
                     bits(tex0, 56, 5), (unsigned long long)epoch_);
         }
         TextureRegs regs = {tex0, tex1 & ~uint64_t(7 << 2) /* (no mipmaps yet) */, 0, 0, clamp};
+        PORT_STAGE(ST_DECODE);
         TextureAnswer a = store_.resolve(regs, cols, rows);
+        PORT_STAGE(ST_KEEP);
         if (a.source != TextureSource::FromUploads || !a.texture) {
             if (log_scene_ && counts_.scenes >= log_scene_ && log_lines_ < 400) {
                 fprintf(stderr, "[vita gs] (not from the uploads: source %d, %s)\n", int(a.source), a.texture ? "a texture" : "no texture");
@@ -5421,7 +5440,7 @@ private:
             }
             if (indexed) {
                 for (uint32_t y = 0; y < h; y++) {
-                    memcpy(data + size_t(y) * stride, t.indices.data() + size_t(y) * w, w);
+                    copy_to_chip(data + size_t(y) * stride, t.indices.data() + size_t(y) * w, w);
                 }
             } else {
                 std::vector<uint32_t> coloured;
@@ -5431,7 +5450,7 @@ private:
                     src = coloured.data();
                 }
                 for (uint32_t y = 0; y < h; y++) {
-                    memcpy(data + size_t(y) * stride * 4, src + size_t(y) * w, size_t(w) * 4);
+                    copy_to_chip(data + size_t(y) * stride * 4, reinterpret_cast<const uint8_t *>(src + size_t(y) * w), size_t(w) * 4);
                 }
             }
             SceGxmTexture made;

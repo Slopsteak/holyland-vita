@@ -35,6 +35,9 @@
 #include "port/platform.h"
 #include "port/savestate.h"
 #include "port/thread_name.h"
+#ifdef __vita__
+#include "port/vita.h"
+#endif
 
 #if defined(__ARM_NEON) && !defined(MPEG2_NO_NEON)
 #include <arm_neon.h>
@@ -1017,6 +1020,9 @@ static void output_picture(sceMpeg *mp, int index, void *rgb32, int mb_limit) {
         port_disc_note_write(rgb32, bytes);
         movie_times.convert += movie_timed() ? port_ticks() - t0 : 0;
     }
+#ifdef __vita__
+    port_vita_flips++; /* (the game draws a movie into the buffer on the screen: the freeze watch sees no change of buffer) */
+#endif
 }
 
 static void movie_times_out(void) {

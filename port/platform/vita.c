@@ -105,18 +105,20 @@ static void set_clocks(void) {
     scePowerSetGpuXbarClockFrequency(166);
 }
 
-volatile uint32_t port_vita_flips;
+volatile uint32_t port_vita_flips, port_vita_pad_reads, port_vita_scenes;
 
 /* The freeze watch (docs/port/VITA.md, "A freeze"): a thread of its own looks every second at the pictures given to
    the screen and the game's vblanks. When no picture has been shown for FREEZE_SECONDS, it writes into log.txt what
    it sees and the memory left, and then, unless KF4_VITA_FREEZE_DUMP=0, stops the program with a fault of its own,
    so that the system writes a crash dump of every thread where it stood (tools/vita_dump.py): the place of the
-   freeze. A suspended program's threads all stand still, this one too, so the time it was away is not counted. And
-   every 5 minutes it writes the memory left, which a leak would show going down. */
+   freeze. A game that reads the pad all the while and draws nothing is waiting for the player (START pauses it with
+   its last picture left on the screen): left alone, but for a line in log.txt. A suspended program's threads all
+   stand still, this one too, so the time it was away is not counted. And every 5 minutes it writes the memory left,
+   which a leak would show going down. */
 #define FREEZE_SECONDS 20
 
 static int freeze_watch(SceSize size, void *data) {
-    uint32_t flips = port_vita_flips, still = 0, seconds = 0;
+    uint32_t flips = port_vita_flips, still = 0, seconds = 0, pads = port_vita_pad_reads, scenes = port_vita_scenes, waited = 0;
     uint64_t vblanks = port_vblank_count();
     const char *dump = getenv("KF4_VITA_FREEZE_DUMP");
 
@@ -134,9 +136,21 @@ static int freeze_watch(SceSize size, void *data) {
         if (port_vita_flips != flips) {
             flips = port_vita_flips;
             vblanks = port_vblank_count();
-            still = 0;
+            pads = port_vita_pad_reads;
+            scenes = port_vita_scenes;
+            still = waited = 0;
             continue;
         }
+        if (port_vita_pad_reads != pads && port_vita_scenes == scenes) {
+            pads = port_vita_pad_reads; /* (each second looked at by itself: the pad read since the last look) */
+            still = 0;
+            if (++waited == FREEZE_SECONDS) {
+                fprintf(stderr, "[vita] no picture drawn for %u s while the game reads the buttons: paused, or waiting\n", (unsigned)waited);
+            }
+            continue;
+        }
+        pads = port_vita_pad_reads;
+        scenes = port_vita_scenes;
         if (++still < FREEZE_SECONDS) {
             continue;
         }

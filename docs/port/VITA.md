@@ -1407,11 +1407,15 @@ music playing on. Nothing was left to read: log.txt is written again at each sta
 
 - **log_before.txt**: each start keeps the run before's log beside the new one.
 - **The freeze watch** (`port/platform/vita.c`): a thread of its own looks every second at the pictures given to the
-  screen (`port_vita_flips`, counted by the display's callback and the error dialog). When none has been for 20
+  screen (`port_vita_flips`, counted by the display's callback, each movie picture and the error dialog). When none has been for 20
   seconds, it writes `[vita] FREEZE` into the log, with whether the game's vblanks went on and the memory left, and then
   stops the program with a fault of its own: the system's crash dump (`ux0:data/psp2core-*.psp2dmp`, `tools/vita_dump.py`)
   shows where every thread stood. `KF4_VITA_FREEZE_DUMP=0`: only the line. A suspended program's threads all stand
   still, the watch too, so the time away is not counted.
+- From 2026-12-15 to 12-19 it did not count movies, which are drawn into the one buffer on the screen: it took the
+  opening movie for a freeze and stopped the game 20 seconds into it. It also stopped a game left paused for 20 seconds:
+  pausing leaves one picture on the screen. Now a game that reads the pad and draws nothing is taken to be waiting for
+  the player and left alone, with one line in the log.
 - Every 5 minutes it writes the memory left (`free memory after N minutes`), which a leak would show going down.
 
 ### A performance recording (2026-12-15)

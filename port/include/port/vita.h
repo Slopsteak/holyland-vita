@@ -14,8 +14,13 @@ void port_vita_start(int *argc, char ***argv);
 /* Each vblank: the system's timers for a dark screen, the lock and standby start again (they pause the program) */
 void port_vita_stay_awake(void);
 
-/* Counted each time a picture is given to the screen (the renderer, the error dialog): the freeze watch's beat */
+/* Counted each time a picture is given to the screen (the renderer, a movie's pictures, the error dialog): the
+   freeze watch's beat */
 extern volatile uint32_t port_vita_flips;
+
+/* Counted at each of the game's pad reads and each scene drawn: a game that reads the pad and draws nothing waits for the
+   player (paused), and is no freeze */
+extern volatile uint32_t port_vita_pad_reads, port_vita_scenes;
 
 /* The CPU's clock now: a plugin (PSVshell) can change it while the program runs */
 int port_vita_mhz(void);

@@ -3995,6 +3995,7 @@ private:
         }
         movie_number_ = f.number;
         movie_slot_ = slot;
+        port_vita_flips++; // (drawn into the buffer on the screen, with no change of buffer for the freeze watch to see)
         Bound b;
         // (the player's U and V come in that order, which is GXM's "YVU"; CSC1 is BT.709, as HD encodes are: within 0.2 of
         // 255 of ffmpeg's BT.709 colours, on the screen)
@@ -4502,6 +4503,7 @@ private:
     // (a scene begun: counted, and the developers' lines about the scenes so far)
     void begin_scene_rest() {
         counts_.scenes++;
+        port_vita_scenes++;
         static const uint64_t memory_every = getenv("KF4_VITA_GS_MEMORY") ? strtoull(getenv("KF4_VITA_GS_MEMORY"), nullptr, 0) : 0;
         if (memory_every && counts_.scenes % memory_every == 0) {
             print_memory("now");

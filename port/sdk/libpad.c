@@ -50,6 +50,9 @@
 #include "port/host.h"
 #include "port/overlay.h"
 #include "port/platform.h"
+#ifdef __vita__
+#include "port/vita.h"
+#endif
 #include "port/quicksave.h"
 #include "port/savestate.h"
 #include "port/hands.h"
@@ -787,6 +790,9 @@ int scePadRead(int port, int slot, void *data) {
     unsigned int held;
     int i;
 
+#ifdef __vita__
+    port_vita_pad_reads++; /* (the freeze watch: port/platform/vita.c) */
+#endif
     memset(out, 0, 32);
     if (!is_our_pad(port, slot)) {
         out[0] = 0xFF;

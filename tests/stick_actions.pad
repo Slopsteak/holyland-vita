@@ -9,7 +9,8 @@
 100 CROSS 4     # the notice that there is nowhere to save (--saves none)
 300 START 4     # skip the logos
 400 START 4     # Press Start
-500 CROSS 4     # New Game (the cursor starts on it)
+440 CROSS 4     # New Game (the cursor starts on it)
+530 CROSS 4     # Normal Mode (likewise)
 740 START 4     # skip the opening movie (from its eleventh picture on, as on the PS2)
 700 CROSS 4
 800 CROSS 4

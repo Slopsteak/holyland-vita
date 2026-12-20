@@ -77,6 +77,8 @@ ctest --test-dir out/mac-tests -j8                      # the unit tests (names:
 - Discs (`docs/port/DISCS.md`): `port/platform/disc_release.c` picks the archive and maps the game's names to it;
   `port/platform/disc_fixes.c` makes every member that is not language the North American one's, from hashes and small
   edits made by `tools/make_disc_fixes.py`.
+- The Ancient City+ (docs/port/PLUS.md): New Game Plus, Sorrow Mode (the world mirrored), Myu's Ring: `game/plus.c`,
+  `port/platform/plus_ring.c`; what a game is lies in its save's option bytes 13 to 15, as the PS2 patch has it.
 - Mods (`port/platform/mods.c`, `docs/port/MODS.md`): `<data folder>/mods/<mod>/files/` (whole KF4.DAT members) and
   `text.json` (messages, item and spell names), read after the disc opens. No mod plugins on the Vita.
 - Saves: the save points' saves are the Vita's saved data (`port/platform/vita_savedata.c`); `game/saves.c` stands in for

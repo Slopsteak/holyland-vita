@@ -1,17 +1,27 @@
-/* title_import.h: PC-only. The title menu's fifth choice, "IMPORT PS2 SAVES", there while a PS2 memory card waits in the
-   data folder's import/ (port/include/port/import_saves.h). game/title_import.c makes its picture, ui/title.c has the choice, ui/title_menu.c what it does. */
+/* title_import.h: PC-only. The title menu's choices beyond the game's four, and the words of them the disc has no picture
+   of (game/title_import.c makes them; ui/title.c has the choices, ui/title_menu.c what they do):
+   - IMPORT PS2 SAVES, there while a PS2 memory card waits in the data folder's import/ (port/include/port/import_saves.h);
+   - NEW GAME PLUS, there once a cleared game's save is seen, and the screen a new game goes through to its mode
+     (port/include/port/plus.h). */
 #ifndef GAME_TITLE_IMPORT_H
 #define GAME_TITLE_IMPORT_H
 
 #include "gfx/texture.h"
 
-#define TITLE_IMPORT_CHOICE 4  /* after the game's four */
-#define TITLE_IMPORT_RESULT 6  /* Title_Run's, when it is chosen */
-#define TITLE_IMPORT_TEXTURE 0x0D
-#define TITLE_IMPORT_TOP 0x1C  /* five choices: the first one's place, and how far apart */
-#define TITLE_IMPORT_STEP 0x1A
+typedef enum {
+    TITLE_WORD_IMPORT,
+    TITLE_WORD_NEW_GAME_PLUS,
+    TITLE_WORD_NORMAL_MODE,
+    TITLE_WORD_SORROW_MODE,
+    TITLE_WORD_NORMAL_NOTE, /* two lines at most, under the modes */
+    TITLE_WORD_SORROW_NOTE,
+    TITLE_WORD_COUNT
+} TitleWord;
 
-/* its picture, 512 x 64, made of the four choices' (a texture file as theirs) */
-const TextureHeader *TitleImport_Picture(const TextureHeader *const words[4]);
+#define TITLE_WORD_TEXTURE 0x18 /* the first one's in title_textures */
+#define TITLE_IMPORT_RESULT 6   /* Title_Run's, when it is chosen */
+
+/* a word's picture, 512 x 64 (a texture file as the choices'), made of PRESS START's and the four choices' */
+const TextureHeader *TitleWord_Picture(TitleWord word, const TextureHeader *press_start, const TextureHeader *const choices[4]);
 
 #endif

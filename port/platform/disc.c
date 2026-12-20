@@ -61,6 +61,11 @@ typedef struct {
     unsigned char *data;  /* the new contents, padded with zeros to whole sectors */
     uint32_t size;
     uint32_t lsn;         /* its first sector, past the disc's end */
+    /* (port_disc_extend_member) its first sectors are the disc's own, read from there with the changes put in; data is
+       what follows them. 0 sectors: all of it is data */
+    uint32_t own_sectors, own_lsn;
+    PortDiscChange changes[PORT_DISC_CHANGES];
+    int change_count;
 } Replacement;
 
 static Replacement *replacements;
@@ -565,21 +570,53 @@ int port_disc_read(uint32_t lsn, uint32_t sectors, void *buffer) {
     return result.ok;
 }
 
-/* (with the read lock) sectors past the disc's end: the replaced members' (port_disc_replace_member) */
-static int read_replaced(uint32_t lsn, uint32_t sectors, unsigned char *out) {
-    for (; sectors > 0; sectors--, lsn++, out += DISC_SECTOR_SIZE) {
-        int i;
+/* the changes that fall into `size` bytes of a member, read from its byte `at` */
+static void put_changes(const PortDiscChange *changes, int count, uint32_t at, unsigned char *out, uint32_t size) {
+    int i;
+    uint32_t k;
 
-        memset(out, 0, DISC_SECTOR_SIZE);
-        for (i = 0; i < replacement_count; i++) {
-            const Replacement *r = &replacements[i];
-            uint32_t count = (r->size + DISC_SECTOR_SIZE - 1) / DISC_SECTOR_SIZE;
+    for (i = 0; i < count; i++) {
+        for (k = 0; k < changes[i].size; k++) {
+            uint32_t byte = changes[i].at + k;
 
-            if (lsn >= r->lsn && lsn < r->lsn + count) {
-                memcpy(out, r->data + (size_t)(lsn - r->lsn) * DISC_SECTOR_SIZE, DISC_SECTOR_SIZE);
-                break;
+            if (byte >= at && byte - at < size) {
+                out[byte - at] = (unsigned char)(changes[i].value >> (8 * k));
             }
         }
+    }
+}
+
+/* (with the read lock) sectors past the disc's end: the replaced members' (port_disc_replace_member) */
+static int read_replaced(uint32_t lsn, uint32_t sectors, unsigned char *out) {
+    while (sectors > 0) {
+        uint32_t run = 1;
+        int i;
+
+        for (i = 0; i < replacement_count; i++) {
+            const Replacement *r = &replacements[i];
+            uint32_t count = (r->size + DISC_SECTOR_SIZE - 1) / DISC_SECTOR_SIZE, at = lsn - r->lsn;
+
+            if (lsn < r->lsn || at >= count) {
+                continue;
+            }
+            if (at < r->own_sectors) {
+                run = r->own_sectors - at < sectors ? r->own_sectors - at : sectors;
+                if (!disc_read_sectors(r->own_lsn + at, run, out).ok) {
+                    return 0;
+                }
+                put_changes(r->changes, r->change_count, at * DISC_SECTOR_SIZE, out, run * DISC_SECTOR_SIZE);
+            } else {
+                run = count - at < sectors ? count - at : sectors;
+                memcpy(out, r->data + (size_t)(at - r->own_sectors) * DISC_SECTOR_SIZE, (size_t)run * DISC_SECTOR_SIZE);
+            }
+            break;
+        }
+        if (i == replacement_count) {
+            memset(out, 0, DISC_SECTOR_SIZE);
+        }
+        sectors -= run;
+        lsn += run;
+        out += (size_t)run * DISC_SECTOR_SIZE;
     }
     return 1;
 }
@@ -728,7 +765,9 @@ static void patch_archive_table(uint32_t lsn, uint32_t sectors, unsigned char *b
     }
 }
 
-int port_disc_replace_member(const char *name, const void *data, uint32_t size) {
+/* a member's row made to point past the disc's end, where `data` follows its own sectors (0: none) */
+static int replace_member(const char *name, const void *data, uint32_t size, uint32_t own_sectors, uint32_t own_lsn,
+                          const PortDiscChange *changes, int change_count) {
     unsigned char *toc;
     uint32_t count, entry, sectors, i;
     Replacement *r = NULL;
@@ -789,11 +828,17 @@ int port_disc_replace_member(const char *name, const void *data, uint32_t size) 
     r->entry = entry;
     r->size = size;
     r->lsn = virtual_end;
-    r->data = calloc(sectors, DISC_SECTOR_SIZE);
+    r->own_sectors = own_sectors;
+    r->own_lsn = own_lsn;
+    r->change_count = change_count;
+    if (change_count > 0) {
+        memcpy(r->changes, changes, (size_t)change_count * sizeof(changes[0]));
+    }
+    r->data = calloc(sectors - own_sectors, DISC_SECTOR_SIZE);
     if (r->data == NULL) {
         PORT_FATAL("out of memory");
     }
-    memcpy(r->data, data, size);
+    memcpy(r->data, data, size - own_sectors * DISC_SECTOR_SIZE);
     virtual_end += sectors + 1;
     /* the member's listing too, for port_disc_find_member and the log */
     for (k = 0; k < file_count; k++) {
@@ -806,4 +851,35 @@ int port_disc_replace_member(const char *name, const void *data, uint32_t size) 
     }
     qsort(files, (size_t)file_count, sizeof(DiscFile), compare_lsn);
     return 1;
+}
+
+int port_disc_replace_member(const char *name, const void *data, uint32_t size) {
+    return replace_member(name, data, size, 0, 0, NULL, 0);
+}
+
+int port_disc_extend_member(const char *name, const PortDiscChange *changes, int change_count, const void *tail,
+                            uint32_t tail_size) {
+    uint32_t lsn, size, own_sectors, whole;
+    unsigned char *data;
+    int ok;
+
+    if (change_count > PORT_DISC_CHANGES || !port_disc_find_member(name, &lsn, &size) || size == 0 ||
+        tail_size > 0x10000000u || size > 0x10000000u) {
+        return 0;
+    }
+    /* (the sectors the disc has whole stay there; a member already replaced is in memory, and is made anew) */
+    own_sectors = lsn < disc_sectors ? size / DISC_SECTOR_SIZE : 0;
+    whole = (size + DISC_SECTOR_SIZE - 1) / DISC_SECTOR_SIZE;
+    data = calloc((size_t)(whole - own_sectors) * DISC_SECTOR_SIZE + tail_size + 1, 1);
+    if (data == NULL) {
+        return 0;
+    }
+    ok = whole == own_sectors || port_disc_read(lsn + own_sectors, whole - own_sectors, data);
+    if (ok) {
+        put_changes(changes, change_count, own_sectors * DISC_SECTOR_SIZE, data, size - own_sectors * DISC_SECTOR_SIZE);
+        memcpy(data + (size - own_sectors * DISC_SECTOR_SIZE), tail, tail_size);
+        ok = replace_member(name, data, size + tail_size, own_sectors, lsn, changes, change_count);
+    }
+    free(data);
+    return ok;
 }

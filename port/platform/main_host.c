@@ -247,6 +247,7 @@
 #include "port/host.h"
 #include "port/host_load.h"
 #include "port/disc_fixes.h"
+#include "port/plus_ring.h"
 #include "port/disc_release.h"
 #include "port/platform.h"
 #include "port/play_priority.h"
@@ -1336,6 +1337,10 @@ int main(int argc, char **argv) {
            change: its members are read and hashed for none, 11 s on a PS Vita) */
         port_disc_fixes_apply();
     }
+    port_plus_ring_apply();            /* Myu's Ring (port/include/port/plus_ring.h) */
+#ifdef __vita__
+    port_plus_logo_apply("app0:title");
+#endif
     port_mods_open(port_options.mods); /* replacement files and text, read in place of the disc's */
 #ifdef __vita__
     port_buttons_start(); /* (a mod's finer pictures of the buttons) */

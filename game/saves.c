@@ -27,6 +27,7 @@
 #include "port/hands.h"
 #include "port/mod_api.h"
 #include "port/platform.h"
+#include "port/plus.h"
 #include "port/save_files.h"
 
 #define FOLDER_CARD 0         /* the save folder answers as the card in the first port */
@@ -216,6 +217,7 @@ static void fill_record(SaveInfo *info) {
     info->numbers[8] = words[11];
     info->numbers[9] = words[19];
     info->play_time = current_play_time;
+    Plus_FillRecord(info);
 }
 
 static s32 do_save(void) {
@@ -547,8 +549,10 @@ static SaveInfo system_record;
 
 /* a slot of the system's: the game written there (as the save screen writes it, ui/trade.c) */
 static int system_write(int slot) {
-    PlayTime_Update();
-    Game_WriteSaveImage();
+    if (!Plus_SavingClear()) { /* (a cleared game's is ready: game/plus.c) */
+        PlayTime_Update();
+        Game_WriteSaveImage();
+    }
     fill_record(&system_record);
     if (!port_save_write(slot, (const uint8_t *)&system_record, save_image, *(const u32 *)save_image)) {
         return 0;
@@ -583,6 +587,7 @@ static int system_read(int slot) {
    game's three saves: 1 when it was shown (the screen then leaves as Circle would; after a load the game loads it as
    after a card's), 0 when the game's own screen goes on */
 int Saves_SystemScreen(int save) {
+    Plus_ForgetClear(); /* (saves may be deleted there) */
     return port_saves_system_screen(!save, save ? system_write : system_read) >= 0;
 }
 #endif

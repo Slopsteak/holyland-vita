@@ -276,6 +276,9 @@ int port_frame_interp(void);
                                             pictures between (the near cut's pieces of a natively drawn map record,
                                             whose triangles the pictures draw whole); 0: no longer */
 
+#define PORT_FRAME_INTERP_MIRROR 23      /* 1: what is drawn so far, the world, left for right (Sorrow Mode, game/plus.c):
+                                            sent just before _END, at any frame rate */
+
 /* port_draw_distance(): how many times further than the PS2 the game's fog lies: 1 (the PS2's, the
    default) unless --draw-distance or the player menu's Graphics tab says 1.5, 2, 4 or max
    (PORT_DRAW_DISTANCE_MAX_FOG: no distance fog within the far plane). The game draws every map record

@@ -23,6 +23,7 @@
 #include "port/own_text.h"
 #include "port/settings.h"
 #include "port/platform.h"
+#include "port/plus.h"
 #include "port/save_files.h"
 
 #define SAVEDATA "savedata0:"
@@ -122,8 +123,9 @@ static int32_t word(const uint8_t *record, int at) {
 }
 
 /* The slot's title, place and detail, from the game's record of the save (save/save_card.h, SaveInfo: numbers[] at
-   0x04, the save area's message and the player's experience, level, HP, MP and gold; the play time at 0x178) */
-static void describe(SceAppUtilSaveDataSlotParam *param, int index, const uint8_t *record) {
+   0x04, the save area's message and the player's experience, level, HP, MP and gold; the play time at 0x178), and what
+   kind of game it is (port/plus.h): cleared from the record too, the rest from the save's data, NULL when not at hand */
+static void describe(SceAppUtilSaveDataSlotParam *param, int index, const uint8_t *record, const uint8_t *data) {
     char text[256], place[96];
     memset(param, 0, sizeof(*param));
     put_text(param->title, 32, "King's Field: The Ancient City");
@@ -138,6 +140,20 @@ static void describe(SceAppUtilSaveDataSlotParam *param, int index, const uint8_
     snprintf(text, sizeof(text), "Level %d   HP %d/%d   MP %d/%d   Gold %d\nPlay time %d:%02d:%02d", word(record, 0x0C),
              word(record, 0x10), word(record, 0x14), word(record, 0x18), word(record, 0x1C), word(record, 0x28), hours,
              time[2], time[1]);
+    const uint8_t *options = data != NULL ? data + PLUS_DATA_OPTIONS : NULL;
+    const char *const kinds[] = {
+        (uint32_t)word(record, PLUS_RECORD_CLEAR) == PLUS_CLEAR_MARK ? "Cleared" : NULL,
+        options != NULL && options[PLUS_OPTION_NEW_GAME_PLUS] ? "New Game Plus" : NULL,
+        options != NULL && options[PLUS_OPTION_SORROW] ? "Sorrow Mode" : NULL,
+    };
+    const char *before = "\n";
+    for (int i = 0; i < 3; i++) {
+        if (kinds[i] != NULL) {
+            const size_t length = strlen(text);
+            snprintf(text + length, sizeof(text) - length, "%s%s", before, kinds[i]);
+            before = "   ";
+        }
+    }
     put_text(param->detail, 256, text);
     sceRtcGetCurrentClockLocalTime(&param->modifiedTime);
 }
@@ -174,7 +190,9 @@ int port_vita_savedata_write(int index, const uint8_t *record, const char *name,
         return 0;
     }
     static SceAppUtilSaveDataSlotParam param;
-    describe(&param, index, record);
+    /* (the file: a header, the record, the data) */
+    const size_t at = PORT_SAVE_FILE_HEADER + PORT_SAVE_RECORD_SIZE;
+    describe(&param, index, record, size >= at + PLUS_DATA_OPTIONS + 16 ? (const uint8_t *)file + at : NULL);
     SceAppUtilSaveDataSlotParam was;
     int err = sceAppUtilSaveDataSlotGetParam((unsigned)index, &was, NULL);
     if (err < 0) {
@@ -357,7 +375,7 @@ int port_vita_saves_open(void) {
             port_save_record(i, record) != PORT_SAVE_OK) {
             continue;
         }
-        describe(&param, i, record);
+        describe(&param, i, record, NULL);
         param.modifiedTime = was.modifiedTime;
         const int err = sceAppUtilSaveDataSlotSetParam((unsigned)i, &param, NULL);
         fprintf(stderr, "[saves] save %d described again for the system's screens%s\n", i + 1, err < 0 ? " (failed)" : "");

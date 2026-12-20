@@ -44,6 +44,7 @@ extern "C" {
 #define PORT_SAVE_SLOTS PORT_SAVE_COUNT
 #endif
 #define PORT_SAVE_RECORD_SIZE 0x180u
+#define PORT_SAVE_FILE_HEADER 40u /* a .kf4save's first bytes; the record, then the data follow */
 #define PORT_SAVE_DATA_MAX 0x20000u
 
 typedef enum {

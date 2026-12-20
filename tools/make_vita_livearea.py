@@ -2,7 +2,11 @@
 """Makes the pictures the Vita shows for the app, from the title's own pictures on the disc: its icon, its LiveArea's
 background and start picture, and the picture shown while it starts.
 
-    python3 tools/make_vita_livearea.py --iso kfiv_us.iso [--out assets/livearea]
+    python3 tools/make_vita_livearea.py --iso kfiv_us.iso [--logo logo.png] [--out assets/livearea]
+
+--logo: another logo in place of the title's, as a picture with alpha twice as wide as high (King's Field - The Ancient
+City+'s is kf4-plus's assets/logo.png). It is made into the title screen's too, in assets/title/, which the next build
+packs (port/platform/plus_ring.c reads it); without --logo that folder's two pictures are taken away.
 
 They are the game's art, so they are never committed: assets/ is not in the repository. The next build puts them in
 kf4.vpk (CMakeLists.txt); without them the app has the system's plain icon. Needs Pillow. The North American disc:
@@ -26,6 +30,8 @@ from make_button_pictures import disc_archives  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACK, START, SPLASH, ICON = (840, 500), (280, 158), (960, 544), 128
 START_AT = (520, 155)
+# title/title_logo1.tm2's: its size, TEX0 (PSMCT32, 256 x 256), TEX1
+TITLE_HEADER = bytes.fromhex("20000400000000000100000000000000402f0120060000006002000000000000")
 SPIDER = (265, 150)  # (the middle of the spider in the relief)
 
 
@@ -61,6 +67,30 @@ def title_art(iso_path):
     for i in range(3):
         relief.paste(read(f"itimaie_0{i}"), (256 * i, 0))
     return logo.crop(logo.getbbox()), relief.crop((0, 0, 596, 448))
+
+
+def title_halves(path, out):
+    """The other logo as the title's two pictures: 256x256 of 32-bit colour each, the GS's 128 for a whole alpha, black
+    where nothing shows (the edges are filtered with it)."""
+    names = [os.path.join(out, f"title_logo{i}.tm2") for i in (1, 2)]
+    if path is None:
+        for name in names:
+            if os.path.exists(name):
+                os.remove(name)
+        return None
+    logo = Image.open(path).convert("RGBA")
+    if logo.width != 2 * logo.height:
+        sys.exit(f"{path} is {logo.width} x {logo.height}: the logo is twice as wide as high")
+    small = logo.convert("RGBa").resize((512, 256), Image.LANCZOS).convert("RGBA") if logo.width != 512 else logo
+    alpha = small.getchannel("A")
+    shown = alpha.point(lambda a: 255 if a else 0)
+    small = Image.merge("RGBA", [ImageChops.multiply(c, shown) for c in small.split()[:3]] + [alpha.point(lambda a: (a + 1) // 2)])
+    os.makedirs(out, exist_ok=True)
+    for i, name in enumerate(names):
+        with open(name, "wb") as f:
+            f.write(TITLE_HEADER + small.crop((256 * i, 0, 256 * (i + 1), 256)).tobytes())
+        print(name)
+    return logo.crop(logo.getbbox())
 
 
 def part(picture, middle, size, zoom):
@@ -118,9 +148,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iso", required=True)
     ap.add_argument("--out", default=os.path.join(ROOT, "assets", "livearea"))
+    ap.add_argument("--logo", help="another logo, a picture with alpha")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     logo, relief = title_art(args.iso)
+    logo = title_halves(args.logo, os.path.join(os.path.dirname(os.path.abspath(args.out)), "title")) or logo
     stone = faded_edges(relief, 40, 60)
 
     # (the spider in the middle of the page, dark, with the logo over the left of it and the start picture on the right)

@@ -1,18 +1,19 @@
-/* title_import.c: PC-only. The title menu's "IMPORT PS2 SAVES" (port/include/port/title_import.h): its picture.
+/* title_import.c: PC-only. The title menu's words the disc has no picture of (port/include/port/title_import.h): IMPORT
+   PS2 SAVES, and King's Field - The Ancient City+'s NEW GAME PLUS, NORMAL MODE, SORROW MODE and a note under each mode.
 
    The title's choices are pictures of words in a typewriter's capitals (title/title_menu2.tm2 to 5: PSMT8, 256 x 64, a
-   palette of greys, black adding nothing to the picture behind). This one is made of their letters as they are read from
-   the disc, so that it is of a kind with them; the V and the 2, which no word has, are drawn here. On a disc whose title
-   has other pictures (known by their bytes) it is written in the game's font (font.tmr's half-width letters, which every
-   disc has), and in the disc's own place among the choices all the same. */
+   palette of greys, black adding nothing to the picture behind). These are made of their letters as they are read from
+   the disc, so that they are of a kind with them; the V and the 2, which no word has, are drawn here. On a disc whose
+   title has other pictures (known by their bytes) they are written in the game's font (font.tmr's half-width letters,
+   which every disc has), and in the same places all the same. The notes are in that font on every disc. */
 #include <stdlib.h>
 #include <string.h>
 
 #include "common.h"
 #include "gfx/texture.h"
-#include "port/import_saves.h"
 #include "port/platform.h"
 #include "port/title_import.h"
+#include "release_text.h"
 
 #define W 512
 #define H 64
@@ -20,10 +21,9 @@
 #define WORD_TEXELS (WORD_W * H)
 #define ROWS 25    /* a letter's, from TOP */
 #define TOP 22
-#define SPACE 15
 #define TEX0_SIZE_MASK (0x3Full << 14 | 0xFFull << 26) /* TBW, TW, TH */
-
-static const char text[] = "IMPORT PS2 SAVES";
+#define TEX0_PALETTE_MASK (0x3FFFull << 37)            /* CBP */
+#define PALETTES 0x3B64 /* after the title's own and the game-over screen's, 4 blocks each */
 
 static const u8 letter_v[ROWS * 18] = {
     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
@@ -80,24 +80,50 @@ static const u8 letter_2[ROWS * 15] = {
     0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
 };
 
-/* where the others are: the choice's picture, and the columns */
-static const struct {
+/* where the others are: the picture, and the columns. The first set is IMPORT PS2 SAVES's, whose letters stand one apart;
+   the second the Ancient City+'s, as its patch has them */
+typedef struct {
     char letter;
-    u8 word, from, to;
-} places[] = {
-    {'O', 2, 84, 99},   {'P', 2, 100, 115}, {'T', 2, 116, 130}, {'I', 2, 132, 140}, {'S', 2, 176, 190},
-    {'R', 3, 144, 161}, {'A', 3, 162, 181}, {'M', 0, 172, 194}, {'E', 0, 195, 211},
-};
-static const struct {
-    int word;
-    u64 hash;
-} known[] = {{0, 0xDA6B8E98DCFD5B5Eull}, {2, 0x36540E1462E84B2Aull}, {3, 0xFFAD246013D7E135ull}}; /* NEW GAME, OPTIONS, CONFIGURATION */
+    u8 picture, from, to;
+} Place;
 
-static struct {
+enum { PRESS_START, NEW_GAME, LOAD_GAME, OPTIONS, CONFIGURATION, GAME_OVER_QUIT, PICTURES };
+
+static const Place import_places[] = {
+    {'O', OPTIONS, 84, 99},   {'P', OPTIONS, 100, 115},       {'T', OPTIONS, 116, 130},       {'I', OPTIONS, 132, 140},
+    {'S', OPTIONS, 176, 190}, {'R', CONFIGURATION, 144, 161}, {'A', CONFIGURATION, 162, 181}, {'M', NEW_GAME, 172, 194},
+    {'E', NEW_GAME, 195, 211}, {0, 0, 0, 0},
+};
+static const Place plus_places[] = {
+    {'A', NEW_GAME, 153, 171},   {'D', LOAD_GAME, 107, 126},     {'E', NEW_GAME, 194, 211},  {'G', NEW_GAME, 135, 152},
+    {'L', LOAD_GAME, 57, 72},    {'M', NEW_GAME, 171, 194},      {'N', NEW_GAME, 62, 80},    {'O', OPTIONS, 84, 100},
+    {'P', OPTIONS, 100, 115},    {'R', PRESS_START, 121, 136},   {'S', OPTIONS, 176, 190},   {'U', GAME_OVER_QUIT, 53, 69},
+    {'W', NEW_GAME, 98, 121},    {0, 0, 0, 0},
+};
+/* the North American disc's */
+static const u64 known[PICTURES] = {0xCB75D8B8E4BB5B8Dull, 0xDA6B8E98DCFD5B5Eull, 0xEE295D5EC687D968ull,
+                                    0x36540E1462E84B2Aull, 0xFFAD246013D7E135ull, 0x8A1D572819277B4Cull};
+
+static const struct {
+    const char *text;
+    const Place *places; /* NULL: a note */
+    int apart, space;
+} words[TITLE_WORD_COUNT] = {
+    [TITLE_WORD_IMPORT] = {"IMPORT PS2 SAVES", import_places, 1, 15},
+    [TITLE_WORD_NEW_GAME_PLUS] = {"NEW GAME PLUS", plus_places, 0, 14},
+    [TITLE_WORD_NORMAL_MODE] = {"NORMAL MODE", plus_places, 0, 14},
+    [TITLE_WORD_SORROW_MODE] = {"SORROW MODE", plus_places, 0, 14},
+    [TITLE_WORD_NORMAL_NOTE] = {"The original game.", NULL, 0, 0},
+    [TITLE_WORD_SORROW_NOTE] = {"The world has been distorted\nfurther by the darkness.", NULL, 0, 0},
+};
+
+typedef struct {
     _Alignas(16) TextureHeader header;
     u8 texels[W * H];
     u32 palette[256];
-} made;
+} Picture;
+
+static Picture made[TITLE_WORD_COUNT];
 
 static u64 hash_of(const u8 *at, size_t size) {
     u64 h = 0xCBF29CE484222325ull;
@@ -114,94 +140,138 @@ static int swizzled(int index) {
     return (index & ~0x18) | (index & 8) << 1 | (index & 0x10) >> 1;
 }
 
-static void put(int x, int y, int grey) {
-    if (x >= 0 && x < W && y >= 0 && y < H && grey > made.texels[y * W + x]) {
-        made.texels[y * W + x] = (u8)grey;
+static void put(Picture *out, int x, int y, int grey) {
+    if (x >= 0 && x < W && y >= 0 && y < H && grey > out->texels[y * W + x]) {
+        out->texels[y * W + x] = (u8)grey;
     }
 }
 
-/* one letter at x (drawn: 0, only measured); its width */
-static int letter(const TextureHeader *const words[4], char c, int x, int drawn) {
+/* one letter at x (out NULL: only measured); its width */
+static int letter(Picture *out, const TextureHeader *const pictures[PICTURES], const Place *places, char c, int x) {
     const u8 *own = c == 'V' ? letter_v : letter_2;
-    int width = c == 'V' ? 18 : 15, from = 0, i, row, column;
-    const u8 *word = NULL;
+    int width = c == 'V' ? 18 : 15, from = 0, row, column;
+    const u8 *texels = NULL;
     const u32 *palette = NULL;
 
-    for (i = 0; i < (int)(sizeof(places) / sizeof(places[0])); i++) {
-        if (places[i].letter == c) {
-            word = (const u8 *)(words[places[i].word] + 1);
-            palette = (const u32 *)(word + WORD_TEXELS);
-            from = places[i].from;
-            width = places[i].to - from;
+    for (; places->letter != 0; places++) {
+        if (places->letter == c) {
+            texels = (const u8 *)(pictures[places->picture] + 1);
+            palette = (const u32 *)(texels + WORD_TEXELS);
+            from = places->from;
+            width = places->to - from;
         }
     }
-    for (row = 0; drawn && row < ROWS; row++) {
+    for (row = 0; out != NULL && row < ROWS; row++) {
         for (column = 0; column < width; column++) {
-            put(x + column, TOP + row,
-                word == NULL ? own[row * width + column]
-                             : (int)(palette[swizzled(word[(TOP + row) * WORD_W + from + column])] & 0xFF));
+            put(out, x + column, TOP + row,
+                texels == NULL ? own[row * width + column]
+                               : (int)(palette[swizzled(texels[(TOP + row) * WORD_W + from + column])] & 0xFF));
         }
     }
-    return width + (c != 'A' && c != 'V'); /* (those two lean into the next) */
+    return width;
 }
 
-static int write_word(const TextureHeader *const words[4], int x, int drawn) {
+static int write_word(Picture *out, const TextureHeader *const pictures[PICTURES], TitleWord word, int x) {
     const int start = x;
     const char *c;
 
-    for (c = text; *c != '\0'; c++) {
-        x += *c == ' ' ? SPACE : letter(words, *c, x, drawn);
+    for (c = words[word].text; *c != '\0'; c++) {
+        if (*c == ' ') {
+            x += words[word].space;
+        } else { /* (A and V lean into the next) */
+            x += letter(out, pictures, words[word].places, *c, x) + (*c != 'A' && *c != 'V' ? words[word].apart : 0);
+        }
     }
     return x - start;
 }
 
-/* font.tmr: one sheet of 512 x 512 in 4 bits from 0x90, its ASCII 10 x 20 texels each, 50 a row from row 460 */
-static void write_in_font(void) {
+/* a file of the archive's, whole; NULL when it is not there or of another size */
+static u8 *read_member(const char *name, uint32_t least, uint32_t most) {
     uint32_t lsn, size;
     u8 *file;
-    int i, x, y;
 
-    if (!port_disc_find_member("font.tmr", &lsn, &size) || size < 0x90 + 0x20000 || size > 0x40000) {
-        return;
+    if (!port_disc_find_member(name, &lsn, &size) || size < least || size > most) {
+        return NULL;
     }
-    file = malloc((size + DISC_SECTOR_SIZE - 1) / DISC_SECTOR_SIZE * DISC_SECTOR_SIZE);
-    if (file != NULL && port_disc_read(lsn, (size + DISC_SECTOR_SIZE - 1) / DISC_SECTOR_SIZE, file)) {
-        for (i = 0; text[i] != '\0'; i++) {
-            const int glyph = text[i] - ' ', left = glyph % 50 * 10, top = 460 + glyph / 50 * 20;
+    size = (size + DISC_SECTOR_SIZE - 1) / DISC_SECTOR_SIZE;
+    file = malloc((size_t)size * DISC_SECTOR_SIZE);
+    if (file != NULL && !port_disc_read(lsn, size, file)) {
+        free(file);
+        file = NULL;
+    }
+    return file;
+}
 
-            for (y = 0; y < 20 && top + y < 512; y++) {
+/* font.tmr: one sheet of 512 x 512 in 4 bits from 0xB0, its ASCII 10 x 20 texels each, 50 a row, in the upper two
+   bits, black on white */
+static void write_in_font(Picture *out, const char *text, int apart, int top) {
+    u8 *file = read_member("font.tmr", 0xB0 + 0x20000, 0x40000);
+    int length, i, x, y;
+
+    while (file != NULL && *text != '\0') {
+        length = (int)strcspn(text, "\n");
+        for (i = 0; i < length; i++) {
+            const int cell = ReleaseText_MenuHalfWidthFirstCell() + text[i] - ' ';
+            const int left = cell % 50 * 10, row = cell / 50 * 20;
+
+            for (y = 0; y < 20 && row + y < 512; y++) {
                 for (x = 0; x < 10; x++) {
-                    const int at = (top + y) * 512 + left + x;
-                    const int value = file[0x90 + at / 2] >> (at & 1) * 4 & 15;
+                    const int at = (row + y) * 512 + left + x;
+                    const int value = file[0xB0 + at / 2] >> ((at & 1) * 4 + 2) & 3;
 
-                    put((W - (int)strlen(text) * 13) / 2 + i * 13 + x, TOP + y, value * 17);
+                    put(out, (W - length * apart) / 2 + i * apart + x, top + y, 255 - value * 85);
                 }
             }
         }
+        top += 24;
+        text += length + (text[length] == '\n');
     }
     free(file);
 }
 
-const TextureHeader *TitleImport_Picture(const TextureHeader *const words[4]) {
-    int i, same = 1;
+/* whether a word's letters are where the places say */
+static int letters_known(const TextureHeader *const pictures[PICTURES], const Place *places) {
+    for (; places->letter != 0; places++) {
+        const TextureHeader *picture = pictures[places->picture];
 
-    if (made.header.tex0 != 0) {
-        return &made.header;
+        if (picture == NULL || hash_of((const u8 *)(picture + 1), WORD_TEXELS + 1024) != known[places->picture]) {
+            return 0;
+        }
     }
-    for (i = 0; i < 3; i++) {
-        same = same && hash_of((const u8 *)(words[known[i].word] + 1), WORD_TEXELS + 1024) == known[i].hash;
+    return 1;
+}
+
+const TextureHeader *TitleWord_Picture(TitleWord word, const TextureHeader *press_start, const TextureHeader *const choices[4]) {
+    const TextureHeader *pictures[PICTURES] = {press_start, choices[0], choices[1], choices[2], choices[3], NULL};
+    Picture *out = &made[word];
+    u8 *quit = NULL;
+    int i;
+
+    if (out->header.tex0 != 0) {
+        return &out->header;
     }
-    if (same) {
-        write_word(words, (W - write_word(words, 0, 0)) / 2, 1);
+    if (words[word].places == NULL) {
+        write_in_font(out, words[word].text, 10, 4);
     } else {
-        write_in_font();
+        if (words[word].places == plus_places) { /* (the U is the game-over screen's, not loaded with the title) */
+            quit = read_member("title/gameover_quit.tm2", sizeof(TextureHeader) + WORD_TEXELS + 1024, 0x8000);
+            pictures[GAME_OVER_QUIT] = (const TextureHeader *)quit;
+        }
+        if (letters_known(pictures, words[word].places)) {
+            write_word(out, pictures, word, (W - write_word(NULL, pictures, word, 0)) / 2);
+        } else {
+            write_in_font(out, words[word].text, 13, TOP);
+        }
+        free(quit);
     }
     for (i = 0; i < 256; i++) {
-        made.palette[swizzled(i)] = 0x80000000u | (u32)i * 0x010101u;
+        out->palette[swizzled(i)] = 0x80000000u | (u32)i * 0x010101u;
     }
-    made.header = *words[0];
-    made.header.image_size = W * H;
-    /* (where the first choice's is: each is sent just before it is drawn) */
-    made.header.tex0 = (words[0]->tex0 & ~TEX0_SIZE_MASK) | (u64)(W / 64) << 14 | (u64)9 << 26 | (u64)6 << 30;
-    return &made.header;
+    out->header = *choices[0];
+    out->header.image_size = W * H;
+    /* The texels where the first choice's are: each is sent just before it is drawn. The palette at a place of its own, as
+       these pictures load one only when its place is another than the last one's (CLD 4) */
+    out->header.tex0 = (choices[0]->tex0 & ~(TEX0_SIZE_MASK | TEX0_PALETTE_MASK)) | (u64)(W / 64) << 14 | (u64)9 << 26 |
+                       (u64)6 << 30 | (u64)(PALETTES + 4 * word) << 37;
+    return &out->header;
 }

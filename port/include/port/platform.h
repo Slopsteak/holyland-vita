@@ -798,6 +798,16 @@ const char *port_disc_name_at(uint32_t lsn, uint32_t *first_lsn);
    at sectors past the disc's end; KF4.DAT's table, read by the game, is changed to point there. The data is
    copied. 1, or 0 when there is no such member. A second call for the same member replaces the first. */
 int port_disc_replace_member(const char *name, const void *data, uint32_t size);
+/* A member made longer, with a few of its numbers changed: the disc's own part stays on the disc and is read from
+   there, so that only the new part takes memory. 1, or 0 when it was not done. */
+#define PORT_DISC_CHANGES 4
+typedef struct {
+    uint32_t at;    /* the byte in the member */
+    uint32_t size;  /* 1 to 4, low byte first */
+    uint32_t value;
+} PortDiscChange;
+int port_disc_extend_member(const char *name, const PortDiscChange *changes, int change_count, const void *tail,
+                            uint32_t tail_size);
 
 /* ---- The log --------------------------------------------------------------------------------
    port_log writes one line to the state log (--log), port_event the same with the vblank count,

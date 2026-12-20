@@ -22,7 +22,7 @@
 
 #define SAVE_MAGIC "KF4SAVE"
 #define SAVE_VERSION 1u
-#define SAVE_HEADER_SIZE 40u
+#define SAVE_HEADER_SIZE PORT_SAVE_FILE_HEADER
 #define SAVE_DATA_MIN 4u /* the data's first word is its size */
 #define PATH_SIZE 1024
 

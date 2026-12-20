@@ -3261,6 +3261,10 @@ public:
     // makes of a map record's triangles (FRAME_ONLY), which are the frame's alone: the chip cuts the mesh's own
     // triangles at the picture's camera
     void frame_mark(uint64_t value) override {
+        if (uint32_t(value >> 32) == PORT_FRAME_INTERP_MIRROR) {
+            mirror_world();
+            return;
+        }
         if (!between_on_) {
             return;
         }
@@ -3918,7 +3922,7 @@ private:
     // The world drawn at a smaller size (from, in its top left) scaled up over the whole of the scene that is open,
     // which draws into `into` (ms: with multisampling), each pixel the four nearest blended; then
     // what the chip was told is forgotten, so that the draws after it, and the tape, tell it all again
-    void composite(const Screen &from, const Screen &into, bool ms) {
+    void composite(const Screen &from, const Screen &into, bool ms, bool mirror = false) {
         Setup s;
         s.draw = true;
         s.variant = F_TME | 1 * F_TFX | F_TCC | F_SURF;
@@ -3956,7 +3960,7 @@ private:
         const float edge = float(into.w) / into.vw; // (the whole buffer: the view is the middle of it)
         for (int i = 0; i < 6; i++) {
             float q[7] = {corner[i][0] ? edge : -edge, corner[i][1] ? -1.0f : 1.0f, 0.0f, 1.0f,
-                          corner[i][0] ? 1.0f : 0.0f, corner[i][1] ? 1.0f : 0.0f, 1.0f};
+                          (corner[i][0] != 0) != mirror ? 1.0f : 0.0f, corner[i][1] ? 1.0f : 0.0f, 1.0f};
             memcpy(v + i * PRIM_VERTEX, q, sizeof(q));
             memset(v + i * PRIM_VERTEX + 28, 0x80, 4);
         }
@@ -3991,10 +3995,41 @@ private:
         begin_scene(slot); // (the rest's: rest_slot_)
         static const bool no_scale = getenv("KF4_VITA_SPLIT_NOSCALE") != nullptr; // (a test: the rest's cost alone)
         if (!no_scale) {
-            composite(world_[0], screens_[slot], ms_for(slot));
+            composite(world_[0], screens_[slot], ms_for(slot), split_mirror_);
         }
+        split_mirror_ = false;
         sceGxmSetViewport(context_, screens_[slot].vx + screens_[slot].vw / 2.0f, screens_[slot].vw / 2.0f,
                           float(screens_[slot].h) / 2.0f, -(float(screens_[slot].h) / 2.0f), 0.5f, 0.5f);
+    }
+
+    // What is drawn so far, left for right (the game's mark, in Sorrow Mode). A world drawn apart (dynamic resolution, or
+    // at the whole size for this alone: begin_scene) is turned as it is put into the frame, which costs a copy that a
+    // smaller world pays anyway, and the picture between does the same. Anything else (the first such frame, 30 frames a
+    // second, the maps) is copied out and drawn back turned.
+    void mirror_world() {
+        flush_prims();
+        mirror_seen_ = true;
+        if (split_open_) {
+            split_mirror_ = true;
+            tape_mirror_ = tape_split_ && tape_slot_ == split_slot_;
+            return;
+        }
+        const int slot = open_;
+        if (slot < 0 || slot >= SCREENS) {
+            return;
+        }
+        if (!screens_[SNAPSHOT].pixels && (surfaces_failed_ || !make_screen_pixels(screens_[SNAPSHOT]))) {
+            surfaces_failed_ = true;
+            return;
+        }
+        resize(screens_[SNAPSHOT], screens_[slot].size);
+        copy_surface(slot, SNAPSHOT);
+        snapshot_valid_ = false; // (of a frame that is no more)
+        begin_scene(slot);
+        composite(screens_[SNAPSHOT], screens_[slot], ms_for(slot), true);
+        sceGxmSetViewport(context_, screens_[slot].vx + screens_[slot].vw / 2.0f, screens_[slot].vw / 2.0f,
+                          float(screens_[slot].h) / 2.0f, -(float(screens_[slot].h) / 2.0f), 0.5f, 0.5f);
+        tape_bad_ = true; // (the tape has not got it)
     }
 
     static bool screen_frame(uint32_t fbp, uint32_t fbw) { return fbw == 10 && (fbp == 0 || fbp == 70 || fbp == 140); }
@@ -4617,11 +4652,13 @@ private:
         if (slot < SCREENS && !sc.drawn && !split_open_) { // (a frame's first scene in it: the size its world is drawn at)
             world_marked_ = mark_seen_;
             mark_seen_ = false;
+            const bool mirrored = mirror_seen_ && world_marked_ && world_[0].pixels;
+            mirror_seen_ = split_mirror_ = false;
             rest_slot_ = -1;
             const int size = frame_size();
             sc.world = size;
             resize(sc, whole_size() ? size : 0);
-            if (!whole_size() && size > 0) {
+            if (!whole_size() && (size > 0 || mirrored)) {
                 resize(world_[0], size);
                 swap_world(sc, world_[0]);
                 split_open_ = true;
@@ -4675,7 +4712,9 @@ private:
                 tape_done_ = tape_bad_ = false;
                 tape_moves_ = 0;
                 tape_serial_ = 0xFFFFFFFFu;
-                tape_world_size_ = split_open_ && split_slot_ == slot ? screens_[slot].world : 0;
+                tape_split_ = split_open_ && split_slot_ == slot;
+                tape_world_size_ = tape_split_ ? screens_[slot].world : 0;
+                tape_mirror_ = false;
                 // (while the pictures rest, or at 30, nothing is kept: a frame costs what it did)
                 tape_live_ = port_frame_interp() && between_active();
             }
@@ -6379,7 +6418,7 @@ private:
                                  &between_depth_),
                 "sceGxmBeginScene (a picture between's rest)");
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
-        composite(world_[1], sc, rest_target_ == nullptr && msaa_ != SCE_GXM_MULTISAMPLE_NONE);
+        composite(world_[1], sc, rest_target_ == nullptr && msaa_ != SCE_GXM_MULTISAMPLE_NONE, tape_mirror_);
         sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
     }
 
@@ -6775,7 +6814,7 @@ private:
         resize(sc, whole_size() ? screens_[tape_slot_].size : 0); // (KF4_VITA_SIZE_WHOLE: drawn at its frame's size)
         Screen *into = &sc;
         sc.world = whole_size() ? sc.size : tape_world_size_;
-        if (tape_world_size_ > 0 && world_[1].pixels) { // (its world drawn smaller as the frame's was, then the rest over it)
+        if (tape_split_ && world_[1].pixels) { // (its world drawn smaller as the frame's was, then the rest over it)
             resize(world_[1], tape_world_size_);
             into = &world_[1];
             between_into_ = &sc;
@@ -8964,7 +9003,11 @@ private:
     SceGxmColorSurface rest_surface_;
     bool mark_seen_ = false;       // the game marked the world's end in the frame being drawn
     bool world_marked_ = false;    // ... in the frame before (the frames of play: not the title, not every menu)
-    int tape_world_size_ = 0;      // the size the tape's frame drew its world at (0: no split)
+    int tape_world_size_ = 0;      // the size the tape's frame drew its world at (0: the whole)
+    bool tape_split_ = false;      // the tape's frame drew its world apart
+    bool tape_mirror_ = false;     // and turned it left for right as it was put in
+    bool split_mirror_ = false;    // the world being drawn apart is to be turned (mirror_world)
+    bool mirror_seen_ = false;     // the game asked for it in the frame being drawn
     Screen *between_into_ = nullptr; // (a picture between's) the buffer the rest is drawn into, at its T_SPLIT
     SceGxmShaderPatcher *patcher_ = nullptr;
     SceGxmDepthStencilSurface depth_, between_depth_;

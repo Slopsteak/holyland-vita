@@ -191,7 +191,7 @@ index 304150659bbc58d3906b3f06ea4d296c605830b6..7bf73550a34875ee71c43c3c49921af0
  
  #endif
 diff --git a/src/game/ui/map_viewer.c b/src/game/ui/map_viewer.c
-index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302b3911875 100644
+index bf418608acb7435fefdee97b9c274838dc07670e..04b58b33708b77086f4ec80d270ab0bcbdbba11a 100644
 --- a/src/game/ui/map_viewer.c
 +++ b/src/game/ui/map_viewer.c
 @@ -12,6 +12,10 @@
@@ -230,11 +230,12 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
  void Game_ApplyBrightness(int);
  void Packet_AppendToChain(u32 *, u32 *);
  u32 *Packet_Alloc(int);
-@@ -58,12 +58,9 @@ void Packet_EndGsRegisters(void);
+@@ -58,12 +58,10 @@ void Packet_EndGsRegisters(void);
  void GsDraw_QueueFlush(void);
  void GsDraw_QueueTexFlush(void);
  void GsDraw_QueueTexturedSprite(void *);
 +void GsDraw_QueueFlatSprite(void *);
++#include "port/plus.h" /* PC */
 +void Widescreen_Mark(int); /* PC: --widescreen (game/widescreen.c) */
  void TextureTable_QueueOne(TextureTableHeader *, s32);
 -void sceVu0ViewScreenMatrix(void *, float, float, float, float, float, float, float, float, float);
@@ -245,7 +246,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
  void Vector_Scale(float *, float *, float);
  void Vector_Subtract(void *, void *, void *);
  void GsDraw_QueueVu1Matrix(void *);
-@@ -75,6 +72,9 @@ void Vector_Normalize(void *, void *);
+@@ -75,6 +73,9 @@ void Vector_Normalize(void *, void *);
  void Game_BlendScreenOffsetDown(void);
  void Game_TintScreen(int, int, int);
  void Model_DrawPosed(ModelInstance *);
@@ -255,7 +256,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
  
  extern int game_status[];
  extern MapSlot map_slots[];
-@@ -99,8 +99,10 @@ extern MapDrawState map_draw_state;
+@@ -99,8 +100,10 @@ extern MapDrawState map_draw_state;
  extern MapLightBlock viewer_default_lights;
  extern char kings_map_overlay_rect[0x40];
  extern char kings_map_corner_rect[0x40];
@@ -268,7 +269,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
  
  /* the map viewer: the picture data read into the spare area, the viewer picked, and its animation */
  static char *viewer_data;                   /* 0x44705C the spare area the viewer's textures are read into */
-@@ -126,7 +128,7 @@ void MapViewer_OpenForItem(int viewer_number) {
+@@ -126,7 +129,7 @@ void MapViewer_OpenForItem(int viewer_number) {
  
      if (!(((u32)game_status[9] >> 8) & 1) && ((viewer_index = viewer_number - 1) < 5U)) {
          if (viewer_number == 5) {
@@ -277,7 +278,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
              if (MapViewer_IsKingsMapUsable(row[1]) == 0) {
                  Message_ShowNotice(0, 0, 0, 1, 0x2D, MSG_UNABLE_TO_USE_HERE);
                  return;
-@@ -177,8 +179,8 @@ static void MapViewer_RestorePacketBuffers(void) {
+@@ -177,8 +180,8 @@ static void MapViewer_RestorePacketBuffers(void) {
  }
  
  static inline char *align16(char *address) {
@@ -288,7 +289,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
      }
      return address;
  }
-@@ -205,7 +207,7 @@ static int MapViewer_Load(void) {
+@@ -205,7 +208,7 @@ static int MapViewer_Load(void) {
      Packet_LayOutBuffers(2);
      viewer_data = NULL;
      viewer_data_size = 0;
@@ -297,7 +298,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
      memset(viewer_data, 0, viewer_data_size);
      size = File_Read(file, viewer_data, -1);
      File_Close(file);
-@@ -321,11 +323,12 @@ void MapViewer_DrawPictureMap(void) {
+@@ -321,11 +324,12 @@ void MapViewer_DrawPictureMap(void) {
      Packet_BeginGsRegisters();
      Packet_AddGsRegister(GS_REG_ALPHA_1, 0x44);
      Packet_AddGsRegister(GS_REG_TEST_1, 0x30000);
@@ -311,7 +312,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
      GsDraw_QueueTexturedSprite(&viewer_picture_rect);
      found = ((int (*)(int *, int *))entry->locate_player_fn)(&x, &y);
      if (found == 1) {
-@@ -362,11 +365,11 @@ void MapViewer_DrawPictureMap(void) {
+@@ -362,11 +366,11 @@ void MapViewer_DrawPictureMap(void) {
          *packet++ = 0;
          *packet++ = 0;
          *packet++ = 0x6C0FC000;
@@ -326,7 +327,15 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
          packet += 2;
          *packet++ = 6;
          *packet++ = 0;
-@@ -436,6 +439,7 @@ void MapViewer_DrawPictureMap(void) {
+@@ -410,6 +414,7 @@ void MapViewer_DrawPictureMap(void) {
+         Packet_EndGsRegisters();
+         GsDraw_QueueTexturedSprite(&viewer_marker_rect);
+     }
++    Plus_FlipPicture(); /* PC: Sorrow Mode: the map and the place on it, not the labels (game/plus.c) */
+     if (entry->count >= 2) {
+         TextureTable_QueueOne((TextureTableHeader *)viewer_data, entry->count * 2 | 1);
+         GsDraw_QueueTexFlush();
+@@ -436,6 +441,7 @@ void MapViewer_DrawPictureMap(void) {
      Packet_BeginGsRegisters();
      Packet_AddGsRegister(GS_REG_ZBUF_1, 0xA000118);
      Packet_EndGsRegisters();
@@ -334,7 +343,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
      Game_ApplyBrightness(game_options[10]);
  }
  
-@@ -594,7 +598,7 @@ int MapViewer_LocateOnEarthFolksMap(int *map_x, int *map_y) {
+@@ -594,7 +600,7 @@ int MapViewer_LocateOnEarthFolksMap(int *map_x, int *map_y) {
      int area;
      char *entry;
  
@@ -343,7 +352,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
      area = ((u8 *)entry)[1];
      if (area >= 0x11) {
          if (area < 0x14) {
-@@ -650,7 +654,9 @@ void MapViewer_RunKingsMap(void) {
+@@ -650,7 +656,9 @@ void MapViewer_RunKingsMap(void) {
          int held;
          int pressed;
  
@@ -354,7 +363,16 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
          do {
              VuVector4 move;
  
-@@ -742,7 +748,9 @@ void MapViewer_RunKingsMap(void) {
+@@ -659,7 +667,7 @@ void MapViewer_RunKingsMap(void) {
+             Packet_SwapBuffers();
+             DrawList_Clear();
+             Input_Update();
+-            held = pad_state[0];
++            held = Plus_SwapButtons(pad_state[0], PAD_LEFT, PAD_RIGHT); /* PC: Sorrow Mode (game/plus.c) */
+             pressed = pad_state[1];
+             move.x = move.y = move.z = move.w = 0.0f;
+             if (held & PAD_CROSS) {
+@@ -742,7 +750,9 @@ void MapViewer_RunKingsMap(void) {
              sceVu0MulMatrix(world_screen, view_screen, world_view);
              GsDraw_QueueVu1Matrix(world_screen);
              func_001095D0();
@@ -364,7 +382,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
              func_001095D8();
              // match: it returns a value here, which keeps $2 busy
              ((int (*)(void))Packet_WaitForSend)();
-@@ -750,6 +758,25 @@ void MapViewer_RunKingsMap(void) {
+@@ -750,6 +760,25 @@ void MapViewer_RunKingsMap(void) {
      }
  }
  
@@ -390,7 +408,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
  /* Draws the map viewer: the pointer model, pulsing, then every record of the
     ordinary maps in one flat colour, then the viewer's four pictures. */
  static void MapViewer_DrawKingsMap(void) {
-@@ -774,16 +801,18 @@ static void MapViewer_DrawKingsMap(void) {
+@@ -774,16 +803,18 @@ static void MapViewer_DrawKingsMap(void) {
      Packet_AddGsRegister(GS_REG_TEST_2, 0x51001);
      Packet_AddGsRegister(GS_REG_ALPHA_2, ((s64)alpha << 32) | 0x68);
      Packet_EndGsRegisters();
@@ -413,7 +431,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
      Packet_EndGsRegisters();
      GsDraw_QueueFlush();
      for (map = 0; map < 2; map++) {
-@@ -812,16 +841,18 @@ static void MapViewer_DrawKingsMap(void) {
+@@ -812,16 +843,18 @@ static void MapViewer_DrawKingsMap(void) {
                              continue;
                          }
                          if (flags & 0x10) {
@@ -440,7 +458,15 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
                      }
                      break;
              }
-@@ -844,6 +875,8 @@ static void MapViewer_DrawKingsMap(void) {
+@@ -832,6 +865,7 @@ static void MapViewer_DrawKingsMap(void) {
+     Packet_AddGsRegister(0x1A, 1);
+     Packet_EndGsRegisters();
+     GsDraw_QueueFlush();
++    Plus_FlipPicture(); /* PC: Sorrow Mode (game/plus.c) */
+     Game_BlendScreenOffsetDown();
+     GsDraw_QueueFlush();
+     Game_TintScreen(0xEA, 0xB2, 0x46);
+@@ -844,6 +878,8 @@ static void MapViewer_DrawKingsMap(void) {
      Packet_AddGsRegister(8, 5);
      Packet_EndGsRegisters();
      GsDraw_QueueFlush();
@@ -449,7 +475,7 @@ index bf418608acb7435fefdee97b9c274838dc07670e..0153852829b2975ac95c47a95f242302
      GsDraw_QueueTexturedSprite(kings_map_overlay_rect);
      TextureTable_QueueOne((TextureTableHeader *)viewer_data, 1);
      GsDraw_QueueTexFlush();
-@@ -874,6 +907,7 @@ static void MapViewer_DrawKingsMap(void) {
+@@ -874,6 +910,7 @@ static void MapViewer_DrawKingsMap(void) {
      Packet_EndGsRegisters();
      GsDraw_QueueFlush();
      GsDraw_QueueTexturedSprite(kings_map_corner_rect);
@@ -5601,14 +5627,15 @@ index df766951e5e83792583982317358f949b5d5f12a..6f08c60e52012f10c9398b8f3025e7f3
  
  #endif
 diff --git a/src/game/ui/splash.c b/src/game/ui/splash.c
-index fddc7986c53181049f608b2fed7b478623121bde..46ac5970dedc9228517113dfe5ea5fe4f48397d3 100644
+index fddc7986c53181049f608b2fed7b478623121bde..5dad023f881517d4c55e92da0a83287ca97024d7 100644
 --- a/src/game/ui/splash.c
 +++ b/src/game/ui/splash.c
-@@ -2,15 +2,18 @@
+@@ -2,15 +2,19 @@
  #include "core/file.h"
  #include "core/game.h"
  #include "gfx/gs.h"
 +#include "port/signs.h" /* PC: finer sign pictures */
++#include "port/plus.h"  /* PC */
  
 -void *memset(void *, int, u32);
 -void *memcpy(void *, const void *, u32);
@@ -5629,7 +5656,7 @@ index fddc7986c53181049f608b2fed7b478623121bde..46ac5970dedc9228517113dfe5ea5fe4
  extern u16 action_button;
  extern u32 *splash_image_packet;
  
-@@ -26,7 +29,8 @@ void Packet_AddGsRegister(int, s64);
+@@ -26,7 +30,8 @@ void Packet_AddGsRegister(int, s64);
  void Packet_EndGsRegisters(void);
  void GsDraw_QueueTexFlush(void);
  void GsDraw_QueueTexturedSprite(void *);
@@ -5639,15 +5666,16 @@ index fddc7986c53181049f608b2fed7b478623121bde..46ac5970dedc9228517113dfe5ea5fe4
  void Player_StopWalking(void);
  static void Splash_BuildImagePacket(int tbp, int cbp);
  
-@@ -168,6 +172,7 @@ void Splash_StateLoadImage(void) {
+@@ -168,6 +173,8 @@ void Splash_StateLoadImage(void) {
          memset(&file_load_buffer, 0, 0x80000);
          File_Read(image_fd, &file_load_buffer, 0x80000);
          File_Close(image_fd);
++        Plus_TurnSign(splash_image_id, &file_load_buffer); /* PC: Sorrow Mode (game/plus.c) */
 +        port_sign_loaded(splash_image_id, &file_load_buffer, 0x80000); /* PC: a mod's finer picture (port/include/port/signs.h) */
          Splash_BuildImagePacket(0x2E40, 0x3D40);
          Splash_BuildSprite();
          splash_state += 1;
-@@ -239,23 +244,25 @@ void Splash_Draw(void) {
+@@ -239,23 +246,25 @@ void Splash_Draw(void) {
          GsDraw_FillScreen(0, 0, 0, splash_brightness / 2, 0x44);
          Packet_BeginGsRegisters();
          Packet_AddGsRegister(GS_REG_TEST_1, 0x3000D);
@@ -5676,7 +5704,7 @@ index fddc7986c53181049f608b2fed7b478623121bde..46ac5970dedc9228517113dfe5ea5fe4
          Packet_AddGsRegister(8, 0);
          Packet_EndGsRegisters();
      }
-@@ -267,17 +274,17 @@ void Splash_BuildSprite(void) {
+@@ -267,17 +276,17 @@ void Splash_BuildSprite(void) {
      int width;
      u64 tex0;
  
@@ -5701,7 +5729,7 @@ index fddc7986c53181049f608b2fed7b478623121bde..46ac5970dedc9228517113dfe5ea5fe4
      splash_sprite.gif_reg = 0x156;
      splash_sprite.red = 0x80;
      splash_sprite.green = 0x80;
-@@ -295,8 +302,8 @@ void Splash_BuildSprite(void) {
+@@ -295,8 +304,8 @@ void Splash_BuildSprite(void) {
  }
  
  static inline char *align16(char *address) {
@@ -5712,7 +5740,7 @@ index fddc7986c53181049f608b2fed7b478623121bde..46ac5970dedc9228517113dfe5ea5fe4
      }
      return address;
  }
-@@ -363,7 +370,7 @@ static void Splash_BuildImagePacket(int tbp, int cbp) {
+@@ -363,7 +372,7 @@ static void Splash_BuildImagePacket(int tbp, int cbp) {
      *cursor++ = 0;
      *cursor++ = 0;
      *cursor++ = total | 0x51000000;
@@ -5721,7 +5749,7 @@ index fddc7986c53181049f608b2fed7b478623121bde..46ac5970dedc9228517113dfe5ea5fe4
      *cursor++ = 0xE;
      *cursor++ = 0;
      *cursor++ = 0xFFFFFFFF;
-@@ -371,22 +378,22 @@ static void Splash_BuildImagePacket(int tbp, int cbp) {
+@@ -371,22 +380,22 @@ static void Splash_BuildImagePacket(int tbp, int cbp) {
      *cursor++ = 0x3F;
      *cursor++ = 0;
      format = image->tex0.psm;
@@ -5820,10 +5848,10 @@ index 9158a8a2bd6b47784a7aaa33e7bd5e8787d6e157..a2f71653e166205babb740e9d138dab2
  /* the effect shown when item `kind` is used (files item_ms/...), item_effect_defs_by_kind[kind] (kinds 0x46 to 0x52 are used) */
  typedef struct {
 diff --git a/src/game/ui/title.c b/src/game/ui/title.c
-index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047bdafde968 100644
+index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa12060cc44 100644
 --- a/src/game/ui/title.c
 +++ b/src/game/ui/title.c
-@@ -7,6 +7,11 @@
+@@ -7,6 +7,12 @@
  #include <eeregs.h>
  #include <libgraph.h>
  #include "ui/menu_screens.h"
@@ -5831,11 +5859,12 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
 +void Widescreen_FillTitle(int on); /* PC: --widescreen, the picture behind the title fills the screen (game/widescreen.c) */
 +#include "port/disc_members.h" /* PC: the members the disc's archive has */
 +#include "port/import_saves.h"
-+#include "port/title_import.h" /* PC: a fifth choice while a PS2 memory card waits in import/ */
++#include "port/title_import.h" /* PC: the choices beyond the game's four */
++#include "port/plus.h"         /* PC: New Game Plus and Sorrow Mode */
  
  #define LOGO_FRAMES         300  /* each logo stays this long */
  #define PRESS_START_FRAMES  3600 /* the PRESS START screen goes back to the logos after this long */
-@@ -18,6 +23,7 @@ int SoundDriver_PlayStreamFile(int, char *, int);
+@@ -18,6 +24,7 @@ int SoundDriver_PlayStreamFile(int, char *, int);
  s32 Sound_PlayMenu(s32);
  int SoundDriver_FlushCommands(void);
  void Texture_SendTexFlush(void);
@@ -5843,23 +5872,31 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
  
  typedef void (*TitleScreenInit)(void);
  
-@@ -44,7 +50,8 @@ static BootSpriteTrack title_logo_left_track = { { 0, 32, 64, 100 }, { 128, 128,
+@@ -44,7 +51,9 @@ static BootSpriteTrack title_logo_left_track = { { 0, 32, 64, 100 }, { 128, 128,
  static BootSpriteTrack title_logo_right_track = { { 0, 32, 64, 100 }, { 128, 128, 128, 0 }, 64 };    /* 0x42C2D0 */
  static BootSpriteTrack press_start_track = { { 0, 60, 120, 999 }, { 32, 96, 32, 0 }, 120 };          /* 0x42C2F8 */
  static BootSpriteTrack copyright_track = { { 0, 32, 64, 100 }, { 96, 96, 96, 0 }, 64 };              /* 0x42C320 */
 -static BootSpriteTrack menu_choice_tracks[4] = {                                                     /* 0x42C348 */
-+static BootSpriteTrack menu_choice_tracks[5] = {                                                     /* 0x42C348 */
-+    { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 }, /* PC: one more */
++static BootSpriteTrack menu_choice_tracks[6] = {                                                     /* 0x42C348 */
++    { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 }, /* PC: two more */
++    { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 },
      { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 },
      { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 },
      { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 },
-@@ -88,21 +95,28 @@ static BootSprite title_logo_left_sprite;              /* 0x5FAE00 */
+@@ -88,21 +97,35 @@ static BootSprite title_logo_left_sprite;              /* 0x5FAE00 */
  static BootSprite title_logo_right_sprite;             /* 0x5FAE20 */
  static BootSprite press_start_sprite;                  /* 0x5FAE40 */
  static BootSprite copyright_sprite;                    /* 0x5FAE60 */
 -static BootSprite menu_choice_sprites[4];              /* 0x5FAE80 */
-+static BootSprite menu_choice_sprites[5];              /* 0x5FAE80 PC: one more */
-+static int menu_choice_count = 4;                      /* PC */
++static BootSprite menu_choice_sprites[6];              /* 0x5FAE80 PC: two more */
++/* PC: the choices on the screen, which are the menu's or, once a new game was chosen, its two modes */
++static int menu_choice_count = 4;
++static int menu_choice_results[6];                     /* what Title_Run returns for each: 1 to 4 the game's own */
++static s8 menu_shows_modes;
++static int menu_fade_in;                               /* frames left of the fade from one to the other */
++static BootSprite mode_note_sprites[2];
++#define MENU_PLUS_RESULT 7                             /* NEW GAME PLUS, never Title_Run's: it leads to the modes */
++#define MENU_GOING_BACK  2                             /* menu_confirmed: from the modes to the menu */
  static BootSprite game_over_choice_sprites[2];         /* 0x5FAEF0 */
  static BootSprite game_over_ok_sprite;                 /* 0x5FAF28 */
  static BootSprite game_over_sprite;                    /* 0x5FAF48 */
@@ -5883,7 +5920,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
      } while (result == 0);
      Title_StopMusic();
      return result;
-@@ -128,7 +142,9 @@ int Title_Init(void) {
+@@ -128,7 +151,9 @@ int Title_Init(void) {
      Title_LoadTexture("title\\itimaie_00.tm2", TITLE_TEXTURE_PICTURE_LEFT);
      Title_LoadTexture("title\\itimaie_01.tm2", TITLE_TEXTURE_PICTURE_MIDDLE);
      Title_LoadTexture("title\\itimaie_02.tm2", TITLE_TEXTURE_PICTURE_RIGHT);
@@ -5894,7 +5931,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
      Texture_SendTexFlush();
      return 0;
  }
-@@ -209,30 +225,30 @@ int Title_DrawSprite(float scale, BootSprite *sprite, int blend) {
+@@ -209,30 +234,30 @@ int Title_DrawSprite(float scale, BootSprite *sprite, int blend) {
      *packet_cursor++ = 0x20000000;
      *packet_cursor++ = 0xEE;
      *packet_cursor++ = 0;
@@ -5936,7 +5973,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
      sprite->frame++;
      if (sprite->track->length < sprite->frame) {
          sprite->frame = 0;
-@@ -283,6 +299,9 @@ void Title_InitLogos(void) {
+@@ -283,6 +308,9 @@ void Title_InitLogos(void) {
      Title_SetSprite(TITLE_TEXTURE_LOGO, -0x100, -0x20, 0x200, 0x40, &logo_sprite, &logo_track);
      Title_SetSprite(TITLE_TEXTURE_LOGO2, -0x100, -0x80, 0x200, 0x100, &logo2_sprite, &logo2_track);
      logo_phase = 0;
@@ -5946,7 +5983,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
  }
  
  /* One frame of the logo screen; after both logos, or on START, goes on to PRESS START. */
-@@ -351,9 +370,11 @@ int Title_UpdatePressStart(void) {
+@@ -351,9 +379,11 @@ int Title_UpdatePressStart(void) {
              return 0;
          }
      }
@@ -5958,35 +5995,145 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
      Title_DrawSprite(brightness, &press_start_sprite, 0);
      Title_DrawSprite(brightness, &copyright_sprite, 0);
      Title_DrawSprite(brightness, &title_logo_left_sprite, 2);
-@@ -379,9 +400,23 @@ int Title_InitMenu(void) {
-     Title_SetSprite(TITLE_TEXTURE_PICTURE_LEFT, -0x140, -0xE0, 0x100, 0x200, &picture_left_sprite, &picture_left_track);
-     Title_SetSprite(TITLE_TEXTURE_PICTURE_MIDDLE, -0x40, -0xE0, 0x100, 0x200, &picture_middle_sprite, &picture_middle_track);
-     Title_SetSprite(TITLE_TEXTURE_PICTURE_RIGHT, 0xC0, -0xE0, 0x80, 0x200, &picture_right_sprite, &picture_right_track);
-+    menu_choice_count = 4;
-+    if (port_import_waiting()) { /* PC: PS2 memory cards to import (port/title_import.h) */
-+        const TextureHeader *words[4];
-+
-+        for (i = 0; i < 4; i++) {
-+            words[i] = title_textures[TITLE_TEXTURE_MENU_CHOICE + i].file;
-+            menu_choice_sprites[i].pos_y = TITLE_IMPORT_TOP + i * TITLE_IMPORT_STEP;
-+        }
-+        title_textures[TITLE_IMPORT_TEXTURE].file = (TextureHeader *)TitleImport_Picture(words);
-+        title_textures[TITLE_IMPORT_TEXTURE].tex0 = *(BootTex0 *)&title_textures[TITLE_IMPORT_TEXTURE].file->tex0;
-+        Title_SetSprite(TITLE_IMPORT_TEXTURE, -0x100, TITLE_IMPORT_TOP + 4 * TITLE_IMPORT_STEP, 0x200, 0x40,
-+                        &menu_choice_sprites[4], &menu_choice_tracks[4]);
-+        menu_choice_count = 5;
-+    }
-     menu_choice = Menu_CardsHaveSaves();
-     menu_confirmed = FALSE;
--    for (i = 0; i < 4; i++) {
-+    for (i = 0; i < menu_choice_count; i++) {
-         if (menu_choice == i) {
-             menu_choice_tracks[i].length = 120;
-         } else {
-@@ -394,6 +429,33 @@ int Title_InitMenu(void) {
+@@ -365,35 +395,153 @@ int Title_UpdatePressStart(void) {
      return 0;
  }
  
+-/* Sets up the sprites of the menu: four choices in a column, the one Menu_CardsHaveSaves returns pulsing. */
+-int Title_InitMenu(void) {
++/* PC: one more choice at the bottom of the list: its texture and what it returns. Title_PlaceChoices then spreads them */
++static void Title_AddChoice(int texture, int result) {
++    int width = texture >= TITLE_WORD_TEXTURE ? 0x200 : 0x100;
++
++    Title_SetSprite(texture, -width / 2, 0, width, 0x40, &menu_choice_sprites[menu_choice_count], &menu_choice_tracks[menu_choice_count]);
++    menu_choice_results[menu_choice_count++] = result;
++}
++
++static void Title_AddWord(TitleWord word, int result) {
++    const TextureHeader *choices[4];
++    BootTexture *texture = &title_textures[TITLE_WORD_TEXTURE + word];
++    int i;
++
++    for (i = 0; i < 4; i++) {
++        choices[i] = title_textures[TITLE_TEXTURE_MENU_CHOICE + i].file;
++    }
++    texture->file = (TextureHeader *)TitleWord_Picture(word, title_textures[TITLE_TEXTURE_PRESS_START].file, choices);
++    texture->tex0 = *(BootTex0 *)&texture->file->tex0;
++    if (result != 0) {
++        Title_AddChoice(TITLE_WORD_TEXTURE + word, result);
++    }
++}
++
++static void Title_PlaceChoices(int top, int step, int choice) {
+     int i;
+ 
++    menu_choice = choice;
++    menu_confirmed = FALSE;
++    for (i = 0; i < menu_choice_count; i++) {
++        menu_choice_sprites[i].pos_y = top + i * step;
++        menu_choice_tracks[i].length = i == choice ? 120 : 0;
++    }
++}
++
++/* PC: the menu's choices, the one returning `result` pulsing */
++static void Title_ListMenu(int result) {
++    int i, choice = 0;
++
++    menu_shows_modes = FALSE;
++    menu_choice_count = 0;
++    Title_AddChoice(TITLE_TEXTURE_MENU_CHOICE + 0, 1);
++    if (Plus_HasClear()) { /* a cleared game's save is there */
++        Title_AddWord(TITLE_WORD_NEW_GAME_PLUS, MENU_PLUS_RESULT);
++    }
++    Title_AddChoice(TITLE_TEXTURE_MENU_CHOICE + 1, 2);
++    Title_AddChoice(TITLE_TEXTURE_MENU_CHOICE + 2, 3);
++    Title_AddChoice(TITLE_TEXTURE_MENU_CHOICE + 3, 4);
++    if (port_import_waiting()) { /* PS2 memory cards to import */
++        Title_AddWord(TITLE_WORD_IMPORT, TITLE_IMPORT_RESULT);
++    }
++    for (i = 0; i < menu_choice_count; i++) {
++        if (menu_choice_results[i] == result) {
++            choice = i;
++        }
++    }
++    switch (menu_choice_count) {
++    case 4:
++        Title_PlaceChoices(0x20, 0x20, choice); /* as the game has them */
++        break;
++    case 5:
++        Title_PlaceChoices(0x1C, 0x1A, choice);
++        break;
++    default:
++        Title_PlaceChoices(0x18, 0x16, choice);
++        break;
++    }
++}
++
++/* PC: the modes a new game may be played in, the original's pulsing */
++static void Title_ListModes(void) {
++    menu_shows_modes = TRUE;
++    menu_choice_count = 0;
++    Title_AddWord(TITLE_WORD_NORMAL_MODE, 1);
++    Title_AddWord(TITLE_WORD_SORROW_MODE, 1);
++    Title_AddWord(TITLE_WORD_NORMAL_NOTE, 0);
++    Title_AddWord(TITLE_WORD_SORROW_NOTE, 0);
++    Title_SetSprite(TITLE_WORD_TEXTURE + TITLE_WORD_NORMAL_NOTE, -0x100, 0x40, 0x200, 0x40, &mode_note_sprites[0], &copyright_track);
++    Title_SetSprite(TITLE_WORD_TEXTURE + TITLE_WORD_SORROW_NOTE, -0x100, 0x40, 0x200, 0x40, &mode_note_sprites[1], &copyright_track);
++    Title_PlaceChoices(-0x50, 0x28, 0);
++}
++
++/* Sets up the sprites of the menu: four choices in a column, the one Menu_CardsHaveSaves returns pulsing. */
++int Title_InitMenu(void) {
+     Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_LEFT, -0x100, -0xC0, 0x100, 0x100, &title_logo_left_sprite, &title_logo_left_track);
+     Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_RIGHT, 0, -0xC0, 0x100, 0x100, &title_logo_right_sprite, &title_logo_right_track);
+-    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 0, -0x80, 0x20, 0x100, 0x40, &menu_choice_sprites[0], &menu_choice_tracks[0]);
+-    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 1, -0x80, 0x40, 0x100, 0x40, &menu_choice_sprites[1], &menu_choice_tracks[1]);
+-    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 2, -0x80, 0x60, 0x100, 0x40, &menu_choice_sprites[2], &menu_choice_tracks[2]);
+-    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 3, -0x80, 0x80, 0x100, 0x40, &menu_choice_sprites[3], &menu_choice_tracks[3]);
+     Title_SetSprite(TITLE_TEXTURE_COPYRIGHT, -0x140, 0xB4, 0x280, 0x20, &copyright_sprite, &copyright_track);
+     Title_SetSprite(TITLE_TEXTURE_PICTURE_LEFT, -0x140, -0xE0, 0x100, 0x200, &picture_left_sprite, &picture_left_track);
+     Title_SetSprite(TITLE_TEXTURE_PICTURE_MIDDLE, -0x40, -0xE0, 0x100, 0x200, &picture_middle_sprite, &picture_middle_track);
+     Title_SetSprite(TITLE_TEXTURE_PICTURE_RIGHT, 0xC0, -0xE0, 0x80, 0x200, &picture_right_sprite, &picture_right_track);
+-    menu_choice = Menu_CardsHaveSaves();
+-    menu_confirmed = FALSE;
+-    for (i = 0; i < 4; i++) {
+-        if (menu_choice == i) {
+-            menu_choice_tracks[i].length = 120;
+-        } else {
+-            menu_choice_tracks[i].length = 0;
+-        }
+-    }
++    /* PC: the choices in a list of their own, as there may be more than four */
++    menu_fade_in = 0;
++    Title_ListMenu(Menu_CardsHaveSaves() ? 2 : 1);
+     Title_PlayMusic();
+     Pad_Update();
+     Pad_GetReport(0, 0);
+     return 0;
+ }
+ 
++/* PC: what a confirmed choice does once the screen has gone dark: Title_Run's result, or 0 when it leads from the menu to
++   the modes or back */
++static int Title_Chosen(void) {
++    int result = menu_choice_results[menu_choice];
++
++    menu_held_stick = 0xFFFF;
++    if (menu_shows_modes) {
++        if (menu_confirmed != MENU_GOING_BACK) {
++            Plus_ChooseSorrow(menu_choice);
++            return result;
++        }
++        Title_ListMenu(Plus_Chosen() ? MENU_PLUS_RESULT : 1);
++    } else if (result == 1 || result == MENU_PLUS_RESULT) {
++        Plus_Choose(result == MENU_PLUS_RESULT);
++        Title_ListModes();
++    } else {
++        return result;
++    }
++    menu_fade_in = TITLE_FADE_FRAMES;
++    return 0;
++}
++
 +/* PC: the mouse's pointing on the title's choices (port/include/port/menu_pointer.h): the choice the cursor is on,
 +   the choices' sprites (each one's text in the middle half of its height, as they are drawn half their height
 +   apart), and the presses it adds to the pad's for this frame. The screen is the 640 x 448 frame, the sprites
@@ -6017,24 +6164,35 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
  /* One frame of the menu: moves the choice with the pad, and once one is confirmed
     fades the screen out and returns the choice plus one. Returns 0 until then. */
  int Title_UpdateMenu(void) {
-@@ -413,10 +475,16 @@ int Title_UpdateMenu(void) {
+@@ -413,13 +561,24 @@ int Title_UpdateMenu(void) {
      }
      stick_pressed = stick & ~menu_held_stick;
      menu_held_stick = stick;
-+    if (!menu_confirmed) {
+-    if (menu_confirmed) {
++    if (!menu_confirmed && menu_fade_in == 0) {
 +        Title_Point(menu_choice, menu_choice_sprites, menu_choice_count, report); /* PC: the mouse's pointing */
 +    }
-     if (menu_confirmed) {
++    if (menu_fade_in > 0) { /* PC */
++        menu_fade_in--;
++        brightness = (TITLE_FADE_FRAMES - menu_fade_in) / 30.0f;
++    } else if (menu_confirmed) {
          screen_timer--;
          if (screen_timer <= 0) {
-             menu_held_stick = 0xFFFF;
-+            if (menu_choice == TITLE_IMPORT_CHOICE) { /* PC */
-+                return TITLE_IMPORT_RESULT;
+-            menu_held_stick = 0xFFFF;
+-            return menu_choice + 1;
++            i = Title_Chosen(); /* PC: was the choice plus one */
++            if (i != 0) {
++                return i;
 +            }
-             return menu_choice + 1;
          }
          brightness = screen_timer / 30.0f;
-@@ -431,16 +499,18 @@ int Title_UpdateMenu(void) {
++    } else if (menu_shows_modes && (((PadReportUnion *)report)->pressed.buttons & PAD_CIRCLE)) { /* PC */
++        menu_confirmed = MENU_GOING_BACK;
++        screen_timer = TITLE_FADE_FRAMES;
+     } else if (((PadReportUnion *)report)->pressed.buttons & (PAD_CROSS | PAD_START)) {
+         menu_confirmed = TRUE;
+         screen_timer = TITLE_FADE_FRAMES;
+@@ -431,19 +590,26 @@ int Title_UpdateMenu(void) {
          } else if ((stick_pressed | ((PadReportUnion *)report)->pressed.buttons) & PAD_DOWN) {
              menu_choice++;
          }
@@ -6043,19 +6201,30 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
          menu_choice_sprites[menu_choice].frame = 60;
          menu_choice_tracks[menu_choice].length = 120;
      }
++    if (brightness < 0.0f) { /* PC: the frame the modes take the menu's place in */
++        brightness = 0.0f;
++    }
 +    Widescreen_FillTitle(1); /* PC */
      Title_DrawSprite(brightness, &picture_left_sprite, 2);
      Title_DrawSprite(brightness, &picture_middle_sprite, 2);
      Title_DrawSprite(brightness, &picture_right_sprite, 2);
-+    Widescreen_FillTitle(0); /* PC */
-     Title_DrawSprite(brightness, &title_logo_left_sprite, 2);
-     Title_DrawSprite(brightness, &title_logo_right_sprite, 2);
+-    Title_DrawSprite(brightness, &title_logo_left_sprite, 2);
+-    Title_DrawSprite(brightness, &title_logo_right_sprite, 2);
 -    for (i = 0; i < 4; i++) {
++    Widescreen_FillTitle(0); /* PC */
++    if (!menu_shows_modes) { /* PC */
++        Title_DrawSprite(brightness, &title_logo_left_sprite, 2);
++        Title_DrawSprite(brightness, &title_logo_right_sprite, 2);
++    }
 +    for (i = 0; i < menu_choice_count; i++) {
          Title_DrawSprite(brightness, &menu_choice_sprites[i], 0);
      }
-     Title_DrawSprite(brightness, &copyright_sprite, 0);
-@@ -455,6 +525,9 @@ int Title_RunGameOver(void) {
+-    Title_DrawSprite(brightness, &copyright_sprite, 0);
++    Title_DrawSprite(brightness, menu_shows_modes ? &mode_note_sprites[menu_choice] : &copyright_sprite, 0); /* PC: a mode's note */
+     return 0;
+ }
+ 
+@@ -455,6 +621,9 @@ int Title_RunGameOver(void) {
      do {
          result = Title_UpdateGameOver();
          Title_SwapBuffers();
@@ -6065,7 +6234,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
      } while (result == 0);
      return result;
  }
-@@ -466,7 +539,7 @@ int Title_InitGameOver(void) {
+@@ -466,7 +635,7 @@ int Title_InitGameOver(void) {
      sceGsSyncV(0);
      sceGsResetGraph(0, 1, 2, 1);
      sceGsSetDefDBuff(&title_dbuff, 0, 640, 224, 3, 0, 1);
@@ -6074,7 +6243,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047b
      ((int (*)(void))Title_SwapBuffers)(); // match: called as if it returned a value, which keeps $2 busy
      texture_cursor = (TextureHeader *)map_file_area;
      Title_LoadTexture("title\\gameover_load.tm2", TITLE_TEXTURE_GAME_OVER_LOAD);
-@@ -510,6 +583,9 @@ int Title_UpdateGameOver(void) {
+@@ -510,6 +679,9 @@ int Title_UpdateGameOver(void) {
      }
      stick_pressed = stick & ~game_over_held_stick;
      game_over_held_stick = stick;
@@ -6107,23 +6276,25 @@ index d2f5e8400d6b90650eee3a9655e84c6329a51bd7..2d741d35a5e232d8215604a8882257f3
  int Title_Run(int screen);
  int Title_Init(void);
 diff --git a/src/game/ui/title_menu.c b/src/game/ui/title_menu.c
-index 2d93d8ffe6c19858a638f7e6f0beb307be469ea1..7311d3c7919b8ad25919dcb9b1288915cd1a78a5 100644
+index 2d93d8ffe6c19858a638f7e6f0beb307be469ea1..f48acf85cb9be806604f186fda5f12c7a18fbf49 100644
 --- a/src/game/ui/title_menu.c
 +++ b/src/game/ui/title_menu.c
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,8 @@
  #include "ui/title.h"
  #include "ui/menu_screens.h"
  #include "item/item.h"
 +#include "port/import_saves.h" /* PC */
++#include "port/plus.h"         /* PC */
  
  extern u8 item_counts[];
  extern u8 spell_levels[6][5];
-@@ -28,8 +29,15 @@ int TitleMenu_Run(void) {
+@@ -28,8 +30,16 @@ int TitleMenu_Run(void) {
              Menu_Run(3);
              screen = 2;
              break;
 +        case 6: /* PC: PS2 saves imported (port/title_import.h) */
 +            port_import_screen();
++            Plus_ForgetClear(); /* (a cleared game may have come in) */
 +            screen = 2;
 +            break;
 +        case 5: /* PC: a quick save was loaded, as a save loaded by case 2 (game/quicksave.c) */
@@ -6135,22 +6306,23 @@ index 2d93d8ffe6c19858a638f7e6f0beb307be469ea1..7311d3c7919b8ad25919dcb9b1288915
  
  /* Whether the player has any item other than the keys and the "none" items (the main menu's item screen). */
 diff --git a/src/game/ui/trade.c b/src/game/ui/trade.c
-index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a04f9d84ef 100644
+index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..f9a43da9ea0a067fe725f54c899c5588527bb7ff 100644
 --- a/src/game/ui/trade.c
 +++ b/src/game/ui/trade.c
-@@ -17,6 +17,11 @@
+@@ -17,6 +17,12 @@
  #include "gfx/gs.h"
  #include "save/save_card.h"
  #include "ui/menu_screens.h"
 +#include "ui/menu_point.h" /* PC: the mouse's pointing */
 +#include <libvu0.h>
++#include "port/plus.h" /* PC */
 +#include "port/own_text.h" /* PC: the Smith's words in the language played */
 +#include <stdio.h>
 +#include <string.h>
  
  extern u8 item_counts[380];
  extern LevelDef item_name_defs[380];
-@@ -68,8 +73,7 @@ extern s32 owned_list_count;
+@@ -68,8 +74,7 @@ extern s32 owned_list_count;
              LINK_ITEM(&(nodes)[i], item_list_page_mark)                                                                     \
          }                                                                                                          \
      }
@@ -6160,7 +6332,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  void Vram_Clear(int, int);
  void Sound_MutePositional(void);
  void Sound_UnmutePositional(void);
-@@ -86,7 +90,9 @@ extern s32 modal_even_field;       /* what Menu_EndFrame returned (the field); n
+@@ -86,7 +91,9 @@ extern s32 modal_even_field;       /* what Menu_EndFrame returned (the field); n
  extern s32 trade_pad_change_frames; /* counts 20 frames without buttons after the pad type changed */
  extern u16 menu_buttons;
  extern s32 trade_run_step;          /* which of trade_run_steps runs */
@@ -6171,7 +6343,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  extern int context1_buffer_half;
  extern int trade_step;              /* which of trade_steps runs */
  extern HandlerContext trade_context; /* what the trade steps and handlers get */
-@@ -104,9 +110,8 @@ extern MenuItem *item_list_last_page;
+@@ -104,9 +111,8 @@ extern MenuItem *item_list_last_page;
  extern s32 item_list_count;
  extern void (*trade_handler)(HandlerContext *); /* the screen Trade_RunHandler runs */
  extern s32 menu_file_block_count;
@@ -6183,7 +6355,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  void func_001095D0(void);
  void func_001095D8(void);
  void Packet_SwapBuffers(void);
-@@ -114,7 +119,7 @@ void Packet_SendChain(void);
+@@ -114,7 +120,7 @@ void Packet_SendChain(void);
  void Packet_WaitForSend(void);
  void GsDraw_QueueTexFlush(void);
  void TextureTable_QueueAll(TextureTableHeader *);
@@ -6192,7 +6364,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  void MenuTexture_Upload(void *, LoadedBlockRef *);
  extern LinkNode *model_load_chain;
  /* the loads of the model shown and of the four the cursor brings on with up (0x10), down (0x40), left (0x80) and
-@@ -130,12 +135,12 @@ extern s8 trade_screen_state;       /* 0: fading in, 1: open, 2 and up: fading o
+@@ -130,12 +136,12 @@ extern s8 trade_screen_state;       /* 0: fading in, 1: open, 2 and up: fading o
  s32 Sound_PlayMenu(s32);
  int Menu_SetBlendMode(u8 mode);
  void MenuDraw_Bar(MenuCursorBar *);
@@ -6207,7 +6379,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  /* the three kind words table 4's stock list shows: "Bones", "Scales", "Claws" in half-width glyph codes
     (0x800 | character - 0x20; MenuText_DrawWrapped draws code 0x800 + n as half-width cell n) */
  extern TradeValue bones_label[4];
-@@ -171,10 +176,7 @@ extern s32 D_00446E2C;
+@@ -171,10 +177,7 @@ extern s32 D_00446E2C;
  extern s32 D_00446E3C;
  extern s32 D_00446E80;
  extern s8 trade_panel_state;        /* the panel's fade: 0 in, 1 open, 2 out and close, 3 out */
@@ -6219,7 +6391,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  int Menu_IsEquipSlotFilled(s32, u32);
  s32 MenuText_SetColor(ColorBytes bytes);
  s32 MenuText_DrawWrapped(u16 *, s32);
-@@ -194,7 +196,7 @@ static inline s32 ScaleValue(s32 value, s32 percent, s32 divisor) {
+@@ -194,7 +197,7 @@ static inline s32 ScaleValue(s32 value, s32 percent, s32 divisor) {
  #define DRAW_PACKETS(packets, count, param)                                                          \
      for (i = 0; i < (count); i++) {                                                                  \
          SELECT_PART((s8)(packets)[i].blend_mode);                                                    \
@@ -6228,7 +6400,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          SELECT_PART(0);                                                                              \
      }
  extern PlayerState player_state;
-@@ -209,6 +211,8 @@ extern s32 D_00446E48;
+@@ -209,6 +212,8 @@ extern s32 D_00446E48;
  extern s32 D_00446E4C;
  extern s32 D_00446E50;
  s32 MenuText_DrawLineCentered(u16 *, s32);
@@ -6237,7 +6409,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  extern f32 trade_owned_list_model_position[4];
  extern f32 trade_owned_list_model_angle;
  /* Starts every packet of a list at its full alpha. match: the alpha is read as an unsigned bit-field */
-@@ -219,12 +223,11 @@ extern f32 trade_owned_list_model_angle;
+@@ -219,12 +224,11 @@ extern f32 trade_owned_list_model_angle;
  extern f32 trade_give_amount_model_position[4];
  extern f32 trade_give_amount_model_angle;
  void Menu_ClearEquipSlot(s8);
@@ -6255,7 +6427,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  #define PAGE_ROWS 7
  /* Scrolls the window and the cursor up one row; FALSE once the window is at the top of the list. */
  static inline s32 func_001ED738_ScrollUp(void) {
-@@ -244,6 +247,8 @@ extern MenuItem *smith_collect_list_top[4]; /* the same three for the list of it
+@@ -244,6 +248,8 @@ extern MenuItem *smith_collect_list_top[4]; /* the same three for the list of it
  extern MenuItem *smith_collect_list_page_mark[4];
  extern MenuItem *smith_collect_list_cursor[];
  extern ClockTime current_play_time;
@@ -6264,7 +6436,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  void PlayTime_Update(void);
  int PlayTime_SecondsBetween(ClockTime, ClockTime);
  /* Adds a node to the end of the ring being built; `seventh` remembers the seventh one added. */
-@@ -285,12 +290,15 @@ extern s32 smith_step;              /* which of smith_steps runs */
+@@ -285,12 +291,15 @@ extern s32 smith_step;              /* which of smith_steps runs */
  extern HandlerContext smith_context; /* what the smith steps and handlers get */
  extern u32 pretune_part_count;              /* how many parts the screen has */
  extern u32 tune_mess_part_count;
@@ -6282,7 +6454,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  extern f32 smith_upgrade_list_model_position[4];
  extern u32 tune_part_count;              /* how many parts the screen has */
  extern SpritePacket *tune_parts;
-@@ -356,8 +364,8 @@ static inline s32 func_001F67C8_ScrollDown(void) {
+@@ -356,8 +365,8 @@ static inline s32 func_001F67C8_ScrollDown(void) {
  extern s32 save_screen_run_step;    /* which of save_screen_run_steps runs */
  extern int save_screen_step;        /* which of save_screen_steps runs */
  extern int save_screen_pad_change_frames; /* counts 20 frames without buttons after the pad type changed */
@@ -6293,7 +6465,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  extern HandlerContext save_screen_context; /* what the save screen steps get */
  extern int (*save_screen_handler)(); /* the screen SaveScreen_RunHandler runs */
  extern float pulse_sprite_alpha;
-@@ -447,6 +455,7 @@ static int SaveScreen_Start(HandlerContext *context);
+@@ -447,6 +456,7 @@ static int SaveScreen_Start(HandlerContext *context);
  static int SaveScreen_RunHandler(void);
  static int SaveScreen_CutModelChain(void);
  static void SaveScreen_UpdateCardSelect(void);
@@ -6301,7 +6473,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  static void SaveScreen_UpdateSaveList(void);
  
  /* the six value tables (trade_value_tables), numbered from 1 like trade_stock_1...: trade_values_N is the one
-@@ -603,6 +612,7 @@ void Trade_Run(s32 value) {
+@@ -603,6 +613,7 @@ void Trade_Run(s32 value) {
                  menu_buttons = 0;
              }
          }
@@ -6309,7 +6481,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      }
      sceGsSyncPath(0, 0);
      while (sceGsSyncV(0) != 0) {
-@@ -628,7 +638,7 @@ static s32 Trade_CopyFrameToTexture(void) {
+@@ -628,7 +639,7 @@ static s32 Trade_CopyFrameToTexture(void) {
      packet[1] = 0x100B4000; // match: the tag word packet[0] is written last
      packet[2] = 0xE;
      packet[3] = 0;
@@ -6318,7 +6490,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      packet[6] = 0x4C;
      packet[7] = 0;
      packet[8] = 0;
-@@ -643,7 +653,7 @@ static s32 Trade_CopyFrameToTexture(void) {
+@@ -643,7 +654,7 @@ static s32 Trade_CopyFrameToTexture(void) {
      packet[17] = 0xE00000;
      packet[18] = 0x40;
      packet[19] = 0;
@@ -6327,7 +6499,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      packet[22] = 0x6;
      packet[23] = 0;
      packet[24] = 0x80808080;
-@@ -692,7 +702,7 @@ static s32 Trade_CopyFrameToTexture(void) {
+@@ -692,7 +703,7 @@ static s32 Trade_CopyFrameToTexture(void) {
      packet[69] = 0;
      packet[70] = 0x5;
      packet[71] = 0;
@@ -6336,7 +6508,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      packet[74] = 0x4C;
      packet[75] = 0;
      packet[76] = 0;
-@@ -726,7 +736,7 @@ static s32 Trade_CopyFrameToTexture(void) {
+@@ -726,7 +737,7 @@ static s32 Trade_CopyFrameToTexture(void) {
      packet[0] = 0x8019;
      while ((*D2_CHCR & D_CHCR_STR) || (*GIF_STAT & GIF_STAT_APATH));
      *D2_QWC = 26;
@@ -6345,7 +6517,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      *D2_CHCR = D_CHCR_STR;
      sceGsSyncPath(0, 0);
      trade_run_step++;
-@@ -776,7 +786,7 @@ static s32 Trade_Start(HandlerContext *context) {
+@@ -776,7 +787,7 @@ static s32 Trade_Start(HandlerContext *context) {
      packet[7] = 0;
      while ((*D2_CHCR & D_CHCR_STR) || (*GIF_STAT & GIF_STAT_APATH));
      *D2_QWC = 2;
@@ -6354,7 +6526,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      *D2_CHCR = D_CHCR_STR;
      Trade_BuildItemRings(context->arg);
      Menu_InitLoadBuffers();
-@@ -840,22 +850,22 @@ static void Trade_ChainModels(void) {
+@@ -840,22 +851,22 @@ static void Trade_ChainModels(void) {
          Menu_TakeLoadBuffer(&model_load_left);
          Menu_TakeLoadBuffer(&model_load_right);
          model_load_shown.next = &model_load_up;
@@ -6382,7 +6554,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          model_load_right.done = 0;
          model_load_shown.stage = model_load_right.stage = 0;
          model_load_chain = &model_load_shown;
-@@ -899,6 +909,9 @@ static void Trade_UpdateSelectScreen(HandlerContext *context) {
+@@ -899,6 +910,9 @@ static void Trade_UpdateSelectScreen(HandlerContext *context) {
          }
      }
      context->active_list = (context->active_list + 2) % 2;
@@ -6392,7 +6564,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  
      bar_drawn = 0;
      for (i = 0; i < preshop_part_count; i++) {
-@@ -923,7 +936,7 @@ static void Trade_UpdateSelectScreen(HandlerContext *context) {
+@@ -923,7 +937,7 @@ static void Trade_UpdateSelectScreen(HandlerContext *context) {
          }
          kind = preshop_parts[i].handler_index;
          SELECT_PART((s8)preshop_parts[i].blend_mode);
@@ -6401,7 +6573,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          SELECT_PART(0);
      }
  
-@@ -1028,7 +1041,7 @@ static void Trade_UpdateStockList(HandlerContext *context) {
+@@ -1028,7 +1042,7 @@ static void Trade_UpdateStockList(HandlerContext *context) {
      SpritePacket *packets;
      u32 full_alpha;
      u32 count;
@@ -6410,7 +6582,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      s32 text_offset;
  
      if (trade_stock_list_cursor[0] == NULL) {
-@@ -1061,34 +1074,37 @@ static void Trade_UpdateStockList(HandlerContext *context) {
+@@ -1061,34 +1075,37 @@ static void Trade_UpdateStockList(HandlerContext *context) {
          if (kind == 3) {
              switch (shop_parts[i].slot) {
              case 0:
@@ -6454,7 +6626,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      bar_node = trade_stock_list_top[0];
      for (bar_row = 0; bar_row < 7; bar_row++, bar_node = bar_node->prev) {
          if (bar_node == trade_stock_list_cursor[0]) {
-@@ -1112,13 +1128,13 @@ static void Trade_UpdateStockList(HandlerContext *context) {
+@@ -1112,13 +1129,13 @@ static void Trade_UpdateStockList(HandlerContext *context) {
      }
  
      if (context->arg == 4) {
@@ -6470,7 +6642,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
              label = scales_label;
              break;
          case 3:
-@@ -1130,15 +1146,15 @@ static void Trade_UpdateStockList(HandlerContext *context) {
+@@ -1130,15 +1147,15 @@ static void Trade_UpdateStockList(HandlerContext *context) {
              break;
          }
          MenuText_SetPen(position);
@@ -6489,7 +6661,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          row_position.f.mid16 += 0xB0;
          if (trade_stock_list_page_mark[0]->prev == node) {
              break;
-@@ -1323,10 +1339,10 @@ static void Trade_UpdateStockList(HandlerContext *context) {
+@@ -1323,10 +1340,10 @@ static void Trade_UpdateStockList(HandlerContext *context) {
      text_number = current->item_number + MSG_ITEM_TEXT_FIRST + 1; // match: a variable, so the offset is added before the index is scaled
      text_offset = ((s32 *)texts)[text_number];
      MenuText_SetColor(menu_draw_color);
@@ -6502,7 +6674,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      }
  
      if (modal_input_locked == 0) {
-@@ -1447,7 +1463,7 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
+@@ -1447,7 +1464,7 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
      SpritePacket *packets;
      u32 count;
      MenuItem *current;
@@ -6511,7 +6683,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      s32 text_offset;
      f32 angle;
  
-@@ -1510,23 +1526,23 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
+@@ -1510,23 +1527,23 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
          if (kind == 3) {
              switch (shop_parts[i].slot) {
              case 0:
@@ -6540,7 +6712,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          }
          SELECT_PART(0);
      }
-@@ -1667,11 +1683,11 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
+@@ -1667,11 +1684,11 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
  
      node = trade_stock_list_top[0];
      MenuText_SetColor(menu_draw_color);
@@ -6554,7 +6726,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          position.f.mid16 += 0xB0;
          if (trade_stock_list_page_mark[0]->prev == node) {
              break;
-@@ -1701,21 +1717,21 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
+@@ -1701,21 +1718,21 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
          SELECT_PART((s8)shop_mess_parts[i].blend_mode);
          kind = shop_mess_parts[i].handler_index;
          if (context->arg != 4) {
@@ -6582,7 +6754,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          MenuText_SetPen(position);
          switch (item_name_defs[trade_stock_list_cursor[0]->item_number].upgrade_material_kind & 3) {
          case 1:
-@@ -1723,7 +1739,7 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
+@@ -1723,7 +1740,7 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
              break;
          case 2:
              label = scales_label;
@@ -6591,7 +6763,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
              break;
          case 3:
              label = claws_label;
-@@ -1732,19 +1748,19 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
+@@ -1732,19 +1749,19 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
              label = claws_label;
              break;
          }
@@ -6615,7 +6787,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      }
  
      if (modal_input_locked == 0) {
-@@ -1881,6 +1897,53 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
+@@ -1881,6 +1898,53 @@ static void Trade_UpdateTakeAmount(HandlerContext *context) {
      }
  }
  
@@ -6669,7 +6841,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  /* The trade screen while the list of what the player owns is shown: draws the list, the cursor bar, the turning
     model's matrix and the chosen item's values, and handles the buttons and the fades in and out. */
  static void Trade_UpdateOwnedList(HandlerContext *context) {
-@@ -1908,7 +1971,7 @@ static void Trade_UpdateOwnedList(HandlerContext *context) {
+@@ -1908,7 +1972,7 @@ static void Trade_UpdateOwnedList(HandlerContext *context) {
      s32 worn;
      SpritePacket *packets;
      u32 count;
@@ -6678,7 +6850,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      s32 text_offset;
      s32 group;
  
-@@ -1929,25 +1992,27 @@ static void Trade_UpdateOwnedList(HandlerContext *context) {
+@@ -1929,25 +1993,27 @@ static void Trade_UpdateOwnedList(HandlerContext *context) {
          if (kind == 3) {
              switch (shop_parts[i].slot) {
              case 0:
@@ -6710,7 +6882,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      for (bar_row = 0, bar_node = item_list_top[0]; bar_row < 7; bar_row++, bar_node = bar_node->prev) {
          if (bar_node == item_list_cursor[0]) {
              bar.first.f.lo16 = 0x6FE0;
-@@ -1970,7 +2035,7 @@ static void Trade_UpdateOwnedList(HandlerContext *context) {
+@@ -1970,7 +2036,7 @@ static void Trade_UpdateOwnedList(HandlerContext *context) {
      }
  
      MenuText_SetColor(menu_draw_color);
@@ -6719,7 +6891,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      row = 0;
      memset(&view_matrix, 0, 0x40);
      view_matrix.rows[2][2] = view_matrix.rows[1][1] = view_matrix.rows[0][0] = 0.8f;
-@@ -1987,7 +2052,7 @@ static void Trade_UpdateOwnedList(HandlerContext *context) {
+@@ -1987,7 +2053,7 @@ static void Trade_UpdateOwnedList(HandlerContext *context) {
      for (; row < 7; node = node->prev, row++) {
          item = &item_name_defs[node->item_number];
          MenuText_SetPen(position);
@@ -6728,7 +6900,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          position.f.mid16 += 0xB0;
          if (item_list_page_mark[0]->prev == node) {
              break;
-@@ -2146,10 +2211,10 @@ static void Trade_UpdateOwnedList(HandlerContext *context) {
+@@ -2146,10 +2212,10 @@ static void Trade_UpdateOwnedList(HandlerContext *context) {
      texts = Message_GetFontText(menu_heap);
      text_index = current->item_number + MSG_ITEM_TEXT_FIRST + 1; // match: the index is worked out apart from the load
      text_offset = ((s32 *)texts)[text_index];
@@ -6741,7 +6913,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      }
  
      if (modal_input_locked == 0) {
-@@ -2258,7 +2323,7 @@ static void Trade_UpdateGiveAmount(HandlerContext *context) {
+@@ -2258,7 +2324,7 @@ static void Trade_UpdateGiveAmount(HandlerContext *context) {
      SpritePacket *packets;
      u32 count;
      MenuItem *current;
@@ -6750,7 +6922,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      s32 text_offset;
      f32 angle;
  
-@@ -2294,22 +2359,22 @@ static void Trade_UpdateGiveAmount(HandlerContext *context) {
+@@ -2294,22 +2360,22 @@ static void Trade_UpdateGiveAmount(HandlerContext *context) {
          if (kind == 3) {
              switch (shop_parts[i].slot) {
              case 0:
@@ -6777,7 +6949,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          }
          SELECT_PART(0);
      }
-@@ -2452,10 +2517,10 @@ static void Trade_UpdateGiveAmount(HandlerContext *context) {
+@@ -2452,10 +2518,10 @@ static void Trade_UpdateGiveAmount(HandlerContext *context) {
      }
  
      node = item_list_top[0];
@@ -6790,7 +6962,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          if (item_list_page_mark[0]->prev == node) {
              break;
          }
-@@ -2483,24 +2548,24 @@ static void Trade_UpdateGiveAmount(HandlerContext *context) {
+@@ -2483,24 +2549,24 @@ static void Trade_UpdateGiveAmount(HandlerContext *context) {
          }
          kind = shop_mess_parts[i].handler_index;
          SELECT_PART((s8)shop_mess_parts[i].blend_mode);
@@ -6820,7 +6992,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      }
  
      if (modal_input_locked == 0) {
-@@ -2727,6 +2792,7 @@ static void Smith_BuildItemRings(s32 mode) {
+@@ -2727,6 +2793,7 @@ static void Smith_BuildItemRings(s32 mode) {
      MenuItem *first = NULL;
      s32 count = 0;
      s32 i;
@@ -6828,7 +7000,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  
      item_list_top[0] = NULL;
      item_list_page_mark[0] = NULL;
-@@ -2782,11 +2848,12 @@ static void Smith_BuildItemRings(s32 mode) {
+@@ -2782,11 +2849,12 @@ static void Smith_BuildItemRings(s32 mode) {
      owned_list_first = NULL;
      owned_list_last_page = NULL;
      PlayTime_Update();
@@ -6842,7 +7014,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                      // match: written out; through APPEND's `(node)->next` the item pointer is reduced differently
                      count++;
                      if (count == 7) {
-@@ -2802,7 +2869,7 @@ static void Smith_BuildItemRings(s32 mode) {
+@@ -2802,7 +2870,7 @@ static void Smith_BuildItemRings(s32 mode) {
                  }
              } else {
                  if (i != 220 && worn_item_level_records[i - 220].in_smith_rings != 0 && !(item_name_defs[i].state & 2) &&
@@ -6851,7 +7023,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                      count++;
                      if (count == 7) {
                          smith_collect_list_page_mark[0] = &all_item_entries[i];
-@@ -2887,6 +2954,7 @@ void Smith_Run(void) {
+@@ -2887,6 +2955,7 @@ void Smith_Run(void) {
                  menu_buttons = 0;
              }
          }
@@ -6859,7 +7031,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      }
      sceGsSyncPath(0, 0);
      while (sceGsSyncV(0) != 0) {
-@@ -2927,7 +2995,7 @@ static s32 Smith_Start(void) {
+@@ -2927,7 +2996,7 @@ static s32 Smith_Start(void) {
      packet[7] = 0;
      while ((*D2_CHCR & D_CHCR_STR) || (*GIF_STAT & GIF_STAT_APATH));
      *D2_QWC = 2;
@@ -6868,7 +7040,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      *D2_CHCR = D_CHCR_STR;
      memset(screen_part_alphas, 0, 0x400);
      memset(panel_part_alphas, 0, 0x400);
-@@ -2960,7 +3028,7 @@ static s32 Smith_CopyFrameToTexture(void) {
+@@ -2960,7 +3029,7 @@ static s32 Smith_CopyFrameToTexture(void) {
      packet[1] = 0x100B4000; // match: the tag word packet[0] is written last
      packet[2] = 0xE;
      packet[3] = 0;
@@ -6877,7 +7049,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      packet[6] = 0x4C;
      packet[7] = 0;
      packet[8] = 0;
-@@ -2975,7 +3043,7 @@ static s32 Smith_CopyFrameToTexture(void) {
+@@ -2975,7 +3044,7 @@ static s32 Smith_CopyFrameToTexture(void) {
      packet[17] = 0xE00000;
      packet[18] = 0x40;
      packet[19] = 0;
@@ -6886,7 +7058,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      packet[22] = 0x6;
      packet[23] = 0;
      packet[24] = 0x80808080;
-@@ -3024,7 +3092,7 @@ static s32 Smith_CopyFrameToTexture(void) {
+@@ -3024,7 +3093,7 @@ static s32 Smith_CopyFrameToTexture(void) {
      packet[69] = 0;
      packet[70] = 0x5;
      packet[71] = 0;
@@ -6895,7 +7067,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      packet[74] = 0x4C;
      packet[75] = 0;
      packet[76] = 0;
-@@ -3058,7 +3126,7 @@ static s32 Smith_CopyFrameToTexture(void) {
+@@ -3058,7 +3127,7 @@ static s32 Smith_CopyFrameToTexture(void) {
      packet[0] = 0x8019;
      while ((*D2_CHCR & D_CHCR_STR) || (*GIF_STAT & GIF_STAT_APATH));
      *D2_QWC = 26;
@@ -6904,7 +7076,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      *D2_CHCR = D_CHCR_STR;
      sceGsSyncPath(0, 0);
      smith_run_step++;
-@@ -3133,11 +3201,34 @@ static void Smith_ChainModels(void) {
+@@ -3133,11 +3202,34 @@ static void Smith_ChainModels(void) {
      }
  }
  
@@ -6940,7 +7112,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      s32 bar_drawn;
      MenuCursorBar bar;
      u32 full_alpha;
-@@ -3152,8 +3243,16 @@ static void Smith_UpdateSelectScreen(HandlerContext *context) {
+@@ -3152,8 +3244,16 @@ static void Smith_UpdateSelectScreen(HandlerContext *context) {
              context->active_list++;
          }
      }
@@ -6959,7 +7131,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  
      bar_drawn = FALSE;
      for (i = 0; i < pretune_part_count; i++) {
-@@ -3176,14 +3275,24 @@ static void Smith_UpdateSelectScreen(HandlerContext *context) {
+@@ -3176,14 +3276,24 @@ static void Smith_UpdateSelectScreen(HandlerContext *context) {
              MenuDraw_Bar(&bar);
          }
          ((int (*)(s8))Menu_SetBlendMode)(pretune_parts[i].blend_mode); // match: the byte is passed sign-extended here
@@ -6986,7 +7158,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          }
      }
  
-@@ -3352,7 +3461,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
+@@ -3352,7 +3462,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
      s32 row;
      s32 number;
      s32 index;
@@ -6995,7 +7167,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      s32 entry;
      s32 variant;
      f32 angle;
-@@ -3388,22 +3497,24 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
+@@ -3388,22 +3498,24 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
          if (kind == 3) {
              switch (tune_parts[i].slot) {
              case 0:
@@ -7024,7 +7196,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      item = item_list_top[0];
      for (row = 0; row < 7; row++, item = item->prev) {
          if (item == item_list_cursor[0]) {
-@@ -3430,7 +3541,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
+@@ -3430,7 +3542,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
      for (line = 0, node = item_list_top[0]; line < 7; node = node->prev, line++) {
          def = &item_name_defs[node->item_number];
          MenuText_SetPen(word);
@@ -7033,7 +7205,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          word.f.mid16 += 0xB0;
          if (item_list_page_mark[0]->prev == node) {
              break;
-@@ -3490,7 +3601,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
+@@ -3490,7 +3602,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
              }
              for (i = 0; i < shop_g_part_count; i++) {
                  SELECT_PART((s8)shop_g_parts[i].blend_mode);
@@ -7042,7 +7214,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_g_parts;
-@@ -3522,7 +3633,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
+@@ -3522,7 +3634,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
              }
              for (i = 0; i < shop_g2_part_count; i++) {
                  SELECT_PART((s8)shop_g2_parts[i].blend_mode);
@@ -7051,7 +7223,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_g2_parts;
-@@ -3555,7 +3666,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
+@@ -3555,7 +3667,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
              }
              for (i = 0; i < shop_a_part_count; i++) {
                  SELECT_PART((s8)shop_a_parts[i].blend_mode);
@@ -7060,7 +7232,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_a_parts;
-@@ -3599,7 +3710,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
+@@ -3599,7 +3711,7 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
      word.raw = 0x000A875083207080;
      MenuText_SetPen(word);
      if (entry != 0) {
@@ -7069,7 +7241,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      }
      if ((menu_buttons & PAD_CROSS) && modal_input_locked == 0) {
          if ((item_list_cursor[0]->item_number < 220 ? GetWeaponLevel(item_list_cursor[0]->item_number - 150) < 100
-@@ -3687,6 +3798,119 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
+@@ -3687,6 +3799,119 @@ static void Smith_UpdateUpgradeList(HandlerContext *context) {
      }
  }
  
@@ -7189,7 +7361,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  /* The screen Smith_UpdateUpgradeList opens for the item chosen from its list: draws the parts, the list with the item's panel,
     its name and its text, waits for accept or cancel and fades out. On accept the item's record gets level 100, the
     play time of now and the flag that makes that time count (LevelDef.upgrade_wait_minutes minutes, shown through D_00446E38); item
-@@ -3706,7 +3930,7 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
+@@ -3706,7 +3931,7 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
      s32 row;
      s32 number;
      s32 index;
@@ -7198,7 +7370,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      s32 entry;
      s32 variant;
      f32 angle;
-@@ -3734,19 +3958,19 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
+@@ -3734,19 +3959,19 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
          if (kind == 3) {
              switch (tune_parts[i].slot) {
              case 0:
@@ -7222,7 +7394,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          }
          SELECT_PART(0);
      }
-@@ -3805,7 +4029,7 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
+@@ -3805,7 +4030,7 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
              }
              for (i = 0; i < shop_g_part_count; i++) {
                  SELECT_PART((s8)shop_g_parts[i].blend_mode);
@@ -7231,7 +7403,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_g_parts;
-@@ -3838,7 +4062,7 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
+@@ -3838,7 +4063,7 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
              for (i = 0; i < shop_g2_part_count; i++) {
                  SELECT_PART((s8)shop_g2_parts[i].blend_mode);
                  // match: called as returning a value, which keeps $2 away from the pointer formed for the next call
@@ -7240,7 +7412,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART((s8)shop_g2_parts[i].blend_mode); // match: the other lists hand 0 here
              }
              parts = shop_g2_parts;
-@@ -3871,7 +4095,7 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
+@@ -3871,7 +4096,7 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
              }
              for (i = 0; i < shop_a_part_count; i++) {
                  SELECT_PART((s8)shop_a_parts[i].blend_mode);
@@ -7249,7 +7421,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_a_parts;
-@@ -3909,24 +4133,45 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
+@@ -3909,24 +4134,45 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
      for (row = 0, item = item_list_top[0]; row < 7; item = item->prev, row++) {
          def = &item_name_defs[item->item_number];
          MenuText_SetPen(word);
@@ -7299,7 +7471,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      selected = item_list_cursor[0];
      table = Message_GetFontText(menu_heap);
      text_index = selected->item_number + MSG_ITEM_TEXT_FIRST + 1;
-@@ -3934,10 +4179,13 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
+@@ -3934,10 +4180,13 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
      word.raw = 0x000A875083207080;
      MenuText_SetPen(word);
      if (entry != 0) {
@@ -7315,7 +7487,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
              Sound_PlayMenu(0);
              smith_screen_state = 2;
              smith_panel_state = 2;
-@@ -4017,6 +4265,7 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
+@@ -4017,6 +4266,7 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
                  if (smith_screen_state == 4) {
                      PlayTime_Update();
                      bought = item_list_cursor[0];
@@ -7323,7 +7495,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                      if (bought->item_number < 220) {
                          if (bought->item_number == ITEM_BROKEN_KATANA) {
                              item_counts[ITEM_BROKEN_KATANA] = 0;
-@@ -4025,22 +4274,23 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
+@@ -4025,22 +4275,23 @@ static void Smith_UpdateUpgradeConfirm(HandlerContext *context) {
                              // forming the table's address out of this one (it does for "- 149")
                              *(ClockTime *)weapon_level_records[bought->item_number - 150 + 1].last_upgraded.bytes = current_play_time;
                              GetWeaponRecord(bought->item_number - 149)->level = 100;
@@ -7352,7 +7524,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                          Menu_ClearEquipSlot(item_list_cursor[0]->group);
                      }
                      context->active_list = 0;
-@@ -4085,7 +4335,7 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4085,7 +4336,7 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
      s32 row;
      s32 number;
      s32 index;
@@ -7361,7 +7533,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      s32 entry;
      s32 variant;
      f32 angle;
-@@ -4122,24 +4372,24 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4122,24 +4373,24 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
          if (kind == 3) {
              switch (tune_parts[i].slot) {
              case 0:
@@ -7391,7 +7563,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          }
          SELECT_PART(0);
      }
-@@ -4148,6 +4398,8 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4148,6 +4399,8 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
          // the loop body: its three fields then leave the loop in the first loop pass and 0xFF only in the second.
          // The word's top byte is not used and cannot be told from the code.
          corner.raw = 0x000864707C306FE0;
@@ -7400,7 +7572,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          item = item_list_top[0];
          for (row = 0; row < 7; row++, item = item->prev) {
              if (item == item_list_cursor[0]) {
-@@ -4178,7 +4430,7 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4178,7 +4431,7 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
      for (line = 0, node = item_list_top[0]; line < 7; node = node->prev, line++) {
          def = &item_name_defs[node->item_number];
          MenuText_SetPen(word);
@@ -7409,7 +7581,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          word.f.mid16 += 0xB0;
          if (item_list_page_mark[0]->prev == node) {
              break;
-@@ -4241,7 +4493,7 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4241,7 +4494,7 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
              }
              for (i = 0; i < shop_g_part_count; i++) {
                  SELECT_PART((s8)shop_g_parts[i].blend_mode);
@@ -7418,7 +7590,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_g_parts;
-@@ -4273,7 +4525,7 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4273,7 +4526,7 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
              }
              for (i = 0; i < shop_g2_part_count; i++) {
                  SELECT_PART((s8)shop_g2_parts[i].blend_mode);
@@ -7427,7 +7599,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_g2_parts;
-@@ -4306,7 +4558,7 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4306,7 +4559,7 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
              }
              for (i = 0; i < shop_a_part_count; i++) {
                  SELECT_PART((s8)shop_a_parts[i].blend_mode);
@@ -7436,7 +7608,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_a_parts;
-@@ -4341,18 +4593,50 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4341,18 +4594,50 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
          }
      }
      if (smith_confirm_shown != 0) {
@@ -7490,7 +7662,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      }
      selected = item_list_cursor[0];
      table = Message_GetFontText(menu_heap);
-@@ -4361,15 +4645,19 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4361,15 +4646,19 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
      word.raw = 0x000A875083207080;
      MenuText_SetPen(word);
      if (entry != 0) {
@@ -7512,7 +7684,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  Sound_PlayMenu(0);
                  smith_screen_state = 3;
                  modal_input_locked = 1;
-@@ -4475,20 +4763,21 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4475,20 +4764,21 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
                      smith_upgrade_choice = 0;
                  } else if (smith_screen_state == 7) {
                      PlayTime_Update();
@@ -7537,7 +7709,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                              break;
                          }
                      } else {
-@@ -4496,23 +4785,24 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
+@@ -4496,23 +4786,24 @@ static void Smith_UpdateListWithConfirm(HandlerContext *context) {
                          switch (smith_upgrade_choice) {
                          case 0:
                              worn_item_level_records[item_list_cursor[0]->item_number - 220].gained_values[0]++;
@@ -7567,7 +7739,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                          Menu_ClearEquipSlot(item_list_cursor[0]->group);
                      }
                      smith_handler = Smith_UpdateSelectScreen;
-@@ -4563,7 +4853,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
+@@ -4563,7 +4854,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
      s32 line_offset;
      s32 number;
      s32 index;
@@ -7576,7 +7748,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      s32 entry;
      s32 variant;
      f32 angle;
-@@ -4582,6 +4872,9 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
+@@ -4582,6 +4873,9 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
      }
      line_count = 3;
      smith_upgrade_choice = (s8)(smith_upgrade_choice + 3) % line_count;
@@ -7586,7 +7758,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      D_00446E30 = 100;
      if (item_list_cursor[0]->item_number < 220) {
          D_00446E34 = GetWeaponLevel(item_list_cursor[0]->item_number - 150);
-@@ -4596,7 +4889,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
+@@ -4596,7 +4890,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
      bar_drawn = FALSE;
      for (i = 0; i < tune_s_part_count; i++) {
          if (!bar_drawn && tune_s_parts[i].has_cursor_bar == 1) {
@@ -7595,7 +7767,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
              bar_drawn = TRUE;
              bar.first.f.lo16 = word.f.lo16;
              line_offset = smith_upgrade_choice * 0xB0; // match: kept in a variable, or the sums below fold to constants
-@@ -4621,7 +4914,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
+@@ -4621,7 +4915,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
          }
          kind = tune_s_parts[i].handler_index;
          SELECT_PART((s8)tune_s_parts[i].blend_mode);
@@ -7604,7 +7776,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          SELECT_PART(0);
      }
      MenuText_SetColor(menu_draw_color);
-@@ -4675,7 +4968,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
+@@ -4675,7 +4969,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
              variant = player_weapon[item_list_cursor[0]->group];
              for (i = 0; i < shop_g_part_count; i++) {
                  SELECT_PART((s8)shop_g_parts[i].blend_mode);
@@ -7613,7 +7785,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_g_parts;
-@@ -4700,7 +4993,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
+@@ -4700,7 +4994,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
              variant = player_weapon[item_list_cursor[0]->group];
              for (i = 0; i < shop_g2_part_count; i++) {
                  SELECT_PART((s8)shop_g2_parts[i].blend_mode);
@@ -7622,7 +7794,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_g2_parts;
-@@ -4726,7 +5019,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
+@@ -4726,7 +5020,7 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
              D_00446E2C = 100;
              for (i = 0; i < shop_a_part_count; i++) {
                  SELECT_PART((s8)shop_a_parts[i].blend_mode);
@@ -7631,7 +7803,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_a_parts;
-@@ -4764,10 +5057,10 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
+@@ -4764,10 +5058,10 @@ static void Smith_UpdateItemScreen(HandlerContext *context) {
      table = Message_GetFontText(menu_heap);
      text_index = selected->item_number + MSG_ITEM_TEXT_FIRST + 1;
      entry = ((s32 *)table)[text_index];
@@ -7644,7 +7816,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      }
      if (modal_input_locked == 0) {
          if (menu_buttons & PAD_CROSS) {
-@@ -4869,7 +5162,7 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
+@@ -4869,7 +5163,7 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
      s32 row;
      s32 number;
      s32 index;
@@ -7653,7 +7825,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      s32 entry;
      s32 variant;
      f32 angle;
-@@ -4885,6 +5178,9 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
+@@ -4885,6 +5179,9 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
          smith_handler = Smith_UpdateSelectScreen;
          return;
      }
@@ -7663,7 +7835,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      if (smith_screen_state < 2) {
          Smith_MoveListCursor(context);
      }
-@@ -4905,22 +5201,25 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
+@@ -4905,22 +5202,25 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
          if (kind == 3) {
              switch (tune_parts[i].slot) {
              case 0:
@@ -7693,7 +7865,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      item = smith_collect_list_top[0];
      for (row = 0; row < 7; row++, item = item->prev) {
          if (item == smith_collect_list_cursor[0]) {
-@@ -4946,13 +5245,15 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
+@@ -4946,13 +5246,15 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
      word.raw = 0x0C7A12007C307080;
      for (line = 0, node = smith_collect_list_top[0]; line < 7; node = node->prev, line++) {
          def = &item_name_defs[node->item_number];
@@ -7710,7 +7882,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      memset(scale, 0, 0x40);
      scale[10] = scale[5] = scale[0] = 0.8f;
      scale[15] = 1.0f;
-@@ -5007,7 +5308,7 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
+@@ -5007,7 +5309,7 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
              }
              for (i = 0; i < shop_g_part_count; i++) {
                  SELECT_PART((s8)shop_g_parts[i].blend_mode);
@@ -7719,7 +7891,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_g_parts;
-@@ -5039,7 +5340,7 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
+@@ -5039,7 +5341,7 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
              }
              for (i = 0; i < shop_g2_part_count; i++) {
                  SELECT_PART((s8)shop_g2_parts[i].blend_mode);
@@ -7728,7 +7900,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_g2_parts;
-@@ -5072,7 +5373,7 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
+@@ -5072,7 +5374,7 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
              }
              for (i = 0; i < shop_a_part_count; i++) {
                  SELECT_PART((s8)shop_a_parts[i].blend_mode);
@@ -7737,7 +7909,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  SELECT_PART(0);
              }
              parts = shop_a_parts;
-@@ -5114,10 +5415,12 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
+@@ -5114,10 +5416,12 @@ static void Smith_UpdateCollectList(HandlerContext *context) {
      word.raw = 0x000A875083207080;
      MenuText_SetPen(word);
      if (entry != 0) {
@@ -7752,7 +7924,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
              Sound_PlayMenu(0);
              smith_screen_state = 2;
              smith_panel_state = 3;
-@@ -5313,6 +5616,7 @@ void SaveScreen_Run(void) {
+@@ -5313,6 +5617,7 @@ void SaveScreen_Run(void) {
                  menu_buttons = 0;
              }
          }
@@ -7760,7 +7932,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      }
      sceGsSyncPath(0, 0);
      while (sceGsSyncV(0) != 0) {
-@@ -5400,7 +5704,7 @@ static s32 SaveScreen_DrawBackground(void) {
+@@ -5400,7 +5705,7 @@ static s32 SaveScreen_DrawBackground(void) {
      packet->first_frame_z_corner1 = 0;
      packet->first_frame_xy_corner1_register = 5;
      packet->first_frame_xy_corner1_pad = 0;
@@ -7769,7 +7941,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      packet->second_frame_register = 0x4C;
      packet->second_frame_pad = 0;
      packet->second_frame_st_corner0_s = 0;
-@@ -5434,7 +5738,7 @@ static s32 SaveScreen_DrawBackground(void) {
+@@ -5434,7 +5739,7 @@ static s32 SaveScreen_DrawBackground(void) {
      packet->gif_tag = 0x8019;
      while ((*D2_CHCR & D_CHCR_STR) || (*GIF_STAT & GIF_STAT_APATH));
      *D2_QWC = 0x1A;
@@ -7778,7 +7950,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      *D2_CHCR = D_CHCR_STR;
      sceGsSyncPath(0, 0);
      menu_draw_color.red = menu_draw_color.green = menu_draw_color.blue = 0x80;
-@@ -5489,11 +5793,11 @@ static int SaveScreen_Start(HandlerContext *context) {
+@@ -5489,11 +5794,11 @@ static int SaveScreen_Start(HandlerContext *context) {
      packet[7] = 0;
      while ((*D2_CHCR & D_CHCR_STR) || (*GIF_STAT & GIF_STAT_APATH));
      *D2_QWC = 2;
@@ -7792,7 +7964,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
      screen = &save_screen_state;
      screen->dialog_id = -1;
      screen->card_update_result = 0;
-@@ -5544,8 +5848,25 @@ static int SaveScreen_CutModelChain(void) {
+@@ -5544,8 +5849,25 @@ static int SaveScreen_CutModelChain(void) {
      return 1;
  }
  
@@ -7819,7 +7991,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  static void SaveScreen_UpdateCardSelect(void) {
      MenuCursorBar bar;
      GsPackedWord unused_corner;
-@@ -5555,6 +5876,9 @@ static void SaveScreen_UpdateCardSelect(void) {
+@@ -5555,6 +5877,9 @@ static void SaveScreen_UpdateCardSelect(void) {
      s32 slot;
      s32 card_flags;
      PadReport *report;
@@ -7829,7 +8001,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  
      card_result = SaveCard_Update();
      if (SaveCard_HasCard(save_screen_state.selected_card) == 0 && save_screen_state.dialog_id == 14) {
-@@ -5563,30 +5887,37 @@ static void SaveScreen_UpdateCardSelect(void) {
+@@ -5563,30 +5888,37 @@ static void SaveScreen_UpdateCardSelect(void) {
      if (save_screen_state.check_finished == 0 && SaveCard_IsCheckRunning() == 0) {
          save_screen_state.input_locked = 0;
          save_screen_state.check_finished = 1;
@@ -7873,7 +8045,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  }
              }
              break;
-@@ -5600,75 +5931,78 @@ static void SaveScreen_UpdateCardSelect(void) {
+@@ -5600,75 +5932,78 @@ static void SaveScreen_UpdateCardSelect(void) {
              case 14:
              case 15:
              case 21:
@@ -7971,7 +8143,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          // match: a depth nothing reads; without it the 64-bit mask of the bar's depth field is loaded after the branch below
          unused_corner.f.mid24 = 0x5F370;
          bar.first.f.lo16 = 0x7580;
-@@ -5781,19 +6115,27 @@ static void SaveScreen_UpdateCardSelect(void) {
+@@ -5781,19 +6116,27 @@ static void SaveScreen_UpdateCardSelect(void) {
          save_screen_state.card_op_running = 0;
          SaveCard_StartCheck(1);
      } else if (save_screen_state.card_op_running == 0 && save_screen_state.input_locked == 0) {
@@ -8008,7 +8180,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                      if (save_screen_state.dialog_id == 14) {
                          if (SaveCard_StartReadList(save_screen_state.selected_card, 0) == 0) {
                              save_screen_state.card_op_running = 1;
-@@ -5929,8 +6271,11 @@ static void SaveScreen_UpdateSaveList(void) {
+@@ -5929,8 +6272,11 @@ static void SaveScreen_UpdateSaveList(void) {
      PadReport *report;
      s32 same_count;
      s32 save_state;
@@ -8020,7 +8192,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
  
      info[0] = (CardSaveInfo *)SaveCard_GetSaveInfo(save_line_slots[0]);
      D_00446DF4 = info[0]->level;
-@@ -6030,29 +6375,44 @@ static void SaveScreen_UpdateSaveList(void) {
+@@ -6030,29 +6376,44 @@ static void SaveScreen_UpdateSaveList(void) {
          }
      }
  
@@ -8070,7 +8242,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
              break;
          }
          SET_PART_MODE(0);
-@@ -6066,8 +6426,10 @@ static void SaveScreen_UpdateSaveList(void) {
+@@ -6066,8 +6427,10 @@ static void SaveScreen_UpdateSaveList(void) {
              if (kind != 0) {
                  text = (char *)table + kind;
                  MenuText_SetPen(word);
@@ -8083,7 +8255,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
              }
          }
          word.f.mid16 += 0x340;
-@@ -6079,25 +6441,25 @@ static void SaveScreen_UpdateSaveList(void) {
+@@ -6079,25 +6442,25 @@ static void SaveScreen_UpdateSaveList(void) {
          if (kind == 3) {
              switch (save_screen_state.list_step) {
              case 6:
@@ -8116,7 +8288,7 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
                  break;
              }
          } else {
-@@ -6109,14 +6471,17 @@ static void SaveScreen_UpdateSaveList(void) {
+@@ -6109,14 +6472,17 @@ static void SaveScreen_UpdateSaveList(void) {
              case 10:
              case 11:
              case 20:
@@ -8136,7 +8308,20 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..46d02b8ba09b9032c148a44b119019a0
          bar.first.f.lo16 = 0x7490;
          bar.first.f.mid16 = save_screen_state.confirm_choice * 0xC0 + 0x80A0;
          bar.first.f.mid24 = 0x5F370;
-@@ -6370,4 +6735,8 @@ static void SaveScreen_UpdateSaveList(void) {
+@@ -6239,8 +6605,10 @@ static void SaveScreen_UpdateSaveList(void) {
+                 if (save_screen_state.confirm_choice == 0) {
+                     Sound_PlayMenu(0);
+                     save_screen_state.list_step = 0;
+-                    PlayTime_Update();
+-                    Game_WriteSaveImage();
++                    if (!Plus_SavingClear()) { /* PC: a cleared game's image is ready (game/plus.c) */
++                        PlayTime_Update();
++                        Game_WriteSaveImage();
++                    }
+                     SaveCard_StartSave(save_screen_state.selected_card, save_line_write_slots[save_screen_state.selected_save], (s32 *)save_image);
+                 } else {
+                     Sound_PlayMenu(2);
+@@ -6370,4 +6738,8 @@ static void SaveScreen_UpdateSaveList(void) {
          }
          break;
      }

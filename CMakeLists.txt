@@ -146,6 +146,7 @@ add_library(kf4_port STATIC
     port/platform/disc_fixes.c
     port/platform/own_text.cpp port/platform/own_glyphs.cpp port/platform/own_text_played.cpp
     port/platform/mods.c
+    port/platform/plus_ring.c
     port/platform/mod_api.c
     port/platform/mod_hooks.c
     port/platform/signs.c
@@ -498,6 +499,8 @@ target_sources(game_data PRIVATE game/menu_sounds.c)
 target_sources(game_data PRIVATE game/extras.c game/menu_page.c game/key_page.c game/console_controls.c game/shortcuts_hud.c)
 # a console's rows of the title screen's Settings, and the HUD's size (port/include/port/console.h; ui.patch)
 target_sources(game_data PRIVATE game/title_options.c game/title_import.c game/hud_size.c)
+# King's Field - The Ancient City+: New Game Plus, Sorrow Mode, Myu's Ring (port/include/port/plus.h; docs/port/PLUS.md)
+target_sources(game_data PRIVATE game/plus.c)
 # Smith Job Timers: the smith's Receive list with the time left (game/smith_jobs.c; ui.patch)
 target_sources(game_data PRIVATE game/smith_jobs.c)
 # the font layout of the disc's release (game/release_text.h; ui.patch)
@@ -610,6 +613,13 @@ elseif(KF4_VITA)
     else()
         message(STATUS "No icon or LiveArea pictures: tools/make_vita_livearea.py makes them from the disc")
     endif()
+    # another logo for the title screen (the same tool's --logo; port/platform/plus_ring.c reads it)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/assets ${CMAKE_SOURCE_DIR}/assets/title)
+    foreach(half title_logo1.tm2 title_logo2.tm2)
+        if(EXISTS ${CMAKE_SOURCE_DIR}/assets/title/${half})
+            list(APPEND KF4_LIVEAREA FILE ${CMAKE_SOURCE_DIR}/assets/title/${half} title/${half})
+        endif()
+    endforeach()
     vita_create_vpk(kf4.vpk HOLY00001 eboot.bin VERSION 00.01 NAME "King's Field - The Ancient City" ${KF4_LIVEAREA})
 else()
     target_link_options(kf4 PRIVATE -no-pie)

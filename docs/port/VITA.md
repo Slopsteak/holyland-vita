@@ -43,7 +43,7 @@ do too). Its icon, its LiveArea and the picture shown while it starts are the ti
 not in the repository:
 
 ```sh
-python3 tools/make_vita_livearea.py --iso <North American disc.iso>   # to assets/livearea/, which git ignores
+python3 tools/make_vita_livearea.py --iso <North American disc.iso>   # to assets/livearea/, which git ignores (--logo: PLUS.md)
 cmake --preset vita && cmake --build --preset vita                    # kf4.vpk with them; without them, a plain icon
 VITA_IP=<address> tools/vita_run.sh --install                         # the whole package over the app; the saves stay
 ```

@@ -4014,7 +4014,13 @@ private:
             tape_mirror_ = tape_split_ && tape_slot_ == split_slot_;
             return;
         }
-        const int slot = open_;
+        // (its scene may have been ended by a vblank in the middle of it, or its draws all be kept for later: has_held)
+        int slot = open_ >= 0 && open_ < SCREENS ? open_ : frame_slot_;
+        for (const Held &h : held_) {
+            if (open_ != slot && h.slot < SCREENS) {
+                slot = h.slot;
+            }
+        }
         if (slot < 0 || slot >= SCREENS) {
             return;
         }

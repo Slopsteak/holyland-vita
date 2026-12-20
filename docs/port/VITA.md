@@ -183,7 +183,8 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
   1.5 times the sheet's, the box raised by it) holds Shortcut 5. A picture is dimmed when none are left; a box glows when used.
   A shortcut put on another button in Key Config shows that button's glyph (the menus' sheet of buttons, block 12 of
   `menu/menu.tmx`, read from the disc; Select, which has none, as its word) at its arm's end or over its box; with the
-  buttons as they come there are none. They grow with the HUD size (1x, 1.2x at 1.5x, 1.4x at 2x). Key Config shows
+  buttons as they come there are none. They grow with the HUD size (1x, 1.2x at 1.5x, 1.4x at 2x). Their
+  outlines are two of the screen's pixels wide at the smallest (2026-12-19; one unit of the HUD was about one, and broke up). Key Config shows
   L and R with the game's own L1 and R1 glyphs.
 - **Loading screen** (`port_loading_begin`/`_end` in `port/platform/console.c`, `loading_vblank` in `vita_gs.cpp`):
   while the game loads with nothing on the screen (the start, a save loaded or a new game begun, the way back to the
@@ -243,6 +244,17 @@ official game's. The files are the PC's
 - **For a PC**: each save is copied to `ux0:data/holyland/export/` as it is written (and at a start, when the copy is
   missing). A save put in `ux0:data/holyland/import/` (`save1.kf4save`, 2 or 3) replaces that save at the next start;
   the save it replaces goes to `export/saveN-replaced.kf4save` first, and the file is renamed `.imported`.
+- **From a PS2** (2026-12-19, `port/platform/import_saves.c`): a memory card's file put in `ux0:data/holyland/import/`,
+  under any name (PCSX2's `.ps2`, the `.mcd` of a MemCard PRO or PSxMemCard Gen2, with or without the ECC bytes; or a
+  PCSX2 folder card), is known by its first bytes, and while one is there the title's menu has a fifth choice, **IMPORT
+  PS2 SAVES**. It brings in every whole save of the North American game, each into a free slot: none is replaced, and one
+  that is already here, the same to the byte, is left. A box of the system's says how many came in, or what is wrong with
+  the card. Their place in the system's list reads "Village Ruins (imported)", with the picture of their map's save point,
+  dated when they were imported (so first in the list), until the slot is saved over. A card that gave all it had is
+  renamed `.imported`, and the choice goes. The folder is made by the first title screen.
+  - The choice's picture (`game/title_import.c`) is put together from the letters of the disc's own four; the V and the 2,
+    which they lack, are drawn. A disc with other title pictures has it in the game's font (not yet seen on one).
+  - `KF4_VITA_BOX_CLOSE=N` (a test) closes the box after N vblanks.
 - **The saves of the builds before** (`ux0:data/holyland/saves/`) are copied in once, into the slots that are empty, and
   left where they are, with `MOVED.txt` beside them saying so (it marks the move as done).
 - `--saves DIR` still names a folder of files (the tests' `--saves none`: no saves).
@@ -1490,6 +1502,27 @@ VITA_IP=<address> tools/vita_session.py run --name before       # the last sessi
 VITA_IP=<address> tools/vita_session.py run --name after        # ... and after a change
 tools/vita_session.py report after before                       # the two side by side, every 10 seconds of play
 ```
+
+Where nothing is pressed for ten seconds or more (the game paused, the player away) the run and the report leave all but
+its two ends out: the session is sent to the Vita again as `SESSION_short` with its times closed up. The player is put on
+the recorded track at each frame, so the rest of play is the same but for what the creatures did meanwhile. `--whole`
+plays all of it.
+
+**The first one the player recorded** (290 s, 100 of them away; maps 0, 96, 95) had 11 stops of 190 to 400 ms, one every 10
+to 25 s of walking. The textures' memory (32 MB) filled and everything in it was thrown out and made again in one frame. What filled it
+was the HUD's shortcuts: each item's picture (32 KB) was copied into the HUD's packet each frame, so to the known uploads,
+which go by address, it was a new texture each time. They are now sent from one place (`HudImage`, game/hud_packet.h):
+
+| The same play | Recorded | Before | After |
+| --- | --- | --- | --- |
+| New textures | 362 MB | 227 MB | 11 MB |
+| All of it made again | 11 times | 7 times | once |
+| Speed | 98.1% | 99.2% | 99.9% |
+| Pictures a second | 52.2 | 55.0 | 56.4 |
+| The slowest 5% of frames | 42 ms | 38 ms | 36 ms |
+
+(Speed and pictures with the idle stretches left out. The replays had only the Select shortcut filled: a session did not
+keep its shortcuts then. It does now, in its `hands/`.)
 
 Sessions hold the player's save and settings: they are kept in `~/holyland-perf/sessions`, never in the repository.
 `KF4_SESSION_RECORD_AT=VBLANK` records a pad script's play, to test the recorder.

@@ -1,5 +1,6 @@
 /* A played session, kept and played again (port/include/port/session.h). Its folder:
      start.kf4quick   the quick save it starts from (with the hands' file beside it)
+     hands/           its shortcuts (port/platform/hands.c)
      settings.json    the player's settings then (a replay reads them: KF4_DATA_DIR, KF4_READ_SETTINGS)
      input.pad        what the pad sent: a pad script (port/sdk/libpad.c) whose vblanks count from the start
      track.bin        a Where for each game frame of play
@@ -217,6 +218,15 @@ static void begin(void) {
             return;
         }
         setvbuf(track_file, NULL, _IOFBF, 0x4000);
+        {   /* (the start's shortcuts, which a replay looks for in its own data folder, the session's) */
+            char from[1100];
+
+            snprintf(from, sizeof(from), "%s/hands/quick_start.kf4quick.txt", port_data_dir());
+            path_of(path, sizeof(path), "hands");
+            make_folder(path);
+            path_of(path, sizeof(path), "hands/quick_start.kf4quick.txt");
+            copy_file(from, path);
+        }
         state = RECORDING;
         atexit(end_at_exit);
     } else {

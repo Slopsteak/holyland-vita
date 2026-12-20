@@ -33,7 +33,7 @@ extern int port_vita_late_us;
    port_vita_card_finish: waits until all is written, at most `ms` (before the program ends, or a file is read back). */
 void port_vita_card_start(const char *log);
 int port_vita_write_later(const char *path, void *data, size_t size);
-void port_vita_card_finish(unsigned ms);
+int port_vita_card_finish(unsigned ms);
 
 /* A turn of a loop that waits for another thread: one in `turns` (about half a millisecond of them) sleeps a moment, so
    that a thread of a lower priority, which the Vita gives no core while a higher one is busy on it, has its turn */

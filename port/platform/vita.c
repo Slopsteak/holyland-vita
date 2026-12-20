@@ -164,9 +164,15 @@ static int freeze_watch(SceSize size, void *data) {
         port_vita_print_memory("at the freeze");
         fflush(NULL);
         if (dump == NULL || atoi(dump) != 0) {
-            fprintf(stderr, "[vita] FREEZE: stopping with a crash dump of every thread (tools/vita_dump.py)\n");
-            port_vita_card_finish(5000);
-            *(volatile int *)8 = 0; /* (a fault of this thread's: the system's dump has every thread's place) */
+            /* (the lines above not written after 5 s: the memory card takes nothing, and the game, its disc read from
+               the same card, waits for it and goes on when it does. Stopped then, the game was lost for nothing, and
+               the dump had nowhere to go) */
+            if (port_vita_card_finish(5000)) {
+                fprintf(stderr, "[vita] FREEZE: stopping with a crash dump of every thread (tools/vita_dump.py)\n");
+                port_vita_card_finish(5000);
+                *(volatile int *)8 = 0; /* (a fault of this thread's: the system's dump has every thread's place) */
+            }
+            fprintf(stderr, "[vita] the memory card took nothing for 5 s: waited for, not a freeze of the game's\n");
         }
         still = 0; /* (KF4_VITA_FREEZE_DUMP=0: once each FREEZE_SECONDS while it lasts) */
     }

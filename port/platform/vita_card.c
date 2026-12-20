@@ -191,11 +191,11 @@ int port_vita_write_later(const char *path, void *data, size_t size) {
     return at >= 0;
 }
 
-void port_vita_card_finish(unsigned ms) {
+int port_vita_card_finish(unsigned ms) {
     unsigned waited;
 
     if (lock < 0) {
-        return;
+        return 1;
     }
     for (waited = 0; waited < ms; waited++) {
         int i, busy;
@@ -207,8 +207,9 @@ void port_vita_card_finish(unsigned ms) {
         }
         let_lock_go();
         if (!busy) {
-            return;
+            return 1;
         }
         sceKernelDelayThread(1000);
     }
+    return 0;
 }

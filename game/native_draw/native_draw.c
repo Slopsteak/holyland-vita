@@ -82,9 +82,15 @@ void NativeDraw_MarkCamera(int projection, int mode) {
 }
 
 /* the camera the world is drawn by now (GameLoop_SetCameraMatrices' last) */
+static u32 viewer_camera; /* (the King's Map's, while it draws: NativeDraw_ViewerFrame) */
+static int viewer_draws;
+
 static u32 current_camera(void) {
     RdCamera c;
 
+    if (viewer_draws) {
+        return viewer_camera;
+    }
     memset(&c, 0, sizeof(c));
     memcpy(c.world_screen, world_screen_matrix, sizeof(c.world_screen));
     memcpy(c.view, world_view_matrix, sizeof(c.view));
@@ -391,6 +397,40 @@ int NativeDraw_Picture(ModelInstance *model, int kind, const void *owner, u32 pa
         Packet_EndGsRegisters();
     }
     return 1;
+}
+
+/* The King's Map (ui/map_viewer.c, MapViewer_RunKingsMap): a loop of its own, with a camera of its own, that draws each
+   map record with Model_DrawPosed whatever the record's own way of drawing is: in one colour, added up, by the GS
+   registers it queues before them (PRMODECONT 0). Through VU1 it was 130 ms a vblank on a Vita (map 29).
+   NativeDraw_ViewerFrame at the start of each of its frames; NativeDraw_ViewerModel in place of Model_DrawPosed (0: the
+   PS2 way, and nothing was queued); NativeDraw_ViewerEnd after its models. */
+void NativeDraw_ViewerFrame(const f32 *world_screen, const f32 *world_view, const f32 *view_screen) {
+    RdCamera c;
+
+    if (!port_native_draw(PORT_ND_MAP)) {
+        return;
+    }
+    NativeDraw_BeginFrame();
+    memset(&c, 0, sizeof(c));
+    memcpy(c.world_screen, world_screen, sizeof(c.world_screen));
+    memcpy(c.view, world_view, sizeof(c.view));
+    memcpy(c.screen, view_screen, sizeof(c.screen));
+    viewer_camera = rd_camera(&c);
+    viewer_draws = 1;
+}
+
+int NativeDraw_ViewerModel(ModelInstance *model) {
+    if (!viewer_draws) {
+        return 0;
+    }
+    if (!posed_model(model, FORM_POSED, RD_KIND_MAP_OBJECT, model, 0)) {
+        return declined(model, RD_KIND_MAP_OBJECT, "a block the core cannot draw (the King's Map)");
+    }
+    return 1;
+}
+
+void NativeDraw_ViewerEnd(void) {
+    viewer_draws = 0;
 }
 
 /* GameLoop_SetCameraMatrices' last mode: 1 is the mirror image (NativeDraw_MarkCamera) */

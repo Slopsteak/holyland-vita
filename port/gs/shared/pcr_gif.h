@@ -63,7 +63,7 @@ constexpr uint32_t prim = 0x00, rgbaq = 0x01, st = 0x02, uv = 0x03, xyzf2 = 0x04
                    zbuf_2 = 0x4F, bitbltbuf = 0x50, trxpos = 0x51, trxreg = 0x52, trxdir = 0x53, hwreg = 0x54,
                    signal = 0x60, finish = 0x61, label = 0x62;
 // the port's own (port/include/port/host.h's PORT_GS_REG_*)
-constexpr uint32_t known_upload = 0x7A, native_draw = 0x7B, upload_again = 0x7C, frame_mark = 0x7D, widescreen = 0x7E;
+constexpr uint32_t menu_model = 0x79, known_upload = 0x7A, native_draw = 0x7B, upload_again = 0x7C, frame_mark = 0x7D, widescreen = 0x7E;
 } // namespace gs_reg
 
 // The GS's registers: all 256 addresses as written (PRIM's 11 bits only), and the GIF's Q, which a PACKED ST
@@ -154,6 +154,7 @@ public:
     virtual void local_copy(const TransferRegisters &transfer) = 0;
     virtual void local_to_host(const TransferRegisters &transfer) = 0;
     virtual void native_draw(uint64_t value) = 0;
+    virtual void menu_model(uint64_t value) { (void)value; } // (port/include/port/menu_model.h)
     virtual void upload_again(uint64_t value) = 0;
     virtual void frame_mark(uint64_t value) = 0;
     virtual void widescreen(uint64_t value) = 0;

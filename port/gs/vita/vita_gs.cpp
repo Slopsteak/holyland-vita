@@ -67,6 +67,7 @@ extern "C" {
 #include "port/extras.h"
 #include "port/session.h"
 #include "port/host.h"
+#include "port/menu_model.h"
 #include "port/signs.h"
 #include "port/interp_camera.h"
 #include "port/platform.h"
@@ -94,6 +95,7 @@ using namespace pcr;
 // Whether the water of a map with a reflection was out of sight in the frames last shown (Renderer::water_unseen),
 // written at each vblank by the DMA thread and read by the game's (vita_gs_water_unseen)
 std::atomic<bool> water_unseen_now{false};
+std::atomic<bool> menu_models_drawn{false}; // (the program for them was made)
 std::atomic<bool> dialog_wanted{false}; // (vita_gs_dialog)
 
 constexpr uint32_t SCREEN_W = VITA_GS_WIDTH, SCREEN_H = VITA_GS_HEIGHT, SCREEN_STRIDE = 1024;
@@ -117,7 +119,7 @@ constexpr uint32_t MESH_BYTES = 24u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES
 // BETWEEN_NOTIFY: the place in the chip's notifications of a picture between's scene)
 constexpr int PRIM_ARENAS = 6, BETWEEN_NOTIFY = PRIM_ARENAS;
 constexpr size_t PRIM_MORE = 4; // (the blocks a primitives' memory may have more: take_prims)
-constexpr uint32_t MESH_VERTEX = 28, PRIM_VERTEX = 32, SKIN_VERTEX = 64;
+constexpr uint32_t MESH_VERTEX = 28, PRIM_VERTEX = 32, SKIN_VERTEX = 64, MENU_VERTEX = sizeof(PortMenuVertex);
 
 // (every draw call given to the chip, for the counts on the screen)
 uint32_t draw_calls;
@@ -538,6 +540,29 @@ void main(float4 aPos, float4 aNrm, float4 aSt, float4 aCol,
     vCol = float4(c, min(aSt.z * uScale.w + uBias.w, 255.0)) * 0.00392156862745;
     vTex = float4(aSt.xy * uTex.xy, w, 1.0);
 #endif
+}
+)";
+
+// A part of a menu's model (port/include/port/menu_model.h): uM the rows of its matrix and its parent's to clip space,
+// uSph the first two rows of each to the world, which the shine's texture is read by (vu0_transform_normal). uScale: how
+// much of the points' own colour and of uCol; whether it is the shine. One program for both, so that the shine's depth
+// is its surface's
+const char *const menu_vertex_source = R"(
+uniform float4 uM[8];
+uniform float4 uSph[4];
+uniform float4 uCol;
+uniform float4 uScale;
+uniform float4 uTex;
+void main(float4 aPos, float4 aNrm, float2 aSt, float4 aCol,
+          out float4 vPos : POSITION, out float4 vCol : COLOR0, out float4 vTex : TEXCOORD0) {
+    float4 p = float4(aPos.xyz, 1.0);
+    int r = (int)(aPos.w + 0.25);
+    int n = (int)(aNrm.w + 0.25);
+    float w = dot(uM[r + 3], p);
+    vPos = float4(dot(uM[r], p), dot(uM[r + 1], p), dot(uM[r + 2], p), w);
+    vCol = aCol * uScale.x + uCol;
+    float2 shine = float2(dot(uSph[n].xyz, aNrm.xyz), dot(uSph[n + 1].xyz, aNrm.xyz)) * 0.5 + 0.5;
+    vTex = float4((aSt * (1.0 - uScale.y) + shine * uScale.y) * uTex.xy, w, 1.0);
 }
 )";
 
@@ -2378,6 +2403,7 @@ public:
             lists_forget();
             merged_.clear();
             skin_lists_.assign(LISTS, SkinList());
+            menu_meshes_.clear();
             texels_.clear();
             palettes_.clear();
             bound_.clear();
@@ -3225,6 +3251,12 @@ public:
     }
 
     void upload_again(uint64_t) override {}
+    void menu_model(uint64_t value) override {
+        const uint64_t t0 = clock_us();
+        flush_prims();
+        draw_menu_model(*reinterpret_cast<const PortMenuModel *>(uintptr_t(value)));
+        counts_.us_native += clock_us() - t0;
+    }
     // The game's marks in its frame (game/frame_interp.c; sent with --frame-rate 60): around the pieces its near cut
     // makes of a map record's triangles (FRAME_ONLY), which are the frame's alone: the chip cuts the mesh's own
     // triangles at the picture's camera
@@ -3792,6 +3824,13 @@ private:
                 cut_ok_ = false;
             }
         }
+        static const SceGxmVertexAttribute menu[4] = {{0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 0},
+                                                      {0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 0},
+                                                      {0, 32, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 0},
+                                                      {0, 40, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 0}};
+        // (KF4_VITA_MENU_MODELS=0: by the game's packets)
+        menu_models_drawn = !(getenv("KF4_VITA_MENU_MODELS") && atoi(getenv("KF4_VITA_MENU_MODELS")) == 0) &&
+                            make_vertex_program(menu_program_, menu_vertex_source, menu, mesh_names, 4, MENU_VERTEX);
         return make_vertex_program(prim_program_, prim_vertex_source, prim, prim_names, 3, PRIM_VERTEX);
     }
 
@@ -8350,6 +8389,144 @@ private:
         }
     }
 
+    // A part of a menu's model, whole (port/include/port/menu_model.h). The game draws its strips one after the other,
+    // each with its shine after it. Here all that have the same registers are one draw, the shines after the strips, which
+    // gives the same picture where nothing is seen through (a shine passes the depth test where its own surface is the
+    // nearest); a part with a strip that is (soft_group) keeps the game's order.
+    struct MenuGpu {
+        const uint8_t *vertices = nullptr;
+        const uint16_t *indices = nullptr;
+    };
+    void menu_registers(const PortMenuModel &d, const PortMenuStrip &strip, bool shine) {
+        const uint32_t c = uint32_t(d.context);
+        const uint64_t tex0 = shine ? strip.second_tex0 | uint64_t(1) << 35 : d.tex0;
+        front_.write(gs_reg::tex1_2, 0x60);
+        front_.write(gs_reg::tex0_1 + c, tex0);
+        front_.write(gs_reg::clamp_2, 0);
+        front_.write(gs_reg::texclut, 4);
+        front_.write(gs_reg::alpha_1 + c, shine ? 9 : strip.alpha);
+        front_.write(gs_reg::test_1 + c, 0x50000);
+        front_.write(gs_reg::prim, uint32_t(strip.prim) | c << 9 | (shine ? 0x50 : 0));
+    }
+    void draw_menu_model(const PortMenuModel &d) {
+        static const bool z32_steps = !getenv("KF4_VITA_GS_Z32") || atoi(getenv("KF4_VITA_GS_Z32")) != 0;
+        Stage stage(ST_SKINNED);
+        const PortMenuMesh &m = *d.mesh;
+        MenuGpu &g = menu_meshes_[m.id];
+        if (!g.vertices) {
+            uint8_t *v = static_cast<uint8_t *>(meshes_arena_.take(m.vertex_count * MENU_VERTEX, 16));
+            uint16_t *x = static_cast<uint16_t *>(meshes_arena_.take(m.index_count * 2, 4));
+            if (!v || !x) {
+                reset_wanted_ = true;
+                return;
+            }
+            memcpy(v, m.vertices, size_t(m.vertex_count) * MENU_VERTEX);
+            memcpy(x, m.indices, size_t(m.index_count) * 2);
+            g = {v, x};
+            counts_.meshes++;
+            counts_.mesh_bytes += m.vertex_count * MENU_VERTEX + m.index_count * 2;
+        }
+        counts_.draws++;
+        float vm[2][16];
+        for (int set = 0; set < 2; set++) {
+            memcpy(vm[set], d.screen[set], 64);
+            for (int col = 0; col < 4; col++) {
+                vm[set][col * 4] = vm[set][col * 4] * d.squeeze[0] + vm[set][col * 4 + 3] * d.squeeze[1];
+            }
+        }
+        auto same = [](const PortMenuStrip &a, const PortMenuStrip &b, bool shine) {
+            return a.prim == b.prim && (shine ? a.second_tex0 == b.second_tex0 : a.alpha == b.alpha);
+        };
+        // strips `first` to `end`, whose registers are the same
+        auto draw = [&](uint32_t first, uint32_t end, bool shine, bool look) {
+            const PortMenuStrip &a = m.strips[first], &z = m.strips[end - 1];
+            const uint32_t count = z.first_index + z.index_count - a.first_index;
+            menu_registers(d, a, shine);
+            uint16_t place = 0;
+            Setup made;
+            const Setup &s = setup_of(place, front_.prim_in_effect(), made);
+            if (look) {
+                return soft_group(s);
+            }
+            if (count == 0 || !s.draw || !apply(s, menu_program_, 1)) {
+                return false;
+            }
+            float rows[8][4], sphere[4][4] = {};
+            clip_rows(vm[0], s, &rows[0]);
+            clip_rows(vm[1], s, &rows[4]);
+            if (z32_steps && s.zmax > 16777215.0f) {
+                // (a depth of 32 bits: add_primitive's steps, for a Z of 4096 or more, as these models' is)
+                for (int set = 0; set < 2; set++) {
+                    for (int col = 0; col < 4; col++) {
+                        constexpr double k = 16773119.0 / 4294963199.0;
+                        rows[set * 4 + 2][col] = float(double(vm[set][col * 4 + 2]) * (k / 8388608.0) +
+                                                       double(vm[set][col * 4 + 3]) * ((4096.0 - 4096.0 * k) / 8388608.0 - 1.0));
+                    }
+                }
+            }
+            for (int set = 0; set < 2; set++) {
+                for (int row = 0; row < 2; row++) {
+                    for (int col = 0; col < 3; col++) {
+                        sphere[set * 2 + row][col] = d.world[set][col * 4 + row];
+                    }
+                }
+            }
+            const float tex[4] = {s.texture ? s.texture->sx : 0.0f, s.texture ? s.texture->sy : 0.0f, 0.0f, 0.0f};
+            const float scale[4] = {shine || d.tinted ? 0.0f : 1.0f, shine ? 1.0f : 0.0f, 0.0f, 0.0f};
+            float col[4] = {0.0f, 0.0f, 0.0f, shine ? 128.0f / 255.0f : 0.0f};
+            for (int i = 0; i < 4 && d.tinted && !shine; i++) {
+                col[i] = float(d.tint[i]) / 255.0f;
+            }
+            void *buffer = nullptr;
+            checked(sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer), "sceGxmReserveVertexDefaultUniformBuffer");
+            tape_1(T_RESERVE_V);
+            set(buffer, menu_program_.sets, 32, &rows[0][0]);
+            set(buffer, menu_program_.sphere, 16, &sphere[0][0]);
+            set(buffer, menu_program_.col, 4, col);
+            set(buffer, menu_program_.scale, 4, scale);
+            set(buffer, menu_program_.tex, 4, tex);
+            counts_.vertex_uniforms++;
+            stream(g.vertices);
+            checked(draw_call(g.indices + a.first_index, count), "sceGxmDraw (a menu's model)");
+            counts_.runs++;
+            counts_.triangles += count / 3;
+            return false;
+        };
+        auto all = [&](bool shine, bool look) {
+            for (uint32_t i = 0, end; i < m.strip_count; i = end) {
+                for (end = i + 1; end < m.strip_count && same(m.strips[i], m.strips[end], shine); end++) {
+                }
+                if ((!shine || m.strips[i].second_tex0) && draw(i, end, shine, look)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (!all(false, true)) {
+            all(false, false);
+            all(true, false);
+        } else {
+            for (uint32_t i = 0, end; i < m.strip_count; i = end) {
+                for (end = i + 1; end < m.strip_count && !m.strips[i].second_tex0 && !m.strips[end].second_tex0 &&
+                                  same(m.strips[i], m.strips[end], false);
+                     end++) {
+                }
+                draw(i, end, false, false);
+                if (m.strips[i].second_tex0) {
+                    draw(i, end, true, false);
+                }
+            }
+        }
+        // (the registers as the last strip's packets leave them)
+        const PortMenuStrip &last = m.strips[m.strip_count - 1];
+        menu_registers(d, last, false);
+        if (last.second_tex0) {
+            menu_registers(d, last, true);
+        }
+        vertex_uniforms_ = false;
+        state_changed();
+    }
+
     // The size, in the GS's pixels, of the buffer context c draws into
     void frame_size(const GsRegisterFile &r, uint32_t c, float &gw, float &gh) const {
         uint64_t frame = r.reg[gs_reg::frame_1 + c], sc = r.reg[gs_reg::scissor_1 + c];
@@ -8860,7 +9037,7 @@ private:
     volatile unsigned int *notify_ = nullptr;
     uint32_t notify_want_[PRIM_ARENAS] = {};
     uint16_t *prim_indices_ = nullptr;
-    VertexProgram mesh_programs_[10], skin_programs_[6], prim_program_; // (the second halves: with the mirror's cut)
+    VertexProgram mesh_programs_[10], skin_programs_[6], prim_program_, menu_program_; // (the second halves: with the mirror's cut)
     bool cut_ok_ = true;
     RdCamera cut_camera_;
     float cut_plane_[4] = {};
@@ -8886,6 +9063,7 @@ private:
     DrawList scratch_list_;
     std::unordered_map<uint64_t, Merged> merged_;
     std::vector<SkinList> skin_lists_ = std::vector<SkinList>(LISTS);
+    std::unordered_map<uint32_t, MenuGpu> menu_meshes_; // (by PortMenuMesh::id)
     const bool skin_merge_ = !getenv("KF4_VITA_SKIN_MERGE") || atoi(getenv("KF4_VITA_SKIN_MERGE")) != 0;
     const bool merge_ = !(getenv("KF4_VITA_GS_MERGE") && atoi(getenv("KF4_VITA_GS_MERGE")) == 0);
     uint64_t merges_scene_ = 0;
@@ -9035,6 +9213,10 @@ extern "C" void vita_gs_read_screen(uint32_t *rgba) {
 
 extern "C" int vita_gs_water_unseen(void) {
     return water_unseen_now.load(std::memory_order_relaxed);
+}
+
+extern "C" int vita_gs_menu_models(void) {
+    return menu_models_drawn.load(std::memory_order_relaxed);
 }
 
 extern "C" int vita_gs_native_kinds(void) {

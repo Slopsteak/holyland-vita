@@ -44,6 +44,8 @@ void vita_gs_hud_hide(int hide);
 void vita_gs_read_screen(uint32_t *rgba);
 /* The --native-draw kinds it takes (port/include/port/host.h's PORT_ND_*) */
 int vita_gs_native_kinds(void);
+/* whether the menus' models are drawn whole (port/include/port/menu_model.h) */
+int vita_gs_menu_models(void);
 /* (any thread) 1 while no frame of the last few shown had any of the reflection's water in sight (port_reflection_unseen) */
 int vita_gs_water_unseen(void);
 void vita_gs_print_stats(FILE *out);

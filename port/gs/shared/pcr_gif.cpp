@@ -349,6 +349,13 @@ void GifFrontEnd::write_register(uint32_t address, uint64_t value) {
         feeding_ = feeding;
         return;
     }
+    case gs_reg::menu_model: {
+        const bool feeding = feeding_; // (as a native draw's)
+        feeding_ = false;
+        events_.menu_model(value);
+        feeding_ = feeding;
+        return;
+    }
     case gs_reg::upload_again:
         events_.upload_again(value);
         return;

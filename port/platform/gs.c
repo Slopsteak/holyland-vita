@@ -23,6 +23,7 @@
 #include "port/hint_keys.h"
 #include "port/debug.h"
 #include "port/host.h"
+#include "port/menu_model.h"
 #include "port/platform.h"
 #include "port/present_vk.h"
 #include "port/render.h"
@@ -725,6 +726,23 @@ static int program_address_of(const void *data, size_t bytes, uint32_t *address)
 }
 #endif
 
+/* A menu's model given whole (port/include/port/menu_model.h): the squeeze its points would have had one by one, from
+   two of them */
+static void squeeze_menu_model(int path, uint64_t value) {
+    PortMenuModel *model = (PortMenuModel *)(uintptr_t)value;
+    uint8_t left[4] = {0x00, 0x70, 0x00, 0x80}, right[4] = {0x00, 0x90, 0x00, 0x80};
+    float x0, x1;
+
+    gif_paths[path].prim = (uint32_t)model->mesh->strips[0].prim | (uint32_t)model->context << 9;
+    gif_paths[path].tbp[model->context] = (uint32_t)model->tex0 & 0x3FFF;
+    squeeze_x(path, left);
+    squeeze_x(path, right);
+    x0 = (float)(left[0] | left[1] << 8) / 16.0f;
+    x1 = (float)(right[0] | right[1] << 8) / 16.0f;
+    model->squeeze[0] = (x1 - x0) / (float)(0x900 - 0x700);
+    model->squeeze[1] = x0 - model->squeeze[0] * (float)0x700;
+}
+
 /* squeeze: the qwords may be changed (port_widescreen() is on, and they are a copy) */
 /* An A+D qword as the port's side reads it: FINISH, a transfer's registers, where the frames and their offsets are,
    and for the widescreen (squeeze) its marks, the PRIM and TEX0 it goes by, and a vertex's X, changed where it is */
@@ -745,6 +763,8 @@ static inline void ad_register(int path, int squeeze, uint64_t *qword) {
     } else if (squeeze) {
         if (reg == PORT_GS_REG_WIDESCREEN) {
             widescreen_marked(path, (int)(qword[0] & 0xFF));
+        } else if (reg == PORT_GS_REG_MENU_MODEL) {
+            squeeze_menu_model(path, qword[0]);
         } else {
             squeeze_register(path, reg, (uint8_t *)qword);
         }
@@ -1388,6 +1408,14 @@ void port_gs_glyph_device_changed(void) {
     if (port_options.glyphs == PORT_GLYPHS_AUTO) {
         port_gs_set_glyphs(port_options.glyphs);
     }
+}
+
+int port_menu_models(void) {
+#ifdef __vita__
+    return have_vita && vita_gs_menu_models();
+#else
+    return 0;
+#endif
 }
 
 int port_gs_native_draws_now(void) {

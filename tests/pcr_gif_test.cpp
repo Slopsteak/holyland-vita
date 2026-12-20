@@ -96,6 +96,7 @@ public:
     void local_to_host(const TransferRegisters &t) override { log.push_back("read " + transfer_text(t)); }
     void native_draw(uint64_t v) override { log.push_back("native " + hex(v)); }
     void upload_again(uint64_t v) override { log.push_back("again " + hex(v)); }
+    void menu_model(uint64_t v) override { log.push_back("menu " + hex(v)); }
     void frame_mark(uint64_t v) override { log.push_back("mark " + hex(v)); }
     void widescreen(uint64_t v) override { log.push_back("wide " + hex(v)); }
     void gs_sync(uint32_t address, uint64_t v) override { log.push_back("sync " + hex(address) + " " + hex(v)); }
@@ -159,11 +160,11 @@ void packed_xyz(Packet &p, uint32_t x, uint32_t y, uint32_t z, bool adc = false)
 void test_register_writes() {
     Rig r;
     r.feed(1, Packet::writes({{gs_reg::frame_1, 0x1234}, {gs_reg::frame_1, 0x1234}, {gs_reg::signal, 5},
-                              {gs_reg::native_draw, 7}, {gs_reg::upload_again, 8}, {gs_reg::frame_mark, 9},
+                              {gs_reg::native_draw, 7}, {gs_reg::menu_model, 6}, {gs_reg::upload_again, 8}, {gs_reg::frame_mark, 9},
                               {gs_reg::widescreen, 10}, {gs_reg::finish, 1}, {gs_reg::label, 2},
                               {gs_reg::texflush, 0}, {gs_reg::rgbaq, 0xAB}})
                   .bytes);
-    std::vector<std::string> want = {"reg 4c 0 1234", "sync 60 5", "native 7", "again 8", "mark 9", "wide a",
+    std::vector<std::string> want = {"reg 4c 0 1234", "sync 60 5", "native 7", "menu 6", "again 8", "mark 9", "wide a",
                                      "sync 61 1", "sync 62 2"};
     CHECK(r.events.log == want);
     CHECK(r.gif.registers().reg[gs_reg::frame_1] == 0x1234);
@@ -958,6 +959,8 @@ private:
             log.push_back("native " + hex(v));
         } else if (a == 0x7C) {
             log.push_back("again " + hex(v));
+        } else if (a == 0x79) {
+            log.push_back("menu " + hex(v));
         } else if (a == 0x7D) {
             log.push_back("mark " + hex(v));
         } else if (a == 0x7E) {

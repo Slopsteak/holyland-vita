@@ -1740,6 +1740,31 @@ struct DrawList {
     uint32_t net_count = 0, culled = 0, refused = 0;
 };
 
+// A skinned model's part, its meshes as one (Renderer::skin_list_of; docs/port/VITA.md, "A creature's part in a few
+// draws"): the batches whose set-ups are the same drawn together, the first passes' before the shines'
+struct SkinGroup {
+    OpSpan ops; // every register the list's batches had written by then that the set-up reads, then the PRIM
+    uint16_t prim = 0;
+    bool shine = false;
+    mutable uint16_t kept = 0;
+    uint32_t first_index = 0, index_count = 0, batches = 0;
+    float box[2][6] = {{0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
+    uint8_t sets = 0;
+};
+struct SkinList {
+    bool valid = false, ok = false; // (ok: drawn as one; else mesh by mesh)
+    uint32_t used = 0;              // the scene it was last asked for in
+    std::vector<std::shared_ptr<const RdMeshData>> meshes;
+    uint8_t *vertices = nullptr;
+    uint16_t *indices = nullptr;
+    std::vector<SkinGroup> groups;
+    float box[2][6] = {{0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}}, w = 0.0f;
+    uint8_t sets = 0;
+    bool fogcol = false;
+    OpSpan net; // what the list leaves in the registers
+    uint32_t net_count = 0;
+};
+
 // A set-up kept (Renderer::setup_of), with what it was made from: the registers a set-up reads, the PRIM in effect,
 // the lines of the frame, the palette loaded
 struct Kept {
@@ -1752,6 +1777,7 @@ struct Kept {
 };
 
 struct Counts {
+    uint64_t skin_lists_made = 0, skin_lists_left = 0, skin_groups = 0, skin_batches = 0;
     uint64_t redrawn = 0; // (frames shown that were drawn into the buffer on the screen: vsync)
     uint64_t world_scaled = 0; // (dynamic resolution: worlds drawn smaller scaled up into their frames)
     uint64_t scenes = 0, shown = 0, draws = 0, runs = 0, triangles = 0, prim_batches = 0, prims = 0;
@@ -2344,6 +2370,7 @@ public:
             meshes_recent_.forget();
             lists_forget();
             merged_.clear();
+            skin_lists_.assign(LISTS, SkinList());
             texels_.clear();
             palettes_.clear();
             bound_.clear();
@@ -2504,6 +2531,9 @@ public:
                 "whose Q is not 1 (drawn as 1)\n",
                 (unsigned long long)c.skinned, (unsigned long long)c.skinned_tinted, (unsigned long long)c.skinned_sphere,
                 (unsigned long long)c.skinned_odd);
+        fprintf(out, "[stats] vita gs skinned models' parts as one: %llu made, %llu left as they are; %llu draws for %llu of the game's\n",
+                (unsigned long long)c.skin_lists_made, (unsigned long long)c.skin_lists_left, (unsigned long long)c.skin_groups,
+                (unsigned long long)c.skin_batches);
         fprintf(out, "[stats] vita gs effects: %llu draws; shadows: %llu draws, the stencil cleared for them %llu times; "
                      "%llu screen passes; %llu draws of the reflection's water, %llu of the weapon's trail; %llu meshes of the "
                      "reflection's world left out while its water was not on the screen, %llu draws of the mirror image cut "
@@ -7788,6 +7818,37 @@ private:
     }
 
     // ---- The skinned models (program 0x280) ---------------------------------------------------------------
+    // A batch's vertices as the chip reads them
+    void skin_vertices(const RdMeshData &m, const RdBatch &b, float *out) {
+        const int32_t *first = &m.vertices[size_t(b.first) * 32];
+        float colour0[4], colour1[4];
+        memcpy(colour0, first + 12, 16);
+        memcpy(colour1, first + (b.count > 1 ? 32 : 0) + 12, 16);
+        for (uint32_t k = 0; k < b.count; k++) {
+            const int32_t *v = first + size_t(k) * 32;
+            float f[16];
+            memcpy(f, v, 64);
+            float *o = out + size_t(k) * 16;
+            counts_.skinned_odd += f[10] != 1.0f;
+            o[0] = f[0];
+            o[1] = f[1];
+            o[2] = f[2];
+            o[3] = f[3]; // (1 but for a few models of one triangle, whose w is 0)
+            o[4] = f[4];
+            o[5] = f[5];
+            o[6] = f[6];
+            o[7] = float(v[16]);
+            o[8] = f[8];
+            o[9] = f[9];
+            o[10] = f[15];
+            o[11] = colour1[3];
+            o[12] = colour0[0];
+            o[13] = colour0[1];
+            o[14] = colour0[2];
+            o[15] = ((uint32_t(v[11]) & 0xFFFF) != 0 ? 2.0f : 0.0f) + (v[17] != 0 ? 1.0f : 0.0f);
+        }
+    }
+
     // A skinned mesh in the chip's memory: 64 bytes a vertex, four of four floats (skin_vertex_source): the place;
     // the normal and the vertex's number in its batch; S, T, its alpha and the alpha of the batch's second vertex; the
     // batch's first colour (not read: the shader's note), then twice the vertex's matrix set plus the set of its point
@@ -7824,33 +7885,7 @@ private:
         uint32_t at = 0;
         for (size_t bi = 0; bi < m.batches.size(); bi++) {
             const RdBatch &b = m.batches[bi];
-            const int32_t *first = &m.vertices[size_t(b.first) * 32];
-            float colour0[4], colour1[4];
-            memcpy(colour0, first + 12, 16);
-            memcpy(colour1, first + (b.count > 1 ? 32 : 0) + 12, 16);
-            for (uint32_t k = 0; k < b.count; k++) {
-                const int32_t *v = first + size_t(k) * 32;
-                float f[16];
-                memcpy(f, v, 64);
-                float *o = out + size_t(b.first + k) * 16;
-                counts_.skinned_odd += f[10] != 1.0f;
-                o[0] = f[0];
-                o[1] = f[1];
-                o[2] = f[2];
-                o[3] = f[3]; // (1 but for a few models of one triangle, whose w is 0)
-                o[4] = f[4];
-                o[5] = f[5];
-                o[6] = f[6];
-                o[7] = float(v[16]);
-                o[8] = f[8];
-                o[9] = f[9];
-                o[10] = f[15];
-                o[11] = colour1[3];
-                o[12] = colour0[0];
-                o[13] = colour0[1];
-                o[14] = colour0[2];
-                o[15] = ((uint32_t(v[11]) & 0xFFFF) != 0 ? 2.0f : 0.0f) + (v[17] != 0 ? 1.0f : 0.0f);
-            }
+            skin_vertices(m, b, out + size_t(b.first) * 16);
             bool joins = false;
             if (!g.runs.empty()) {
                 const RdBatch &head = m.batches[g.runs.back().batch];
@@ -7877,6 +7912,243 @@ private:
         counts_.meshes++;
         counts_.mesh_bytes += n * SKIN_VERTEX + triangles * 6;
         return g;
+    }
+
+    // A part's meshes as one, made when first met. The game's models are strips of ten triangles or so, each its
+    // texture's pass and then its shine's, the state changed at every one: 1000 draws of a Vita's thread for a room
+    // with a few people. Here the batches of one set-up are drawn at once, the first passes first and the shines
+    // after. The shine passes the depth test where its own surface is the nearest, so on a solid model the pixels
+    // are the same; one that is seen through is drawn mesh by mesh, in the game's order (draw_skinned).
+    SkinList &skin_list_of(const RdHeld &held) {
+        uint32_t h = held.count * 0x9E3779B1u;
+        for (uint32_t i = 0; i < held.count; i++) {
+            h = (h ^ uint32_t(uintptr_t(held.meshes[i]) >> 3)) * 0x85EBCA6Bu;
+        }
+        const uint32_t place = (h ^ (h >> 15)) & (LISTS - 1);
+        auto these = [&](const SkinList &l) {
+            if (!l.valid || l.meshes.size() != held.count) {
+                return false;
+            }
+            for (uint32_t i = 0; i < held.count; i++) {
+                if (l.meshes[i].get() != held.meshes[i]) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        SkinList &a = skin_lists_[place], &b = skin_lists_[place ^ 1];
+        const uint32_t now = uint32_t(counts_.scenes);
+        if (SkinList *kept = these(a) ? &a : these(b) ? &b : nullptr) {
+            kept->used = now;
+            return *kept;
+        }
+        SkinList &l = !a.valid ? a : !b.valid ? b : now - a.used >= now - b.used ? a : b;
+        make_skin_list(l, held);
+        l.used = now;
+        return l;
+    }
+
+    void make_skin_list(SkinList &l, const RdHeld &held) {
+        l = SkinList();
+        l.valid = true;
+        counts_.skin_lists_made++;
+        uint32_t vertices = 0, indices = 0;
+        for (uint32_t i = 0; i < held.count; i++) {
+            const RdMeshData &m = *held.meshes[i];
+            l.meshes.push_back(m.shared_from_this());
+            if (m.format != RD_VF_FLOAT_SKIN) {
+                counts_.skin_lists_left++;
+                return;
+            }
+            vertices += uint32_t(m.vertices.size() / 32);
+            for (const RdBatch &b : m.batches) {
+                indices += uint32_t(b.triangles.size()) * (b.sphere ? 2 : 1);
+            }
+        }
+        if (vertices == 0 || vertices > 64000 || indices == 0) {
+            return;
+        }
+        // The registers as the batches write them one after the other, by the last value of each. The palette is the
+        // last TEX0 written's, whatever the order, when all load theirs always (CLD 1), or all by CBP0 (CLD 2, and 4:
+        // only when it is another than CBP0's), as the game's do, or all by CBP1 (3 and 5); only such lists are taken
+        struct Write {
+            uint32_t address;
+            uint64_t value;
+            uint32_t when;
+        };
+        std::vector<Write> state;
+        uint32_t when = 0, loads = 0;
+        bool plain = true;
+        auto write = [&](uint64_t address, uint64_t value) {
+            const uint32_t a = uint32_t(address);
+            if (a == gs_reg::texflush || a == 0x0F) {
+                return;
+            }
+            if (a == gs_reg::tex0_1 || a == gs_reg::tex0_2) {
+                static const uint32_t kinds[8] = {0, 1, 2, 3, 2, 3, 4, 4};
+                const uint32_t load = kinds[bits(value, 61, 3)];
+                if (load != 0) {
+                    plain = plain && (loads == 0 || loads == load) && load != 4;
+                    loads = load;
+                } else {
+                    plain = plain && !indexed_psm(bits(value, 20, 6));
+                }
+                plain = plain && bits(value, 55, 1) == 0; // (CSM2 reads TEXCLUT too)
+            } else if (a != gs_reg::prim && (!state_register(a) || address > 0xFF)) {
+                // (the mipmaps' places are read by no set-up: kept for what the list leaves. Anything else is not known here)
+                plain = plain && (a == 0x34 || a == 0x35 || a == 0x36 || a == 0x37);
+            }
+            for (Write &w : state) {
+                if (w.address == a) {
+                    w.value = value;
+                    w.when = when++;
+                    return;
+                }
+            }
+            state.push_back({a, value, when++});
+        };
+        struct Found {
+            std::vector<uint64_t> key;
+            std::vector<RegOp> ops;
+            std::vector<uint16_t> index;
+            SkinGroup group;
+        };
+        std::vector<Found> found;
+        std::vector<uint64_t> key;
+        auto group_of = [&](uint32_t prim, bool shine) -> Found & {
+            // (the PRIM's context's registers, and those of no context)
+            const uint32_t c = bits(prim, 9, 1);
+            key.assign(1, uint64_t(prim) | uint64_t(shine) << 32);
+            std::vector<Write> here;
+            for (const Write &w : state) {
+                const uint32_t a = w.address;
+                const bool global = a == gs_reg::fogcol || a == gs_reg::texa || a == gs_reg::prmodecont || a == gs_reg::prmode;
+                // (the context's: of each pair the first is context 1's)
+                const bool first = a == gs_reg::tex0_1 || a == gs_reg::tex1_1 || a == gs_reg::clamp_1 || a == gs_reg::xyoffset_1 ||
+                                   a == gs_reg::alpha_1 || a == gs_reg::test_1 || a == gs_reg::frame_1 || a == gs_reg::zbuf_1 ||
+                                   a == gs_reg::scissor_1 || a == gs_reg::fba_1;
+                const bool second = !global && !first && state_register(a);
+                if (global || (c ? second : first)) {
+                    here.push_back(w);
+                }
+            }
+            std::sort(here.begin(), here.end(), [](const Write &x, const Write &y) { return x.address < y.address; });
+            // (how TEX0 loads its palette is no difference; a group with one that loads always does)
+            constexpr uint64_t cld = uint64_t(7) << 61;
+            const uint32_t tex0 = c ? gs_reg::tex0_2 : gs_reg::tex0_1;
+            uint64_t texture = 0;
+            for (const Write &w : here) {
+                key.push_back(w.address);
+                key.push_back(w.address == tex0 ? w.value & ~cld : w.value);
+                texture = w.address == tex0 ? w.value : texture;
+            }
+            for (Found &f : found) {
+                if (f.key == key) {
+                    for (RegOp &op : f.ops) {
+                        if (op.address == tex0 && bits(texture, 61, 3) == loads) {
+                            op.value = texture;
+                        }
+                    }
+                    return f;
+                }
+            }
+            Found f;
+            f.key = key;
+            for (const Write &w : here) {
+                add_op(f.ops, w.address, w.value);
+            }
+            add_op(f.ops, gs_reg::prim, prim);
+            f.group.prim = uint16_t(prim);
+            f.group.shine = shine;
+            found.push_back(std::move(f));
+            return found.back();
+        };
+        auto reach = [](float (*to)[6], uint8_t &sets, int set, const float *o) {
+            float *b = to[set];
+            for (int k = 0; k < 3; k++) {
+                b[k] = sets & (1 << set) ? std::min(b[k], o[k]) : o[k];
+                b[k + 3] = sets & (1 << set) ? std::max(b[k + 3], o[k]) : o[k];
+            }
+            sets |= uint8_t(1 << set);
+        };
+        const auto arena_before = meshes_arena_.used;
+        float *out = static_cast<float *>(meshes_arena_.take(vertices * SKIN_VERTEX, 16));
+        uint16_t *index = static_cast<uint16_t *>(meshes_arena_.take(indices * 2, 4));
+        if (!out || !index) {
+            reset_wanted_ = true; // (which lets go of skin_lists_ too)
+            return;
+        }
+        std::vector<float> copy; // (the chip's memory is slow to read)
+        uint32_t base = 0;
+        for (const auto &mesh : l.meshes) {
+            const RdMeshData &m = *mesh;
+            const uint32_t n = uint32_t(m.vertices.size() / 32);
+            copy.assign(size_t(n) * 16, 0.0f);
+            for (const RdBatch &b : m.batches) {
+                skin_vertices(m, b, &copy[size_t(b.first) * 16]);
+                l.fogcol = l.fogcol || b.start != RD_PROGRAM_CONTINUE;
+                for (int pass = 0; pass < (b.sphere ? 2 : 1); pass++) {
+                    const std::vector<uint64_t> &ad = pass ? b.ad2 : b.ad;
+                    for (size_t i = 0; i + 1 < ad.size(); i += 2) {
+                        write(ad[i], ad[i + 1]);
+                    }
+                    const uint32_t prim = uint32_t((pass ? b.tag2[0] : b.tag[0]) >> 47) & 0x7FF;
+                    write(gs_reg::prim, prim);
+                    if (b.triangles.empty()) {
+                        continue;
+                    }
+                    Found &f = group_of(prim, pass != 0);
+                    f.group.batches++;
+                    for (uint8_t t : b.triangles) {
+                        f.index.push_back(uint16_t(base + b.first + t));
+                    }
+                    for (uint32_t k = 0; k < b.count; k++) {
+                        const float *o = &copy[size_t(b.first + k) * 16];
+                        const int set = o[15] >= 2.0f ? 1 : 0;
+                        reach(f.group.box, f.group.sets, set, o);
+                        reach(l.box, l.sets, set, o);
+                        l.w = l.w == 0.0f ? o[3] : l.w;
+                        plain = plain && o[3] == l.w && o[3] > 0.0f; // (else no box says where they are)
+                    }
+                }
+            }
+            memcpy(out + size_t(base) * 16, copy.data(), copy.size() * 4);
+            base += n;
+        }
+        if (!plain || found.empty()) {
+            meshes_arena_.used = arena_before;
+            counts_.skin_lists_left++;
+            return;
+        }
+        l.vertices = reinterpret_cast<uint8_t *>(out);
+        l.indices = index;
+        uint32_t at = 0;
+        for (int shine = 0; shine < 2; shine++) {
+            for (Found &f : found) {
+                if (f.group.shine != (shine != 0)) {
+                    continue;
+                }
+                memcpy(index + at, f.index.data(), f.index.size() * 2);
+                f.group.first_index = at;
+                f.group.index_count = uint32_t(f.index.size());
+                at += f.group.index_count;
+                f.group.ops = op_pool_.keep(f.ops);
+                centred(f.group.box[0]);
+                centred(f.group.box[1]);
+                l.groups.push_back(f.group);
+            }
+        }
+        centred(l.box[0]);
+        centred(l.box[1]);
+        std::sort(state.begin(), state.end(), [](const Write &x, const Write &y) { return x.when < y.when; });
+        std::vector<RegOp> net;
+        for (const Write &w : state) {
+            add_op(net, w.address, w.value);
+        }
+        l.net = op_pool_.keep(net);
+        l.net_count = uint32_t(net.size());
+        l.ok = true;
+        counts_.mesh_bytes += vertices * SKIN_VERTEX + indices * 2;
     }
 
     // VU1's set-up for a model matrix in plain floats. The vertex matrix: world to screen by the model
@@ -8065,6 +8337,103 @@ private:
         fog_ab_[0] = d.fog[2] / 255.0f;
         fog_ab_[1] = d.fog[3] / 255.0f;
         lap(at, 8);
+        auto set_uniforms = [&](const VertexProgram &program, const Setup &s) {
+            if (!lights_made) {
+                make_lights();
+            }
+            // (the matrix to clip space and the texture's scale are the set-up's)
+            float rows[8][4], tex[4] = {s.texture ? s.texture->sx : 0.0f, s.texture ? s.texture->sy : 0.0f, 0.0f, 0.0f};
+            clip_rows(vm[0], s, &rows[0]);
+            clip_rows(vm[1], s, &rows[4]);
+            void *buffer = nullptr;
+            checked(sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer), "sceGxmReserveVertexDefaultUniformBuffer");
+            tape_1(T_RESERVE_V);
+            set(buffer, program.sets, 32, &rows[0][0]);
+            set(buffer, program.set_lights, 24, &lights[0][0]);
+            for (int i = 0; i < 3; i++) {
+                set(buffer, program.c[i], 4, d.light_col[i]);
+            }
+            set(buffer, program.amb, 4, d.light_col[3]);
+            set(buffer, program.tex, 4, tex);
+            set(buffer, program.scale, 4, scale);
+            set(buffer, program.bias, 4, bias);
+            set(buffer, program.sphere, 16, &sphere[0][0]);
+            set(buffer, program.pp, 32, pp);
+            set(buffer, program.pc, 16, pc);
+            set(buffer, program.cut, 8, &cut[0][0]);
+            if (widen) {
+                tape_move(program, d.camera, s, vm[0], vm[1], false, mirror);
+            }
+            counts_.vertex_uniforms++;
+        };
+        // (solid: no scale, and an alpha of the GS's 1 or more)
+        if (skin_merge_ && keep_ && cull_ && scale[3] == 0.0f && bias[3] >= 128.0f) {
+            PORT_STAGE(ST_MESH);
+            const SkinList &l = skin_list_of(held);
+            lap(at, 9);
+            if (l.ok) {
+                PORT_STAGE(ST_CULL);
+                auto leave = [&]() {
+                    bool changed = l.fogcol && front_.put(gs_reg::fogcol, d.fogcol);
+                    changed |= put_ops(l.net);
+                    if (changed) {
+                        state_changed();
+                    }
+                    vertex_uniforms_ = false;
+                    fetched_.clear();
+                };
+                if (unseen || outside(l.sets, l.box, l.w)) {
+                    counts_.meshes_culled += l.meshes.size();
+                    counts_.reflection_skipped += unseen ? l.meshes.size() : 0;
+                    leave();
+                    return;
+                }
+                const VertexProgram *set_for = nullptr;
+                float set_place[7] = {};
+                for (const SkinGroup &group : l.groups) {
+                    PORT_STAGE(ST_REGS);
+                    bool changed = l.fogcol && front_.put(gs_reg::fogcol, d.fogcol);
+                    changed |= put_ops(group.ops);
+                    if (changed) {
+                        state_changed();
+                    }
+                    PORT_STAGE(ST_CULL);
+                    if (l.groups.size() > 1 && outside(group.sets, group.box, l.w)) {
+                        counts_.skinned_culled++;
+                        continue;
+                    }
+                    const uint32_t prim = front_.prim_in_effect();
+                    const VertexProgram &program = group.shine ? shine : lit;
+                    Setup made;
+                    PORT_STAGE(ST_SETUP);
+                    const Setup &s = setup_of(group.kept, prim, made);
+                    PORT_STAGE(ST_APPLY);
+                    if (!s.draw || !apply(s, program, 1)) {
+                        continue;
+                    }
+                    PORT_STAGE(ST_UNIFORMS);
+                    const float place[7] = {s.zmax, s.ofx, s.ofy, s.gw, s.gh, s.texture ? s.texture->sx : 0.0f, s.texture ? s.texture->sy : 0.0f};
+                    if (!vertex_uniforms_ || set_for != &program || memcmp(place, set_place, sizeof(place)) != 0) {
+                        set_uniforms(program, s);
+                        set_for = &program;
+                        memcpy(set_place, place, sizeof(place));
+                        vertex_uniforms_ = true;
+                    }
+                    PORT_STAGE(ST_DRAW);
+                    stream(l.vertices);
+                    checked(draw_call(l.indices + group.first_index, group.index_count), "sceGxmDraw (a part of a skinned model)");
+                    counts_.runs++;
+                    counts_.skin_groups++;
+                    counts_.skin_batches += group.batches;
+                    counts_.triangles += group.index_count / 3;
+                    counts_.skinned_sphere += group.shine;
+                    counts_.flat += !group.shine && !bits(prim, 3, 1);
+                }
+                PORT_STAGE(ST_SKINNED);
+                leave();
+                return;
+            }
+        }
         for (uint32_t at_mesh = 0; at_mesh < held.count; at_mesh++) {
             const RdMeshData *mesh = held.meshes[at_mesh];
             if (mesh->format != RD_VF_FLOAT_SKIN) {
@@ -8139,33 +8508,7 @@ private:
                     }
                     lap(at, 12);
                     PORT_STAGE(ST_UNIFORMS);
-                    if (!lights_made) {
-                        make_lights();
-                    }
-                    // (a run's uniforms are set each time: the matrix to clip space and the texture's scale are the set-up's)
-                    float rows[8][4], tex[4] = {s.texture ? s.texture->sx : 0.0f, s.texture ? s.texture->sy : 0.0f, 0.0f, 0.0f};
-                    clip_rows(vm[0], s, &rows[0]);
-                    clip_rows(vm[1], s, &rows[4]);
-                    void *buffer = nullptr;
-                    checked(sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer), "sceGxmReserveVertexDefaultUniformBuffer");
-                    tape_1(T_RESERVE_V);
-                    set(buffer, program.sets, 32, &rows[0][0]);
-                    set(buffer, program.set_lights, 24, &lights[0][0]);
-                    for (int i = 0; i < 3; i++) {
-                        set(buffer, program.c[i], 4, d.light_col[i]);
-                    }
-                    set(buffer, program.amb, 4, d.light_col[3]);
-                    set(buffer, program.tex, 4, tex);
-                    set(buffer, program.scale, 4, scale);
-                    set(buffer, program.bias, 4, bias);
-                    set(buffer, program.sphere, 16, &sphere[0][0]);
-                    set(buffer, program.pp, 32, pp);
-                    set(buffer, program.pc, 16, pc);
-                    set(buffer, program.cut, 8, &cut[0][0]);
-                    if (widen) {
-                        tape_move(program, d.camera, s, vm[0], vm[1], false, mirror);
-                    }
-                    counts_.vertex_uniforms++;
+                    set_uniforms(program, s);
                     PORT_STAGE(ST_DRAW);
                     stream(g.vertices);
                     checked(draw_call(g.indices + run.first_index, run.index_count),
@@ -8348,6 +8691,8 @@ private:
     std::vector<DrawList> lists_ = std::vector<DrawList>(LISTS);
     DrawList scratch_list_;
     std::unordered_map<uint64_t, Merged> merged_;
+    std::vector<SkinList> skin_lists_ = std::vector<SkinList>(LISTS);
+    const bool skin_merge_ = !getenv("KF4_VITA_SKIN_MERGE") || atoi(getenv("KF4_VITA_SKIN_MERGE")) != 0;
     const bool merge_ = !(getenv("KF4_VITA_GS_MERGE") && atoi(getenv("KF4_VITA_GS_MERGE")) == 0);
     uint64_t merges_scene_ = 0;
     uint32_t merges_ = 0; // (in that scene)

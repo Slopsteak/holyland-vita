@@ -23,6 +23,8 @@ extern volatile uint32_t port_vita_flips;
 extern volatile uint32_t port_vita_pad_reads, port_vita_scenes;
 /* the renderer's waits for the screen's buffers and the chip since the game's last vblank (port/platform/kernel.c) */
 extern uint32_t port_vita_screen_waited_us;
+/* How late the game was by its clock at its last vblank, in microseconds; 0: on time (port/platform/kernel.c) */
+extern int port_vita_late_us;
 /* The memory card (port/platform/vita_card.c): it can take seconds to take a write, so what the game writes while it is
    played is written by a thread of its own.
    port_vita_card_start: the thread, and what is printed to stderr into `log` by it.

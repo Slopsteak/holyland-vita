@@ -1810,7 +1810,7 @@ struct Counts {
     uint64_t us_hashed = 0, bytes_hashed = 0, uploads_hashed = 0, us_copied = 0, bytes_copied = 0;
     uint64_t lines_from_draws = 0;
     uint64_t us_begin_call[2] = {}, us_end_call[2] = {}, between_arena_waits = 0, us_arena_waits = 0;
-    uint64_t us_gpu_idle = 0, us_gpu_idle2 = 0, between_behind = 0, between_rested = 0, solid_runs = 0;
+    uint64_t us_gpu_idle = 0, us_gpu_idle2 = 0, between_behind = 0, between_hurried = 0, between_rested = 0, solid_runs = 0;
     uint64_t shown_early = 0; // (show_swapped)
     uint64_t us_gpu_frame_left = 0, us_gpu_between = 0, between_spare_busy = 0;
     uint64_t between_widened = 0, between_spares = 0, between_waits = 0, us_between_waits = 0, between_late = 0;
@@ -2455,11 +2455,11 @@ public:
                     "[stats] vita gs pictures between, the screen's turns: %llu frames begun in the spare buffer, %llu scenes' "
                     "ends waited for their buffer to leave the screen (%.2f ms each), %llu pictures not drawn with both their "
                     "buffers on the screen or queued, %llu with the screen two buffers behind (%llu rests of 240 vblanks after "
-                    "four of those), %llu rests after 60 vblanks in which the game ran under its speed with them\n",
+                    "four of those), %llu rests after 60 vblanks in which the game ran under its speed with them, %llu left out with the game late\n",
                     (unsigned long long)c.between_spares, (unsigned long long)c.between_waits,
                     double(c.us_between_waits) / 1000.0 / (c.between_waits ? double(c.between_waits) : 1.0),
                     (unsigned long long)c.between_late, (unsigned long long)c.between_behind, (unsigned long long)c.between_rests,
-                    (unsigned long long)c.between_slow_windows);
+                    (unsigned long long)c.between_slow_windows, (unsigned long long)c.between_hurried);
         }
         if (c.scene_gpu_n) {
             fprintf(out, "[stats] vita gs (KF4_VITA_SCENE_TIME=1) the chip's time for a screen's scene: %.2f ms, of %llu\n",
@@ -3373,10 +3373,14 @@ private:
                 counts_.copies_applied++;
             } else {
                 std::span<const uint8_t> bytes(sent.bytes->data(), sent.size);
+                // (a map's packs are sent to the same places in turn, 10 MB a frame into 4: most of what each wrote is
+                // another's by now. But all of one that a copy, or an upload over parts of its blocks, waits for)
+                const BlocksHeld still = {owner_.data(), id};
+                const BlocksHeld *held = sent.held == 0 ? &still : nullptr;
                 if (sent.block == 0xFFFFFFFFu) {
-                    store_.upload(regs, bytes, &sent.bytes);
+                    store_.upload(regs, bytes, &sent.bytes, held);
                 } else {
-                    store_.upload_known(regs, bytes, sent.block, &sent.bytes);
+                    store_.upload_known(regs, bytes, sent.block, &sent.bytes, held);
                 }
                 sent.bytes.reset();
                 counts_.uploads_applied++;
@@ -6519,6 +6523,14 @@ private:
         // the next 60 vblanks: the game's own frames, evenly, and then another try.
         static const bool always = getenv("KF4_VITA_BETWEEN_ALWAYS") != nullptr;
         between_frames_++;
+        // Nor while the game is late by its clock: what the picture would take goes to the game, which has caught up a
+        // frame or two later. (In the rooms too full for both the game ran at 70% of its speed with half the pictures
+        // between: now it keeps its speed, at fewer pictures.) KF4_VITA_BETWEEN_LATE=0: as it was
+        static const int late_most = getenv("KF4_VITA_BETWEEN_LATE") ? atoi(getenv("KF4_VITA_BETWEEN_LATE")) : 4000;
+        if (late_most && !always && !port_options.fast && __atomic_load_n(&port_vita_late_us, __ATOMIC_RELAXED) > late_most) {
+            counts_.between_hurried++;
+            return;
+        }
         if (display_queued.load() - (flipped ? 1 : 0) >= 2 && !always) {
             counts_.between_behind++;
             if (between_frames_ - between_behind_from_ > 64) {

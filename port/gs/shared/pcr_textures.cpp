@@ -366,14 +366,21 @@ struct Chunk {
     uint64_t seq = 0;           // the store's count when it was last uploaded
     uint64_t owner_entries = 0; // blocks' owner entries naming it (none: it owns nothing)
     std::optional<std::list<uint64_t>::iterator> unowned_at;
+    // Its blocks, when it writes the whole of each and each once (own, the first time); else none, and `parts`
+    std::vector<uint16_t> whole;
+    bool parts = false;
 };
 
 // One of a block's uploads, with the nibbles still its own
 struct Owner {
     uint64_t chunk;
     uint64_t seq; // the store's count when it was written
+    bool whole;   // (cover is all of the block: beside what else is looked at first, the cover being two lines of a Vita's)
     Cover cover;
 };
+
+constexpr Cover kWholeBlock = {~uint64_t(0), ~uint64_t(0), ~uint64_t(0), ~uint64_t(0),
+                               ~uint64_t(0), ~uint64_t(0), ~uint64_t(0), ~uint64_t(0)};
 
 // Blocks of one page a walk read: the page, and a bit for each of its 32 blocks
 struct PageBlocks {
@@ -449,6 +456,7 @@ struct TextureStore::State {
     TextureStoreLimits limits;
     TextureStoreCounts counts;
     uint64_t seq = 0, next_chunk = 1, last_chunk = 0;
+    uint32_t naming = 0; // (upload_known's: the block whose upload is being made, 0 none)
     std::vector<std::vector<Owner>> block_owners = std::vector<std::vector<Owner>>(kBlocks);
     // the count when a page was last drawn into or copied over, in its low 24 bits and in its top byte
     std::array<uint64_t, kPages> drawn_low_at{}, drawn_top_at{};
@@ -507,9 +515,9 @@ struct TextureStore::State {
     std::unordered_map<std::vector<uint64_t>, uint64_t, WordsHash> copies_made;
 
     uint64_t keep(const TransferRegs &regs, std::span<const uint8_t> bytes, uint64_t pixels,
-                  const std::shared_ptr<const std::vector<uint8_t>> *owner);
-    void own(uint64_t id);
-    bool upload_chunk_again(uint64_t chunk);
+                  const std::shared_ptr<const std::vector<uint8_t>> *owner, uint32_t known_block = 0);
+    void own(uint64_t id, const BlocksHeld *held = nullptr);
+    bool upload_chunk_again(uint64_t chunk, const BlocksHeld *held = nullptr);
     void take_nibbles(uint32_t block, uint64_t id, uint64_t seq, const Cover &cover, std::vector<uint64_t> &now_unowned);
     bool drawn_over(uint32_t page, uint64_t seq, uint8_t parts) const;
     uint64_t signature_of(uint32_t page) const;
@@ -538,7 +546,7 @@ struct TextureStore::State {
 
 // The chunk an upload is: found again (the same bytes to the same place), or kept new
 uint64_t TextureStore::State::keep(const TransferRegs &regs, std::span<const uint8_t> bytes, uint64_t pixels,
-                                   const std::shared_ptr<const std::vector<uint8_t>> *owner) {
+                                   const std::shared_ptr<const std::vector<uint8_t>> *owner, uint32_t known_block) {
     // (most uploads are the last one to the same place again, the game's textures sent each frame: that chunk is
     // compared first, without hashing; there is at most one chunk of the same registers and bytes)
     const uint64_t at = mix(mix(mix(0, regs.bitbltbuf), regs.trxpos), regs.trxreg);
@@ -553,11 +561,12 @@ uint64_t TextureStore::State::keep(const TransferRegs &regs, std::span<const uin
     if (chunk_by_regs.size() >= 65536) {
         chunk_by_regs.clear();
     }
-    uint64_t hash = hash_bytes(at, bytes);
+    // (a known block's bytes are named by its id: not hashed, 4 MB of them when a map is come into)
+    uint64_t hash = known_block ? mix(mix(at, 0x4B6E6F776Eull), known_block) : hash_bytes(at, bytes);
     auto range = chunk_by_hash.equal_range(hash);
     for (auto it = range.first; it != range.second; ++it) {
         const Chunk &c = chunks.at(it->second);
-        if (same_regs(c.regs, regs) && std::equal(c.bytes->begin(), c.bytes->end(), bytes.begin(), bytes.end())) {
+        if (same_regs(c.regs, regs) && c.bytes->size() == bytes.size() && (c.bytes->data() == bytes.data() || std::equal(c.bytes->begin(), c.bytes->end(), bytes.begin(), bytes.end()))) {
             chunk_by_regs[at] = it->second;
             return it->second;
         }
@@ -582,10 +591,75 @@ uint64_t TextureStore::State::keep(const TransferRegs &regs, std::span<const uin
 }
 
 // The chunk's nibbles are its own: taken from the uploads before it, which keep the rest
-void TextureStore::State::own(uint64_t id) {
+// (held: only the blocks it still holds by the caller's count, the rest being other uploads' that come after it)
+void TextureStore::State::own(uint64_t id, const BlocksHeld *held) {
     Chunk &c = chunks.at(id);
     c.seq = ++seq;
     std::vector<uint64_t> now_unowned;
+    if (c.whole.empty() && !c.parts) {
+        std::bitset<kBlocks> met;
+        for (const VramRect &r : upload_rects(c.regs, c.pixels)) {
+            each_block(r, [&](uint32_t block, uint32_t x, uint32_t y) {
+                c.parts = met[block] || cover_in_block(r, x, y) != kWholeBlock;
+                met.set(block);
+                c.whole.push_back(uint16_t(block));
+                return !c.parts;
+            });
+            if (c.parts) {
+                break;
+            }
+        }
+        if (c.parts) {
+            c.whole = {};
+        }
+    }
+    if (!c.whole.empty()) {
+        // (a map's textures: ten thousand blocks and more, each nearly always some one other upload's before)
+        uint64_t last = 0;
+        Chunk *loser = nullptr;
+        uint32_t page = UINT32_MAX;
+        for (uint16_t block : c.whole) {
+            if (held && held->owner[block] != held->id) {
+                continue;
+            }
+            std::vector<Owner> &owners = block_owners[block];
+            if (watching && !owners.empty()) {
+                note_read(block);
+            }
+            note_write(block);
+            if (block / kBlocksPerPage != page) {
+                page = block / kBlocksPerPage;
+                changed(page);
+            }
+            if (owners.size() != 1 || !owners[0].whole) {
+                take_nibbles(block, id, c.seq, kWholeBlock, now_unowned);
+                continue;
+            }
+            Owner &o = owners[0];
+            if (o.chunk != id) {
+                if (o.chunk != last) {
+                    last = o.chunk;
+                    loser = &chunks.at(last);
+                }
+                if (--loser->owner_entries == 0) {
+                    now_unowned.push_back(last);
+                }
+                o.chunk = id;
+                c.owner_entries++;
+            }
+            o.seq = c.seq;
+        }
+        if (c.owner_entries > 0) {
+            mark_owned(c);
+        } else {
+            now_unowned.push_back(id);
+        }
+        for (uint64_t lost : now_unowned) {
+            mark_unowned(lost);
+        }
+        let_go_unowned();
+        return;
+    }
     for (const VramRect &r : upload_rects(c.regs, c.pixels)) {
         each_block(r, [&](uint32_t block, uint32_t x, uint32_t y) {
             Cover cover = cover_in_block(r, x, y);
@@ -626,13 +700,14 @@ void TextureStore::State::take_nibbles(uint32_t block, uint64_t id, uint64_t seq
             o.cover[k] &= ~cover[k];
         }
         if (any(o.cover)) {
+            o.whole = false;
             owners[kept++] = o;
         } else {
             lose_entry(o.chunk, now_unowned);
         }
     }
     owners.resize(kept);
-    owners.push_back({id, seq, cover});
+    owners.push_back({id, seq, cover == kWholeBlock, cover});
     chunks.at(id).owner_entries++;
 }
 
@@ -677,10 +752,10 @@ uint64_t TextureStore::State::make_signature(uint32_t page) const {
         }
         uint64_t sum = 0;
         for (const Owner &o : owners) {
-            uint8_t parts = word_parts_in(o.cover);
-            uint64_t oh = mix(0, o.chunk);
-            for (uint64_t word : o.cover) {
-                oh = mix(oh, word);
+            uint8_t parts = o.whole ? 0xFF : word_parts_in(o.cover);
+            uint64_t oh = mix(o.whole, o.chunk); // (whole: said in one word for the eight of its cover)
+            for (size_t k = 0; k < o.cover.size() && !o.whole; k++) {
+                oh = mix(oh, o.cover[k]);
             }
             oh = mix(oh, drawn_over(page, o.seq, parts & kLowParts) ? 1 : 0);
             sum += mix(oh, drawn_over(page, o.seq, parts & kTopParts) ? 1 : 0);
@@ -1048,7 +1123,7 @@ TextureStore::TextureStore(TextureStore &&) noexcept = default;
 TextureStore &TextureStore::operator=(TextureStore &&) noexcept = default;
 
 bool TextureStore::upload(const TransferRegs &regs, std::span<const uint8_t> bytes,
-                          const std::shared_ptr<const std::vector<uint8_t>> *owner) {
+                          const std::shared_ptr<const std::vector<uint8_t>> *owner, const BlocksHeld *held) {
     State &s = *state_;
     TransferRegs dest = destination_of(regs);
     uint32_t psm = field(dest.bitbltbuf, 56, 6);
@@ -1062,8 +1137,8 @@ bool TextureStore::upload(const TransferRegs &regs, std::span<const uint8_t> byt
     std::span<const uint8_t> used = bytes.first(size_t((pixels * uint64_t(bits) + 7) / 8));
     s.counts.uploads++;
     s.counts.upload_bytes += used.size();
-    s.last_chunk = s.keep(dest, used, pixels, owner);
-    s.own(s.last_chunk);
+    s.last_chunk = s.keep(dest, used, pixels, owner, s.naming);
+    s.own(s.last_chunk, held);
     return true;
 }
 
@@ -1072,16 +1147,19 @@ uint64_t TextureStore::last_chunk() const {
 }
 
 bool TextureStore::upload_known(const TransferRegs &regs, std::span<const uint8_t> bytes, uint32_t block,
-                                const std::shared_ptr<const std::vector<uint8_t>> *owner) {
+                                const std::shared_ptr<const std::vector<uint8_t>> *owner, const BlocksHeld *held) {
     State &s = *state_;
     const TransferRegs dest = destination_of(regs);
     s.counts.uploads_known++;
     auto found = s.known.find(block);
-    if (found != s.known.end() && same_regs(found->second.dest, dest) && s.upload_chunk_again(found->second.chunk)) {
+    if (found != s.known.end() && same_regs(found->second.dest, dest) && s.upload_chunk_again(found->second.chunk, held)) {
         s.counts.uploads_known_again++;
         return true;
     }
-    if (!upload(regs, bytes, owner)) {
+    s.naming = owner ? block : 0;
+    const bool taken = upload(regs, bytes, owner, held);
+    s.naming = 0;
+    if (!taken) {
         return false;
     }
     if (s.known.size() >= 65536) {
@@ -1105,7 +1183,7 @@ bool TextureStore::upload_again(uint64_t chunk) {
 }
 
 // A kept chunk's upload made again (false: let go)
-bool TextureStore::State::upload_chunk_again(uint64_t chunk) {
+bool TextureStore::State::upload_chunk_again(uint64_t chunk, const BlocksHeld *held) {
     auto found = chunks.find(chunk);
     if (found == chunks.end()) {
         return false;
@@ -1113,7 +1191,7 @@ bool TextureStore::State::upload_chunk_again(uint64_t chunk) {
     counts.uploads++;
     counts.upload_bytes += found->second.bytes->size();
     last_chunk = chunk;
-    own(chunk);
+    own(chunk, held);
     return true;
 }
 

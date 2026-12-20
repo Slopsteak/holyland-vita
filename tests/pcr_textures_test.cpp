@@ -1265,6 +1265,65 @@ bool known_uploads_same(uint64_t seed) {
     return ok;
 }
 
+// Uploads given together, each with the blocks still its own (BlocksHeld), are the same uploads given whole: two stores,
+// some uploads over whole blocks at a few overlapping places, draws between the lots
+bool held_blocks_same(uint64_t seed) {
+    Rng rng{seed * 104729 + 11};
+    pcr::TextureStoreLimits limits;
+    limits.unowned_chunk_bytes = 64 * 1024;
+    pcr::TextureStore plain(limits), held(limits);
+    const uint32_t psms[] = {GSN_PSMCT32, GSN_PSMT8, GSN_PSMT4, GSN_PSMCT16};
+    std::vector<uint32_t> owner(16384, 0);
+    uint32_t id = 0;
+    bool ok = true;
+    for (int lot = 0; lot < 60 && ok; lot++) {
+        struct Waiting {
+            pcr::TransferRegs regs;
+            std::vector<uint8_t> bytes;
+            uint32_t id = 0;
+            bool any = false;
+        };
+        std::vector<Waiting> waiting;
+        for (uint32_t n = 1 + rng.below(8); n > 0; n--) {
+            const uint32_t psm = psms[rng.below(4)], w = 32u << rng.below(3), h = 16u << rng.below(3);
+            Waiting one;
+            one.regs = upload_regs((20 + rng.below(6)) * 32, 2, psm, w, h);
+            one.bytes = bytes_from(rng, w * h * uint32_t(gsn_psm_bits(psm)) / 8);
+            one.id = ++id;
+            for (uint32_t y = 0; y < h; y += 8) {
+                for (uint32_t x = 0; x < w; x += 8) {
+                    owner[gsn_vram_offset(psm, uint32_t(one.regs.bitbltbuf >> 32 & 0x3FFF), 2, x, y, nullptr) / 256 % 16384] = id;
+                }
+            }
+            waiting.push_back(std::move(one));
+        }
+        for (const Waiting &w : waiting) {
+            plain.upload(w.regs, w.bytes);
+            if (std::find(owner.begin(), owner.end(), w.id) != owner.end()) { // (one that holds none is not given at all)
+                const pcr::BlocksHeld mine = {owner.data(), w.id};
+                held.upload_known(w.regs, w.bytes, w.id, nullptr, &mine);
+            }
+        }
+        if (rng.one_in(4)) {
+            const pcr::VramRect over{(20 + rng.below(8)) * 32, 1, GSN_PSMCT32, 0, 0, 64, 32};
+            plain.drawn(over);
+            held.drawn(over);
+        }
+        for (int t = 0; t < 6; t++) {
+            pcr::TextureRegs r;
+            r.tex0 = tex0_of((20 + rng.below(6)) * 32, 2, psms[rng.below(4)], 4 + rng.below(3), 3 + rng.below(3));
+            const pcr::TextureAnswer a = plain.resolve(r, 0, 0), b = held.resolve(r, 0, 0);
+            ok = expect_true(a.source == b.source, "uploads with the blocks they hold resolved another source") && ok;
+            if (a.texture && b.texture) {
+                ok = expect_true(a.texture->rgba == b.texture->rgba && a.texture->indices == b.texture->indices,
+                                 "uploads with the blocks they hold resolved other texels") && ok;
+            }
+        }
+        ok = expect_true(plain.vram_image() == held.vram_image(), "uploads with the blocks they hold made another VRAM") && ok;
+    }
+    return ok;
+}
+
 int main(int argc, char **argv) {
     std::vector<uint64_t> seeds;
     for (int i = 1; i < argc; i++) {
@@ -1288,6 +1347,7 @@ int main(int argc, char **argv) {
         ok = vram_round_trip(seed) && ok;
         ok = pages_of_rules(seed) && ok;
         ok = known_uploads_same(seed) && ok;
+        ok = held_blocks_same(seed) && ok;
     }
     printf("pcr_textures_test: %s\n", ok ? "ok" : "FAILED");
     return ok ? 0 : 1;

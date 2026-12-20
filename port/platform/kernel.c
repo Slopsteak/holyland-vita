@@ -522,6 +522,9 @@ static void vblank_start(void) {
             }
         }
 #endif
+#ifdef __vita__
+        __atomic_store_n(&port_vita_late_us, now > due ? (int)((now - due < 1.0 ? now - due : 1.0) * 1e6) : 0, __ATOMIC_RELAXED);
+#endif
         if (now - due > 0.25) {
             /* the host fell behind (a breakpoint, a slow load): start counting again from here */
             pace_start_wall = now - host_seconds(game_s);

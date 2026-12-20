@@ -1480,6 +1480,10 @@ proven to be all of them. The freeze watch (above) stays.
 
 - **Textures made.** Half of a map's textures are one upload's picture as it was sent: taken as they are
   (`decode_straight`). The rest are read out of the GS's memory a block at a time, not a texel at a time.
+- **The uploads given to the texture store.** The store is given the uploads only when a texture not met before is drawn,
+  and was given all of them: a map's packs go to the same places in turn, and each block of each was written down as its
+  upload's, 15 ms for each new texture. Now an upload is given with the blocks still its own (`BlocksHeld`), and a known
+  block's bytes are not hashed to name them.
 - **The uploads compared.** A map's uploads are named once and compared with their bytes from time to time. All were compared
   in one frame, every two seconds: 35 to 55 ms. Now 4 KB at a time, each block in its own turn.
 - **The disc read by a thread** (`port/sdk/libcdvd.c`). The game starts a read, goes on, and asks each frame whether it is
@@ -1488,6 +1492,10 @@ proven to be all of them. The freeze watch (above) stays.
 - **Models that do not change** are looked at less often (`rd_meshes_from_blocks`): after 256 frames a part's blocks' headers
   are summed one frame in 4, and the blocks hashed one in 32. A block changed after that can show up to 32 frames late.
 - **The button pictures** are unpacked by a thread at the start, not when the first menu opens.
+
+**The game's speed before the pictures between** (`between_vsync`): no picture between is drawn while the game is more than
+4 ms late by its clock (`port_vita_late_us`). Before, the rests (above) came only after two seconds of it: in the fullest
+rooms the game ran at 60 to 80% of its speed with two thirds of the pictures. `KF4_VITA_BETWEEN_LATE=0`: as it was.
 
 `KF4_VITA_STAGES_SLOW=MS`, with `KF4_VITA_STAGES`, writes what each vblank longer than that was made of.
 

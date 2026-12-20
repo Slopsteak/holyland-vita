@@ -384,6 +384,13 @@ int port_buttons_finer(const void *texels, uint32_t unit, uint32_t width, uint32
     if (k == sizeof(button_pictures) / sizeof(button_pictures[0]) || (unit != 1 && unit != 4) || (unit == 4 && k != 0)) {
         return 0;
     }
+    /* (the hints' picture is blank at its top: any other of its size, a wall's, is known not to be it by a few texels.
+       Its quarter of a million hashed took a Vita 6 ms, for each first seen while walking) */
+    for (i = 1; k == 1 && i < 256; i++) {
+        if (((const uint8_t *)texels)[i] != ((const uint8_t *)texels)[0]) {
+            return 0;
+        }
+    }
     for (i = 0; i < (size_t)width * height; i++) {
         h = (h ^ (unit == 1 ? ((const uint8_t *)texels)[i] : ((const uint32_t *)texels)[i])) * 0x100000001b3ull;
     }

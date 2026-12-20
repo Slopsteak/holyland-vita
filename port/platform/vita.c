@@ -310,6 +310,7 @@ static void profile_vblank_passed(void) { /* KF4_PROFILE_FROM=N: from that vblan
 volatile unsigned char port_stage_dma, port_stage_game;
 int port_hud;
 uint32_t port_vita_screen_waited_us;
+int port_vita_late_us;
 
 void port_vita_spun(unsigned turns) {
     static __thread unsigned spun;

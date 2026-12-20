@@ -162,6 +162,15 @@ struct PagesRead {
     std::array<uint64_t, 513> signatures{};
 };
 
+// For a caller that gives the store many uploads at once, made in this order some time ago: by block of the GS's memory,
+// which of them wrote it last (the caller's own numbers), and the one given now. Of an upload that writes whole blocks,
+// only those that are still its own are taken: the others would be taken from it again by the uploads that follow. Not
+// for one that something given before those reads (a copy, an upload over parts of blocks).
+struct BlocksHeld {
+    const uint32_t *owner = nullptr; // (16384 of them)
+    uint32_t id = 0;
+};
+
 class TextureStore {
 public:
     explicit TextureStore(TextureStoreLimits limits = {});
@@ -173,9 +182,9 @@ public:
 
     // A host-to-local transfer, whole: the bytes its IMAGE data carried (past the rectangle ignored; fewer
     // than it needs: the pixels they hold). false when refused (a format the GS does not have, no pixels).
-    // (`owner`: who holds the bytes, all of them and never changed; kept with it, not copied)
+    // (`owner`: who holds the bytes, all of them and never changed; kept with it, not copied. `held`: BlocksHeld)
     bool upload(const TransferRegs &regs, std::span<const uint8_t> bytes,
-                const std::shared_ptr<const std::vector<uint8_t>> *owner = nullptr);
+                const std::shared_ptr<const std::vector<uint8_t>> *owner = nullptr, const BlocksHeld *held = nullptr);
     // The chunk the last upload taken was kept as (0: none yet), and that upload made again from it (the same bytes to
     // the same place, so nothing compared: the pictures between ask for the frame's uploads again). False if the
     // chunk has been let go (the caller sends the bytes again).
@@ -187,7 +196,8 @@ public:
     // was kept as when last uploaded to the same place, made again (upload_again, nothing hashed or compared); else as
     // upload, and that chunk noted for the block. The same as upload(regs, bytes) in every answer.
     bool upload_known(const TransferRegs &regs, std::span<const uint8_t> bytes, uint32_t block,
-                      const std::shared_ptr<const std::vector<uint8_t>> *owner = nullptr);
+                      const std::shared_ptr<const std::vector<uint8_t>> *owner = nullptr,
+                      const BlocksHeld *held = nullptr);
 
     // A surface drawn into over this rectangle (in its format: a 24-bit one leaves the top byte the uploads').
     // Returns its pages for callers checking texture overlap, without another walk of the rectangle.

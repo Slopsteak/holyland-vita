@@ -1554,6 +1554,23 @@ of a second is a line in the log, `the memory card took N ms`.
 This fits the freezes met while playing (the picture stands, the music goes on), but none of those left a log, so it is not
 proven to be all of them. The freeze watch (above) stays.
 
+### A second freeze, caught by the watch (2026-12-19)
+
+The player's game stopped after 15 minutes, with a log and a dump: `sceGxmBeginScene: 0x805b0003` (a value refused), every
+draw after it 0x805b0006 (no scene), then the renderer waiting in `begin_scene` for the number of a scene the chip was never
+given.
+
+- **Why**: with the world drawn small (dynamic resolution) the frame's slot holds the small world's buffer until the world
+  is whole. A frame can be left in the middle and gone back to, when a vblank falls before its world is whole. If its own
+  buffer was still on the screen then, `begin_scene` moved it into the spare, and so left the small size on the spare. A later
+  frame took that buffer as its own at the whole size, and the chip's library refused a scene of 640x368 over a target of 960x544.
+  It takes a frame that is late just as the pictures between start again, so it was rare.
+- **Now**: a frame half drawn is not moved (it moves as its second half begins) and no picture between is made of one; a
+  frame's buffer is set to the whole size as it begins; and a scene that is refused is dropped, with nothing left waiting
+  for it: one frame is lost, and the game goes on.
+- **Tests**: `KF4_VITA_TEST_REOPEN=N` leaves and takes up again each frame after the Nth (before the fix: the player's
+  errors, in their order, and the freeze), `KF4_VITA_TEST_SCENE_FAIL=N` has one scene in N refused.
+
 ### Standing still less often while walking (2026-12-19)
 
 - **Textures made.** Half of a map's textures are one upload's picture as it was sent: taken as they are

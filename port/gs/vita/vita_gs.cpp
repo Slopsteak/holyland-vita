@@ -1818,7 +1818,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t self_products = 0, self_products_none = 0; // (add_primitive: the menus' brightness)
     uint64_t us_scene_gpu = 0, scene_gpu_n = 0; // (KF4_VITA_SCENE_TIME: the chip's time for the screens' scenes)
@@ -3974,6 +3974,10 @@ private:
             return;
         }
         flush_prims();
+        if (test_reopen() && open_ == split_slot_) {
+            end_scene();
+            begin_scene(split_slot_);
+        }
         if (tape_live_ && tape_slot_ == split_slot_ && !tape_done_) {
             tape_.push_back(T_SPLIT); // (the picture between does the same there)
         }
@@ -4504,6 +4508,19 @@ private:
         rec_early_ = true;
     }
 
+    // Tests of what a run meets once in an hour: KF4_VITA_TEST_REOPEN=N, after N frames each frame's world is left and gone
+    // back to, as when a vblank falls in the middle of it, its own buffer taken to be on the screen;
+    // KF4_VITA_TEST_SCENE_FAIL=N, one scene in N is refused by the chip's library
+    static uint64_t test_of(const char *name) { return getenv(name) ? strtoull(getenv(name), nullptr, 0) : 0; }
+    bool test_reopen() const {
+        static const uint64_t from = test_of("KF4_VITA_TEST_REOPEN");
+        return from && counts_.shown > from;
+    }
+    bool test_scene_fail() const {
+        static const uint64_t each = test_of("KF4_VITA_TEST_SCENE_FAIL");
+        return each && counts_.shown > 200 && uint64_t(scene_serial_) % each == 0;
+    }
+
     void begin_scene(int slot) {
         if (split_open_ && slot < SCREENS && slot != split_slot_ && !screens_[slot].drawn) {
             finish_split(); // (a frame begun in another buffer with the last one's world never marked whole)
@@ -4568,7 +4585,12 @@ private:
         // (with pictures between: the comment at on_screen) a frame begun in a buffer that is leaving the screen goes
         // into the spare, which that buffer then is
         bool moved_in = false;
-        if (between_on_ && slot < SCREENS && (on_display_phys_ != sc.phys || leaving_) && on_screen[sc.phys].load() > 0 &&
+        // (not a frame whose world is being drawn small, gone back to after a vblank in the middle of it: what it has then
+        // is the small world's buffer, and the spare would keep that one's size. A later frame had the spare as its own,
+        // and its scene at the whole size was refused, 0x805b0003: the freeze of 2026-12-19. It moves as its rest begins.)
+        const bool half = split_open_ && slot == split_slot_;
+        const bool in_use = on_screen[sc.phys].load() > 0 || test_reopen();
+        if (between_on_ && slot < SCREENS && !half && (on_display_phys_ != sc.phys || leaving_) && in_use &&
             on_screen[spare_.phys].load() == 0) {
             std::swap(sc.pixels, spare_.pixels);
             std::swap(sc.surface, spare_.surface);
@@ -4598,9 +4620,8 @@ private:
             rest_slot_ = -1;
             const int size = frame_size();
             sc.world = size;
-            if (whole_size()) {
-                resize(sc, size);
-            } else if (size > 0) {
+            resize(sc, whole_size() ? size : 0);
+            if (!whole_size() && size > 0) {
                 resize(world_[0], size);
                 swap_world(sc, world_[0]);
                 split_open_ = true;
@@ -4619,9 +4640,9 @@ private:
             sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
         }
         const uint64_t begin_from = now_us();
-        checked(sceGxmBeginScene(context_, sc.target ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0, target,
-                                 nullptr, nullptr, between_on_ && slot < SCREENS ? nullptr : sc.sync, surface,
-                                 sc.depth ? sc.depth : &depth_),
+        checked(sceGxmBeginScene(context_, test_scene_fail() ? ~0u : sc.target ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0, target,
+                                 nullptr, nullptr, between_on_ && slot < SCREENS ? nullptr : sc.sync,
+                                 surface, sc.depth ? sc.depth : &depth_),
                 "sceGxmBeginScene");
         if (rest) {
             sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
@@ -4847,13 +4868,15 @@ private:
             }
         }
         scene_serial_++;
+        const uint32_t want_before = notify_want_[prim_arena_];
         notify_want_[prim_arena_] = uint32_t(scene_serial_);
         SceGxmNotification n = {&notify_[prim_arena_], uint32_t(scene_serial_)};
         if (between_on_ && open_ < SCREENS) {
             // (the comment at on_screen) the chip draws the scene from here on: not into a buffer that is on the screen
             // with another queued after it. One the game draws into while it shows it is drawn into as ever.
             Screen &sc = screens_[open_];
-            if (on_display_phys_ != sc.phys && on_screen[sc.phys].load() > 0) {
+            // (nor is a world drawn small: it goes into world_[0], which is never on the screen)
+            if (!(split_open_ && open_ == split_slot_) && on_display_phys_ != sc.phys && on_screen[sc.phys].load() > 0) {
                 const uint64_t from = now_us();
                 flow.note("waits for buffer", sc.phys);
                 for (int i = 0; i < 300 && on_screen[sc.phys].load() > 0; i++) { // (30 ms at most: never for good)
@@ -4875,7 +4898,16 @@ private:
             sceGxmFinish(context_);
         }
         const uint64_t end_from = now_us();
-        checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene");
+        if (checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene") < 0) {
+            // (it was never begun: the chip was given nothing and will never write its number, which the next use of this
+            // memory and the screen would wait for, for good. The frame is lost, and the game goes on.)
+            notify_want_[prim_arena_] = want_before;
+            screens_[open_].done_any = false;
+            if (open_ < SCREENS) {
+                vis_[open_].asked = false;
+            }
+            counts_.scenes_refused++;
+        }
         flow.note("scene ended", open_ < SCREENS ? screens_[open_].phys : -1);
         counts_.us_end_call[open_ < SCREENS ? 0 : 1] += now_us() - end_from;
         if (scene_time) {
@@ -6651,7 +6683,8 @@ private:
             end_scene();
         }
         tape_done_ = true;
-        bool whole = tape_slot_ != slot && !tape_bad_ && !tape_pause_ && tape_serial_ == cams_serial_;
+        // (nor is it whole while its world is still being drawn small)
+        bool whole = !(split_open_ && split_slot_ == tape_slot_) && tape_slot_ != slot && !tape_bad_ && !tape_pause_ && tape_serial_ == cams_serial_;
         for (const auto &a : tape_arenas_) {
             whole = whole && arena_gen_[a.first] == a.second;
         }
@@ -6739,7 +6772,7 @@ private:
         const uint64_t t0 = now_us();
         cameras_at(0.5);
         Screen &sc = between_[b];
-        resize(sc, screens_[tape_slot_].size); // (KF4_VITA_SIZE_WHOLE: drawn at its frame's size)
+        resize(sc, whole_size() ? screens_[tape_slot_].size : 0); // (KF4_VITA_SIZE_WHOLE: drawn at its frame's size)
         Screen *into = &sc;
         sc.world = whole_size() ? sc.size : tape_world_size_;
         if (tape_world_size_ > 0 && world_[1].pixels) { // (its world drawn smaller as the frame's was, then the rest over it)
@@ -6764,7 +6797,12 @@ private:
         }
         between_serial_++;
         SceGxmNotification n = {&notify_[BETWEEN_NOTIFY], between_serial_};
-        checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene (a picture between)");
+        if (checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene (a picture between)") < 0) {
+            between_serial_--; // (never begun, as in end_scene: no picture)
+            sc.done_any = false;
+            counts_.scenes_refused++;
+            return;
+        }
         for (const auto &a : tape_arenas_) {
             between_reads_[a.first] = true;
             between_read_serial_[a.first] = between_serial_;

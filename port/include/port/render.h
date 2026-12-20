@@ -64,6 +64,9 @@ int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t key, RdVer
                           uint32_t *program);
 /* the game wrote the block at key: the next rd_mesh_from_block parses it again (with a caller's gen) */
 void rd_mesh_touch(uint32_t key);
+/* these meshes stay in the cache for `frames` frames, asked for or not; 0 (and nothing kept) when the cache holds so
+   much that no more should be made ahead */
+int rd_meshes_keep(const RdMesh *meshes, uint32_t count, uint32_t frames);
 /* why the last rd_mesh_from_block returned 0 (a constant string) */
 const char *rd_mesh_why(void);
 /* The VU1 program a mesh's first batch starts (its MSCAL's address), or RD_PROGRAM_CONTINUE (its
@@ -162,6 +165,9 @@ typedef struct {
    program RD_PROGRAM_PASS), its identity the pass and the call site's count in the frame. */
 #define RD_KIND_PASS 11u
 #define RD_PROGRAM_PASS 0x20000u
+/* no draw: its meshes are to be made ready for the draws that will name them (game/native_draw/nd_ahead.c; the
+   Vita's renderer only) */
+#define RD_PROGRAM_PREPARE 0x40000u
 enum {
     RD_PASS_SCALE = 1,  /* the frame times RGB / 128 (Game_ApplyBrightness, Game_TintScreen): arg 0-2 RGB */
     RD_PASS_FILL,       /* a flat colour over the screen (GsDraw_FillScreen): arg 0-3 RGBA, 4-5 ALPHA's low and high words */

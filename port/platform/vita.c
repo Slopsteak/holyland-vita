@@ -23,7 +23,7 @@
 
 /* newlib's heap and the first thread's stack, which the SDK's start code reads. Game RAM is a block of its own
    (port/platform/memory.c). With 96 MB of heap, 46 MB of main memory were free with everything opened (2026-12-13). */
-int _newlib_heap_size_user = 112 * 1024 * 1024;
+int _newlib_heap_size_user = 100 * 1024 * 1024;
 #define HOST_STACK (1024u * 1024u)
 #define FIBER_STACKS (8u * 1024u * 1024u) /* (the game's main thread 1 MB, the others 256 KB or what they ask for) */
 unsigned int sceUserMainThreadStackSize = HOST_STACK + FIBER_STACKS;

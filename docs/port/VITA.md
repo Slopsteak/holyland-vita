@@ -939,8 +939,65 @@ cameras and the pace), `KF4_VITA_BETWEEN_PROFILE=N` and `KF4_VITA_GPU_TIME=1` (t
 (Since 2026-12-19 a thread reads: "Standing still less often while walking".) A read is done on the thread that asks, from `kf4.iso` on the memory card (`sceIoPread`), with no cache of the port's
 own and nothing read ahead. `KF4_HITCH_MS=N` prints each vblank of over N ms with the time and the bytes read in it.
 From the start to standing in map 0 or 110 by a quick load, 20 s in all: 17 MB read in 1.4 to 1.6 s (11 to 12 MB a
-second), of which the map's own 11 MB took 0.7 to 0.9 s in one vblank. The other 18 s are the CPU's. No read in the
-1000 vblanks of walking after it. Not measured: a walk from one map into the next.
+second), of which the map's own 11 MB took 0.7 to 0.9 s in one vblank. Most of the other 18 s is the logos and the
+title, which last as many vblanks as they do on a PS2. No read in the 1000 vblanks of walking after it.
+
+### The small effects drawn together (2026-12-20)
+
+Spores, sparks, flames and the like are the game's particles: each is a whole small model of its own (VU1 program 0x700)
+in a draw of its own, and map 95's plumes are over 500 of them. `effect_vertex_source` takes each vertex already in its
+place, so those one after another with the same set-up go in one draw (`effects_flush`). Ones that only add light to the
+picture may also join a group that is not the last, the order of those being no matter. Left as they were: a model over 96
+triangles, the mirrored world's, and those in between which another kind of draw comes. `KF4_VITA_EFFECTS_TOGETHER=0` turns
+it off; `--stats` counts them.
+
+| where | effects | draws for them |
+| --- | --- | --- |
+| map 95, its plumes (30 fps mode) | 46.9 ms a frame before, 45.4 after | 661 draws a frame in all before, 152 after |
+| map 102, its start | 18735 | 1157 |
+| a fireball at map 0 | 15253 | 3866 |
+| map 25, under its lava | 36334 | 21267 |
+
+Where few can join (map 25) it gains nothing: 1.54 ms a scene against 1.39. The pictures of maps 25 and 102 are the same
+with and without to within 3 of 255; the fireball's are the same but for the plants' swaying and the sparks' places, which
+go by chance.
+
+### Models made ready ahead (2026-12-20)
+
+A model's blocks are parsed, and put in the chip's memory, the first time it is drawn: a frame in which much of a map came
+into view at once took 110 to 160 ms. `game/native_draw/nd_ahead.c` goes through a loaded map's models in the frames after
+its load, 1.5 ms a frame, 16 blocks a step. A whole map is 1.1 to 2.7 MB of blocks.
+
+A recorded session of 3 minutes, played again (frames of the 5572 shown):
+
+| | over 45 ms | over 60 ms | pictures a second |
+| --- | --- | --- | --- |
+| without | 31, 39 | 8, 9 | 53.9, 53.0 |
+| with | 27, 25 | 5, 5 | 54.8, 54.9 |
+
+The two of 138 and 157 ms, at a map change, are gone. The two left over 100 ms are the next map switched on and seen in the
+same frame, over half of it textures: the game sets a neighbour up only when the player stands where it is seen.
+
+**The models' memory filled up** in one of these runs, and the frame in which all of it was let go and made again took
+307 ms. Creatures' parts joined as one model are kept by a hash with two places for each; three that fell on the same two
+were made again every frame, each time in new memory (6354 made in a run, against 326). There are eight places now
+(`skin_list_of`). It was there before the models were made ahead, for anyone unlucky in the same way. What does not fit the
+24 MB of video memory goes to 12 MB of main memory, which the C heap gave (100 MB now; 63 are the most seen used).
+
+### What a load is, and why the game's files are not converted ahead (2026-12-20)
+
+Measured for the question whether a step that turns the disc's models and textures into the Vita's own form once, kept
+on the card, would make loads shorter. A jump into maps 0, 9, 95 and 110:
+
+- One long frame of 0.85 to 1.17 s, of which 655 to 969 ms is the card: 10 to 11.5 MB at 12 to 15 MB/s.
+- Then the first two frames drawn, 264 to 542 ms together, in which what they see is made: blocks parsed on the game's
+  thread 59 to 138 ms, models put in the chip's memory 66 to 166 ms, textures about 50 to 200 ms.
+
+What a view needs in the Vita's form is 7 to 8 MB (map 95: 2.1 MB of models, 5.7 MB of textures), about 0.5 s to read:
+as long as making it. So no such step was made. (Judged from these sizes and times; no converted file was tried.)
+
+**Textures in the chip's own order of texels** ("swizzled") instead of in rows, tried and taken out again: the pictures
+were right, the chip's time the same to 1% (map 9 14.65 to 14.58 ms, map 95 15.41 to 15.31, map 110 13.79 to 13.77).
 
 ### The frame's first row and column, the title's pictures, the menus' backdrop, the movies (2026-12-14)
 
@@ -1710,6 +1767,8 @@ as `NAME=value` options of `vita_run.sh`:
   uploads and palettes with no name, a picture into a frame not taken.
 - `KF4_VITA_GS_LOG_SCENES=N`: from scene N, each scene's buffer and draws.
 - `KF4_VITA_GS_SLOW=us`: the native draws slower than that, by program and mesh.
+- `KF4_VITA_EFFECTS_TOGETHER=0`: each small effect in its own draw. `KF4_VITA_AHEAD=us`: the time a frame for making models
+  ready ahead (1500; 0: none); `KF4_AHEAD_LOG=1` says when a map is done.
 - `KF4_VITA_GS_LEAVE=bits`: 1 the effects, 2 the shadows left out. `KF4_VITA_GS_REFLECTION=1`: the mirrored world
   drawn whether its water is seen or not.
 - `KF4_VITA_GS_DUMP_BUFFERS=1`: with a picture, the small buffers the game draws into, as raw files.

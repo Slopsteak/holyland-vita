@@ -262,7 +262,7 @@ namespace {
 
 pcr::KnownUploads &process_known_uploads() {
 #ifdef __vita__
-    // (a Vita's heap is 112 MB for everything: the copies kept of the game's upload blocks stay small. A map's are 2
+    // (a Vita's heap is 100 MB for everything: the copies kept of the game's upload blocks stay small. A map's are 2
     // to 4 MB; the textures' store shares them.)
     static pcr::KnownUploads uploads(pcr::process_known_blocks(), size_t(20) << 20);
 #else

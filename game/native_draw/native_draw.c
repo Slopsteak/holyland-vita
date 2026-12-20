@@ -54,10 +54,13 @@ static void queue_mark(u32 command, u64 bits) {
 
 void NativeDraw_WaveFrame(void); /* (nd_water.c: the wave snapshots' frame) */
 void NativeDraw_SkyFrame(void);  /* (nd_sky.c: no map record drawn yet) */
+void NativeDraw_MakeAhead(u32 camera); /* (nd_ahead.c: the maps' models made ready, some a frame) */
+static int made_ahead; /* (this frame's done) */
 
 void NativeDraw_BeginFrame(void) {
     NativeDraw_WaveFrame();
     NativeDraw_SkyFrame();
+    made_ahead = 0;
     if (port_native_draw(PORT_ND_ALL)) {
         u64 mark = rd_begin_frame();
 
@@ -220,6 +223,10 @@ static int posed_model(ModelInstance *model, int form, int kind, const void *own
     ModelMatrix_BuildDrawMatrices(model, model->light_block, model->light_block + 0x40, matrix_a, matrix_b);
     queue_fixed_block(model, matrix_a, matrix_b);
     camera = current_camera();
+    if (kind == RD_KIND_MAP_RECORD && !made_ahead) {
+        made_ahead = 1;
+        NativeDraw_MakeAhead(camera);
+    }
     memset(&d, 0, sizeof(d));
     d.kind = (u32)kind;
     d.id[0] = (u32)EE_WORD(owner);

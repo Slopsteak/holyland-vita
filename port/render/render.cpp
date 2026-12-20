@@ -597,6 +597,7 @@ struct CacheEntry {
     uint32_t frame;    // last asked for
     uint32_t format;   // the RdVertexFormat it was asked for (a block asked for as another is parsed again)
     std::shared_ptr<const RdMeshData> mesh; // (null: refused)
+    uint32_t keep = 0; // (rd_meshes_keep: not swept before this frame)
 };
 std::unordered_map<uint32_t, CacheEntry> cache;
 
@@ -1245,7 +1246,7 @@ extern "C" uint64_t rd_begin_frame(void) {
     // meshes not asked for in a while leave the cache (a slot that still names one keeps it alive)
     if (frame_count % 64 == 0) {
 #ifdef __vita__
-        // (a Vita's heap is 112 MB for everything: past 8 MB of meshes, as after a change of map, only the last 96
+        // (a Vita's heap is 100 MB for everything: past 8 MB of meshes, as after a change of map, only the last 96
         // frames' stay. A part's list then asks the cache again within 40 frames, so a mesh in use is never that old. On
         // 2026-12-13 twelve maps loaded one after another held 25 MB of them, and the heap ran out.)
         const bool tight = rd_stats.mesh_bytes > (8u << 20);
@@ -1264,7 +1265,7 @@ extern "C" uint64_t rd_begin_frame(void) {
         const uint64_t keep_frames = 600;
 #endif
         for (auto it = cache.begin(); it != cache.end();) {
-            if (frame_count - it->second.frame > keep_frames) {
+            if (frame_count - it->second.frame > keep_frames && frame_count >= it->second.keep) {
                 if (it->second.mesh) {
                     mesh_ended(it->second.mesh->id);
                     mesh_gone(it->second.mesh);
@@ -1285,6 +1286,21 @@ extern "C" uint64_t rd_begin_frame(void) {
         rd_stats.mesh_bytes = bytes;
     }
     return (uint64_t(RD_ND_FRAME) << 56) | serial;
+}
+
+extern "C" int rd_meshes_keep(const RdMesh *meshes, uint32_t count, uint32_t frames) {
+    if (rd_stats.mesh_bytes > (20u << 20)) { // (counted every 64 frames: rd_begin_frame)
+        return 0;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (const RdMeshData *mesh = mesh_by_id(meshes[i])) {
+            auto it = cache.find(mesh->key);
+            if (it != cache.end()) {
+                it->second.keep = frame_count + frames;
+            }
+        }
+    }
+    return 1;
 }
 
 extern "C" void rd_consumer_frame(uint64_t value) {

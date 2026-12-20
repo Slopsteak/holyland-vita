@@ -114,7 +114,7 @@ constexpr int NSIZES = 3;
 constexpr int SURFACES = SCREENS + 9, SNAPSHOT = SURFACES - 1;
 constexpr uint32_t GS_BLOCKS = 16384; // the GS's memory, in 256-byte blocks
 constexpr uint32_t FRAME_BLOCKS = 640 * 448 * 4 / 256; // a frame's 256-byte blocks of the GS's memory
-constexpr uint32_t MESH_BYTES = 24u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES = 1u << 20, PICTURE_BYTES = 4u << 20;
+constexpr uint32_t MESH_BYTES = 24u << 20, MESH_MORE_BYTES = 12u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES = 1u << 20, PICTURE_BYTES = 4u << 20;
 // (the primitives' memories: three, and six with pictures between, whose tape reads a frame's until the picture is drawn;
 // BETWEEN_NOTIFY: the place in the chip's notifications of a picture between's scene)
 constexpr int PRIM_ARENAS = 6, BETWEEN_NOTIFY = PRIM_ARENAS;
@@ -573,6 +573,22 @@ void main(float4 aPos, float3 aTex, float4 aCol,
     vPos = aPos;
     vCol = aCol;
     vTex = float4(aTex, 1.0);
+}
+)";
+
+// The small effects drawn together (Renderer::effect_waits): placed in the world and lit by the CPU, S and T as the mesh
+// has them
+const char *const effect_vertex_source = R"(
+uniform float4 uM0;
+uniform float4 uM1;
+uniform float4 uM2;
+uniform float4 uM3;
+uniform float4 uTex;
+void main(float4 aPos, float2 aSt, float4 aCol,
+          out float4 vPos : POSITION, out float4 vCol : COLOR0, out float4 vTex : TEXCOORD0) {
+    vPos = float4(dot(uM0, aPos), dot(uM1, aPos), dot(uM2, aPos), dot(uM3, aPos));
+    vCol = aCol;
+    vTex = float4(aSt * uTex.xy, dot(uM3, aPos), 1.0);
 }
 )";
 
@@ -1782,7 +1798,7 @@ struct SkinGroup {
 };
 struct SkinList {
     bool valid = false, ok = false; // (ok: drawn as one; else mesh by mesh)
-    uint32_t used = 0;              // the scene it was last asked for in
+    uint32_t used = 0, hash = 0;    // the scene it was last asked for in; its meshes' (skin_list_of)
     std::vector<std::shared_ptr<const RdMeshData>> meshes;
     uint8_t *vertices = nullptr;
     uint16_t *indices = nullptr;
@@ -1824,6 +1840,8 @@ struct Counts {
     uint64_t us_scene_gpu = 0, scene_gpu_n = 0; // (KF4_VITA_SCENE_TIME: the chip's time for the screens' scenes)
     uint64_t us_small_gpu = 0, small_gpu_n = 0; // (and for the game's own buffers': the reflection's, at maps 8, 9 and 14)
     uint64_t us_world_gpu = 0, world_gpu_n = 0, us_rest_gpu = 0, rest_gpu_n = 0; // (and of those: a world drawn smaller, the rest)
+    uint64_t meshes_ahead = 0;
+    uint64_t effects_together = 0, effect_groups = 0, effects_lost = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
     uint64_t lists_merged = 0, merged_bytes = 0, merged_runs = 0, merged_blocks = 0;
@@ -1866,7 +1884,7 @@ public:
                 "decoded %.1f MB; kept on the chip: meshes %.1f MB, textures %.1f MB\n",
                 when, (unsigned long long)counts_.scenes, unsigned(m.uordblks >> 10), unsigned(m.arena >> 10),
                 (unsigned long long)t.chunks_kept, double(t.chunk_bytes_kept) / 1048576.0,
-                double(t.decoded_bytes_kept) / 1048576.0, double(meshes_arena_.used) / 1048576.0,
+                double(t.decoded_bytes_kept) / 1048576.0, double(meshes_arena_.used + meshes_more_.used) / 1048576.0,
                 double(textures_arena_.used) / 1048576.0);
         size_t waiting = 0, runs = 0;
         for (const auto &s : sent_) {
@@ -2046,6 +2064,11 @@ public:
         meshes_arena_.base = static_cast<uint8_t *>(
             gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, MESH_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
         meshes_arena_.size = MESH_BYTES;
+        // (what does not fit there; in main memory, the video memory being given out: the frame whose meshes filled it
+        // had everything let go and made again, 300 ms)
+        meshes_more_.base = static_cast<uint8_t *>(
+            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, MESH_MORE_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
+        meshes_more_.size = meshes_more_.base ? MESH_MORE_BYTES : 0;
         textures_arena_.base = static_cast<uint8_t *>(
             gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, TEXTURE_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
         textures_arena_.size = TEXTURE_BYTES;
@@ -2411,6 +2434,7 @@ public:
             bound_serial_++;
             by_content_.clear();
             meshes_arena_.used = 0;
+            meshes_more_.used = 0;
             textures_arena_.used = 0;
             prim_state_ = false;
             reset_wanted_ = false;
@@ -2567,6 +2591,10 @@ public:
         fprintf(out, "[stats] vita gs skinned models' parts as one: %llu made, %llu left as they are; %llu draws for %llu of the game's\n",
                 (unsigned long long)c.skin_lists_made, (unsigned long long)c.skin_lists_left, (unsigned long long)c.skin_groups,
                 (unsigned long long)c.skin_batches);
+        fprintf(out, "[stats] vita gs effects drawn together: %llu in %llu draws, %llu draws not made for want of memory; %llu meshes made ready ahead; the models hold %.1f of %.1f MB\n",
+                (unsigned long long)c.effects_together, (unsigned long long)c.effect_groups, (unsigned long long)c.effects_lost,
+                (unsigned long long)c.meshes_ahead, double(meshes_arena_.used + meshes_more_.used) / 1048576.0,
+                double(meshes_arena_.size + meshes_more_.size) / 1048576.0);
         fprintf(out, "[stats] vita gs effects: %llu draws; shadows: %llu draws, the stencil cleared for them %llu times; "
                      "%llu screen passes; %llu draws of the reflection's water, %llu of the weapon's trail; %llu meshes of the "
                      "reflection's world left out while its water was not on the screen, %llu draws of the mirror image cut "
@@ -2895,8 +2923,8 @@ public:
             m.pieces.clear();
             return;
         }
-        uint8_t *v = static_cast<uint8_t *>(meshes_arena_.take(vertices * MESH_VERTEX, 16));
-        uint16_t *x = static_cast<uint16_t *>(meshes_arena_.take(indices * 2, 4));
+        uint8_t *v = static_cast<uint8_t *>(take_mesh(vertices * MESH_VERTEX, 16));
+        uint16_t *x = static_cast<uint16_t *>(take_mesh(indices * 2, 4));
         if (!v || !x) {
             reset_wanted_ = true; // (which lets go of merged_ too)
             return;
@@ -3224,7 +3252,9 @@ public:
         switch (RD_ND_COMMAND(value)) {
         case RD_ND_DRAW: {
             uint64_t t0 = clock_us();
-            flush_prims();
+            if (prim_count_ != 0 || effects_waiting_ == 0) { // (an effect may join those that wait: draw_native)
+                flush_prims();
+            }
             {
                 // (KF4_VITA_GS_SLOW=us: a native draw that took longer, said once for each program and mesh)
                 static const uint64_t slow = getenv("KF4_VITA_GS_SLOW") ? strtoull(getenv("KF4_VITA_GS_SLOW"), nullptr, 0) : 0;
@@ -3835,6 +3865,14 @@ private:
         // (KF4_VITA_MENU_MODELS=0: by the game's packets)
         menu_models_drawn = !(getenv("KF4_VITA_MENU_MODELS") && atoi(getenv("KF4_VITA_MENU_MODELS")) == 0) &&
                             make_vertex_program(menu_program_, menu_vertex_source, menu, mesh_names, 4, MENU_VERTEX);
+        static const SceGxmVertexAttribute effect[3] = {{0, 0, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 0},
+                                                        {0, 16, SCE_GXM_ATTRIBUTE_FORMAT_F32, 2, 0},
+                                                        {0, 24, SCE_GXM_ATTRIBUTE_FORMAT_U8N, 4, 0}};
+        static const char *const effect_names[3] = {"aPos", "aSt", "aCol"};
+        // (KF4_VITA_EFFECTS_TOGETHER=0: each a draw of its own)
+        const char *together = getenv("KF4_VITA_EFFECTS_TOGETHER");
+        effects_together_ = (!together || atoi(together) != 0) &&
+                            make_vertex_program(effect_program_, effect_vertex_source, effect, effect_names, 3, sizeof(EffectVertex));
         return make_vertex_program(prim_program_, prim_vertex_source, prim, prim_names, 3, PRIM_VERTEX);
     }
 
@@ -4895,6 +4933,9 @@ private:
 
     // (next: the buffer whose scene begins at once, which draws its own kept batches)
     void end_scene(int next = -1) {
+        if (effects_waiting_ != 0 && open_ == effect_groups_[0].s.screen) { // (a draw among them that reads the frame)
+            effects_flush();
+        }
         Stage stage(ST_SCENE);
         uint64_t t0 = now_us();
         if (open_ < SCREENS) {
@@ -7129,7 +7170,191 @@ private:
         counts_.prims++;
     }
 
+    // ---- The small effects, drawn together --------------------------------------------------------------------
+    // A cloud of spores, sparks or embers is some hundreds of models of a few triangles, each a draw of the game's with
+    // a matrix and a colour of its own: 10 to 15 us of the CPU's each. Those that follow one another are placed and lit
+    // here and wait, one mesh for each set-up, until something else is drawn or a register written outside them
+    // (flush_prims). In their order, but that where all that wait only add light (no depth written, the frame's colour
+    // whole), which of them comes first shows nowhere, and one may join any of them.
+    struct EffectVertex {
+        float pos[4], st[2];
+        uint8_t col[4];
+    };
+    struct EffectGroup {
+        Setup s;
+        Bound texture; // (s.texture's, as it was: an upload may come before they are drawn)
+        float fog[2];
+        bool adds;
+        std::vector<EffectVertex> vertices;
+    };
+    static constexpr uint32_t EFFECT_GROUPS = 16, EFFECT_MOST = 96, EFFECT_VERTICES = 12288;
+
+    static bool only_adds(const Setup &s) {
+        return !s.zwrite && s.stencil == 0 && (s.blend >> 4 & 0xF) == SCE_GXM_BLEND_FUNC_ADD &&
+               (s.blend >> 12 & 0xF) == SCE_GXM_BLEND_FACTOR_ONE && (s.blend >> 8 & 0xF) != SCE_GXM_BLEND_FACTOR_DST_COLOR &&
+               (s.blend >> 8 & 0xF) != SCE_GXM_BLEND_FACTOR_DST_ALPHA && (s.blend >> 8 & 0xF) != SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+    }
+
+    static bool same_setup(const EffectGroup &g, const Setup &s, const float *fog) {
+        const Setup &a = g.s;
+        return a.screen == s.screen && a.variant == s.variant && a.blend == s.blend && a.zfunc == s.zfunc && a.zwrite == s.zwrite &&
+               a.zmax == s.zmax && a.ofx == s.ofx && a.ofy == s.ofy && a.gw == s.gw && a.gh == s.gh &&
+               (a.texture != nullptr) == (s.texture != nullptr) && memcmp(a.alpha, s.alpha, sizeof(a.alpha)) == 0 &&
+               memcmp(a.fogcol, s.fogcol, sizeof(a.fogcol)) == 0 && memcmp(g.fog, fog, sizeof(g.fog)) == 0 &&
+               (!s.texture || (g.texture.sx == s.texture->sx && g.texture.sy == s.texture->sy &&
+                               memcmp(&g.texture.texture, &s.texture->texture, sizeof(SceGxmTexture)) == 0));
+    }
+
+    // A run of an effect's mesh put with those that wait. False: drawn by itself (with those that wait drawn first)
+    bool effect_waits(const RdMeshData &m, const Run &run, size_t end, const RdDraw &d, const Setup &s, const float *ws, bool moves) {
+        uint32_t corners = 0;
+        for (size_t b = run.batch; b < end; b++) {
+            corners += uint32_t(m.batches[b].triangles.size());
+        }
+        if (!s.draw || (s.variant & F_SURF) || s.stencil != 0 || corners > EFFECT_MOST * 3) {
+            return false;
+        }
+        if (effects_waiting_ != 0 && (effects_waiting_ + corners > EFFECT_VERTICES || effects_camera_ != d.camera ||
+                                      effects_move_ != moves || memcmp(effects_ws_, ws, sizeof(effects_ws_)) != 0)) {
+            effects_flush();
+        }
+        const bool adds = only_adds(s);
+        EffectGroup *into = nullptr;
+        for (uint32_t i = effect_groups_used_; i-- > 0;) {
+            EffectGroup &g = effect_groups_[i];
+            if (same_setup(g, s, fog_ab_)) {
+                into = &g;
+                break;
+            }
+            if (!adds || !g.adds) { // (one that covers: none may go before it, nor it before another)
+                break;
+            }
+        }
+        if (!into) {
+            if (effect_groups_used_ == EFFECT_GROUPS) {
+                effects_flush();
+            }
+            into = &effect_groups_[effect_groups_used_++];
+            into->s = s;
+            into->texture = s.texture ? *s.texture : Bound();
+            into->s.texture = s.texture ? &into->texture : nullptr;
+            memcpy(into->fog, fog_ab_, sizeof(into->fog));
+            into->adds = adds;
+            into->vertices.clear();
+        }
+        if (effects_waiting_ == 0) {
+            memcpy(effects_ws_, ws, sizeof(effects_ws_));
+            effects_camera_ = d.camera;
+            effects_move_ = moves;
+        }
+        const float *model = &d.model[0][0];
+        float ld[16];
+        moved(&d.light_dir[0][0], model, ld);
+        const float *tint = d.colour[0];
+        uint8_t col[4] = {0, 0, 0, uint8_t(std::min(std::max(tint[3], 0.0f), 255.0f) + 0.5f)};
+        int32_t normal[3] = {0x7FFFFFFF, 0, 0}; // (what col was made for: most of these models are flat)
+        EffectVertex placed[256];
+        const size_t had = into->vertices.size();
+        into->vertices.resize(had + corners);
+        EffectVertex *out = into->vertices.data() + had;
+        for (size_t bi = run.batch; bi < end; bi++) {
+            const RdBatch &b = m.batches[bi];
+            const uint32_t n = std::min<uint32_t>(b.count, 256);
+            const int32_t *v = m.vertices.data() + size_t(b.first) * 16;
+            for (uint32_t k = 0; k < n; k++, v += 16) {
+                EffectVertex &o = placed[k];
+                const float x = float(v[0]), y = float(v[1]), z = float(v[2]), w = float(v[3]);
+                for (int i = 0; i < 4; i++) {
+                    o.pos[i] = model[i] * x + model[4 + i] * y + model[8 + i] * z + model[12 + i] * w;
+                }
+                o.st[0] = float(v[8]);
+                o.st[1] = float(v[9]);
+                if (v[4] != normal[0] || v[5] != normal[1] || v[6] != normal[2]) {
+                    memcpy(normal, v + 4, sizeof(normal));
+                    const float nx = float(v[4]) * (1.0f / 4096.0f), ny = float(v[5]) * (1.0f / 4096.0f), nz = float(v[6]) * (1.0f / 4096.0f);
+                    float lit[3] = {d.light_col[3][0], d.light_col[3][1], d.light_col[3][2]};
+                    for (int l = 0; l < 3; l++) {
+                        const float dot = ld[l] * nx + ld[4 + l] * ny + ld[8 + l] * nz;
+                        if (dot > 0.0f) {
+                            for (int i = 0; i < 3; i++) {
+                                lit[i] += d.light_col[l][i] * dot;
+                            }
+                        }
+                    }
+                    for (int i = 0; i < 3; i++) {
+                        col[i] = uint8_t(std::min(std::max(lit[i] * tint[i], 0.0f), 255.0f) + 0.5f);
+                    }
+                }
+                memcpy(o.col, col, 4);
+            }
+            const uint8_t *corner = b.triangles.data();
+            for (size_t t = b.triangles.size(); t != 0; t--) {
+                *out++ = placed[*corner++];
+            }
+        }
+        effects_waiting_ += corners;
+        counts_.effects_together++;
+        return true;
+    }
+
+    void effects_flush() {
+        if (effects_waiting_ == 0) {
+            return;
+        }
+        Stage stage(ST_PRIMS);
+        const uint32_t groups = effect_groups_used_;
+        effects_waiting_ = 0; // (first: what follows may end a scene, which asks for this)
+        effect_groups_used_ = 0;
+        const float fog_was[2] = {fog_ab_[0], fog_ab_[1]};
+        for (uint32_t i = 0; i < groups; i++) {
+            EffectGroup &g = effect_groups_[i];
+            const Setup &s = g.s;
+            fog_ab_[0] = g.fog[0];
+            fog_ab_[1] = g.fog[1];
+            if (!apply(s, effect_program_, 1)) {
+                continue;
+            }
+            // (after apply: the scene it begins has a memory of its own)
+            const uint32_t bytes = uint32_t(g.vertices.size() * sizeof(EffectVertex));
+            uint8_t *v = static_cast<uint8_t *>(take_prims(bytes, 16));
+            if (!v) {
+                counts_.effects_lost++;
+                continue;
+            }
+            copy_to_chip(v, reinterpret_cast<const uint8_t *>(g.vertices.data()), bytes);
+            const float ax = -(s.ofx - 0.5f) * (2.0f / s.gw) - 1.0f, ay = -(s.ofy - 0.5f) * (2.0f / s.gh) - 1.0f;
+            float rows[4][4], tex[4] = {s.texture ? s.texture->sx / 4096.0f : 0.0f, s.texture ? s.texture->sy / 4096.0f : 0.0f, 0.0f, 0.0f};
+            for (int col = 0; col < 4; col++) {
+                const float *m = &effects_ws_[col * 4];
+                rows[0][col] = m[0] * (2.0f / s.gw) + m[3] * ax;
+                rows[1][col] = -(m[1] * (2.0f / s.gh) + m[3] * ay);
+                rows[2][col] = m[2] * (2.0f / s.zmax) - m[3];
+                rows[3][col] = m[3];
+            }
+            void *buffer = nullptr;
+            checked(sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer), "sceGxmReserveVertexDefaultUniformBuffer");
+            tape_1(T_RESERVE_V);
+            for (int row = 0; row < 4; row++) {
+                set(buffer, effect_program_.m[row], 4, rows[row]);
+            }
+            set(buffer, effect_program_.tex, 4, tex);
+            if (effects_move_) {
+                tape_move(effect_program_, effects_camera_, s, effects_ws_, nullptr, false, false);
+            }
+            stream(v);
+            checked(draw_call(prim_indices_, uint32_t(g.vertices.size())), "sceGxmDraw (effects together)");
+            counts_.runs++;
+            counts_.effect_groups++;
+        }
+        vertex_uniforms_ = false;
+        fog_ab_[0] = fog_was[0];
+        fog_ab_[1] = fog_was[1];
+    }
+
     void flush_prims() {
+        if (!in_effect_) {
+            effects_flush();
+        }
         Stage stage(ST_PRIMS);
         if (!prim_first_ || prim_count_ == 0) {
             prim_first_ = nullptr;
@@ -7194,6 +7419,11 @@ private:
     // rest of the map, its tint, its frame and its panel) was not drawn. A full block is followed by another, made the
     // first time it is wanted, out of the contiguous memory, and given back by the first scene that takes this memory again
     // after one that did not want it (begin_scene): a movie's pictures may need it
+    void *take_mesh(uint32_t bytes, uint32_t align) {
+        void *v = meshes_arena_.take(bytes, align);
+        return v || !meshes_more_.base ? v : meshes_more_.take(bytes, align);
+    }
+
     void *take_prims(uint32_t bytes, uint32_t align) {
         Arena &a = prims_[prim_arena_];
         if (void *v = a.take(bytes, align)) {
@@ -7256,8 +7486,8 @@ private:
                 }
             }
         }
-        uint8_t *out = static_cast<uint8_t *>(meshes_arena_.take(n * MESH_VERTEX, 16));
-        uint16_t *index = static_cast<uint16_t *>(meshes_arena_.take(triangles * 6, 4));
+        uint8_t *out = static_cast<uint8_t *>(take_mesh(n * MESH_VERTEX, 16));
+        uint16_t *index = static_cast<uint16_t *>(take_mesh(triangles * 6, 4));
         if (!out || !index) {
             reset_wanted_ = true;
             meshes_.erase(m.id);
@@ -7365,6 +7595,26 @@ private:
         } release{held};
         const RdDraw &d = *held.draw;
         const RdCamera &cam = *held.camera;
+        if (d.program == RD_PROGRAM_PREPARE) {
+            // (made now, some a frame, rather than all in the frame that sees them. Not when little memory is left:
+            // a full one has everything let go and made again)
+            for (uint32_t i = 0; i < held.count && meshes_arena_.used + meshes_more_.used + MESH_MORE_BYTES < meshes_arena_.size + meshes_more_.size; i++) {
+                if (held.meshes[i]->format == uint32_t(RD_VF_PACKED16)) {
+                    PORT_STAGE(ST_MESH);
+                    mesh_of(*held.meshes[i]);
+                    counts_.meshes_ahead++;
+                }
+            }
+            return;
+        }
+        if (d.program != 0x700) {
+            effects_flush();
+        }
+        struct Within { // (the registers an effect writes do not let out those that wait)
+            bool &in;
+            ~Within() { in = false; }
+        } within{in_effect_};
+        in_effect_ = d.program == 0x700;
         // (pictures between: how this frame's camera moved from the frame before's)
         const TapeCamera *tc = between_on_ ? &tape_camera(value, d.camera, cam) : nullptr;
         // (the meshes' kept list, for the programs drawn below: without their memory read. The others' draws, and
@@ -7702,9 +7952,17 @@ private:
                         front_.write(gs_reg::fogcol, d.fogcol);
                     }
                     if (effect) {
-                        std::vector<uint64_t> ad = vu1_ad_700(b, d);
-                        for (size_t i = 0; i + 1 < ad.size(); i += 2) {
-                            front_.write(uint32_t(ad[i]), ad[i + 1]);
+                        // (vu1_ad_700's, written as they are made: the flipbook's TEX0 in the second one's place)
+                        uint32_t named, put[4];
+                        memcpy(&named, &d.colour[1][3], 4);
+                        memcpy(put, d.colour[2], 16);
+                        const bool flip = b.ad.size() >= 4 && uint16_t(b.ad[3] & 0x3FFF) == uint16_t(named);
+                        for (size_t i = 0; i + 1 < b.ad.size(); i += 2) {
+                            if (flip && i == 2) {
+                                front_.write(put[2] & 0xFF, uint64_t(put[0]) | uint64_t(put[1]) << 32);
+                            } else {
+                                front_.write(uint32_t(b.ad[i]), b.ad[i + 1]);
+                            }
                         }
                     } else {
                         for (size_t i = 0; i + 1 < b.ad.size(); i += 2) {
@@ -7722,6 +7980,16 @@ private:
                     continue;
                 }
                 uint32_t prim = front_.prim_in_effect();
+                if (effect) {
+                    if (effects_together_ && keep_ && !mirror) {
+                        const size_t end = &run == &g.runs.back() ? mesh->batches.size() : (&run + 1)->batch;
+                        if (effect_waits(*mesh, run, end, d, setup_of(run.kept, prim, made), ws, widen)) {
+                            counts_.triangles += run.index_count / 3;
+                            continue;
+                        }
+                    }
+                    effects_flush();
+                }
                 PORT_STAGE(ST_CULL);
                 // (out of view: its registers are written as if it were drawn, the rest is saved)
                 if (cull_ && run.cullable && g.runs.size() > 1) { // (a mesh of one run: the mesh's test was this one)
@@ -8141,8 +8409,8 @@ private:
             counts_.meshes_refused += n > 64000;
             return g;
         }
-        float *out = static_cast<float *>(meshes_arena_.take(n * SKIN_VERTEX, 16));
-        uint16_t *index = static_cast<uint16_t *>(meshes_arena_.take(triangles * 6, 4));
+        float *out = static_cast<float *>(take_mesh(n * SKIN_VERTEX, 16));
+        uint16_t *index = static_cast<uint16_t *>(take_mesh(triangles * 6, 4));
         if (!out || !index) {
             reset_wanted_ = true;
             meshes_.erase(m.id);
@@ -8188,33 +8456,39 @@ private:
     // with a few people. Here the batches of one set-up are drawn at once, the first passes first and the shines
     // after. The shine passes the depth test where its own surface is the nearest, so on a solid model the pixels
     // are the same; one that is seen through is drawn mesh by mesh, in the game's order (draw_skinned).
+    // (Eight places for each hash: with two, three creatures' parts that fell on the same two were made again every frame,
+    // each time in new memory, until the models' memory was full and all of it was let go: a frame of 300 ms.)
     SkinList &skin_list_of(const RdHeld &held) {
         uint32_t h = held.count * 0x9E3779B1u;
         for (uint32_t i = 0; i < held.count; i++) {
             h = (h ^ uint32_t(uintptr_t(held.meshes[i]) >> 3)) * 0x85EBCA6Bu;
         }
-        const uint32_t place = (h ^ (h >> 15)) & (LISTS - 1);
-        auto these = [&](const SkinList &l) {
-            if (!l.valid || l.meshes.size() != held.count) {
-                return false;
-            }
-            for (uint32_t i = 0; i < held.count; i++) {
-                if (l.meshes[i].get() != held.meshes[i]) {
-                    return false;
-                }
-            }
-            return true;
-        };
-        SkinList &a = skin_lists_[place], &b = skin_lists_[place ^ 1];
+        constexpr uint32_t ways = 8;
+        SkinList *const set = &skin_lists_[(h ^ (h >> 15)) & (LISTS - 1) & ~(ways - 1)];
         const uint32_t now = uint32_t(counts_.scenes);
-        if (SkinList *kept = these(a) ? &a : these(b) ? &b : nullptr) {
-            kept->used = now;
-            return *kept;
+        SkinList *oldest = set;
+        for (uint32_t w = 0; w < ways; w++) {
+            SkinList &l = set[w];
+            if (!l.valid) {
+                oldest = oldest->valid ? &l : oldest;
+                continue;
+            }
+            bool same = l.hash == h && l.meshes.size() == held.count;
+            for (uint32_t i = 0; same && i < held.count; i++) {
+                same = l.meshes[i].get() == held.meshes[i];
+            }
+            if (same) {
+                l.used = now;
+                return l;
+            }
+            if (oldest->valid && now - l.used > now - oldest->used) {
+                oldest = &l;
+            }
         }
-        SkinList &l = !a.valid ? a : !b.valid ? b : now - a.used >= now - b.used ? a : b;
-        make_skin_list(l, held);
-        l.used = now;
-        return l;
+        make_skin_list(*oldest, held);
+        oldest->hash = h;
+        oldest->used = now;
+        return *oldest;
     }
 
     // Whether what is behind shows through a draw somewhere: a blend that is not source over, or one by a texture's
@@ -8366,9 +8640,9 @@ private:
             }
             sets |= uint8_t(1 << set);
         };
-        const auto arena_before = meshes_arena_.used;
-        float *out = static_cast<float *>(meshes_arena_.take(vertices * SKIN_VERTEX, 16));
-        uint16_t *index = static_cast<uint16_t *>(meshes_arena_.take(indices * 2, 4));
+        const auto arena_before = meshes_arena_.used, more_before = meshes_more_.used;
+        float *out = static_cast<float *>(take_mesh(vertices * SKIN_VERTEX, 16));
+        uint16_t *index = static_cast<uint16_t *>(take_mesh(indices * 2, 4));
         if (!out || !index) {
             reset_wanted_ = true; // (which lets go of skin_lists_ too)
             return;
@@ -8420,6 +8694,7 @@ private:
         }
         if (!plain || found.empty() || found.size() > 255) {
             meshes_arena_.used = arena_before;
+            meshes_more_.used = more_before;
             counts_.skin_lists_left++;
             return;
         }
@@ -8500,8 +8775,8 @@ private:
         const PortMenuMesh &m = *d.mesh;
         MenuGpu &g = menu_meshes_[m.id];
         if (!g.vertices) {
-            uint8_t *v = static_cast<uint8_t *>(meshes_arena_.take(m.vertex_count * MENU_VERTEX, 16));
-            uint16_t *x = static_cast<uint16_t *>(meshes_arena_.take(m.index_count * 2, 4));
+            uint8_t *v = static_cast<uint8_t *>(take_mesh(m.vertex_count * MENU_VERTEX, 16));
+            uint16_t *x = static_cast<uint16_t *>(take_mesh(m.index_count * 2, 4));
             if (!v || !x) {
                 reset_wanted_ = true;
                 return;
@@ -9118,7 +9393,7 @@ private:
     uint32_t cams_serial_ = 0xFFFFFFFFu, cams_moving_ = 0;
     bool prev_cams_ok_ = false, cams_cut_ = false;
     uint64_t clock_ = 0, scene_serial_ = 0;
-    Arena meshes_arena_, textures_arena_, pictures_, prims_[PRIM_ARENAS];
+    Arena meshes_arena_, textures_arena_, pictures_, prims_[PRIM_ARENAS], meshes_more_;
     uint8_t *prims_base_[PRIM_ARENAS] = {}; // (take_prims: the first block of each, the blocks added, and those in use)
     std::vector<uint8_t *> prims_more_[PRIM_ARENAS];
     size_t prims_at_[PRIM_ARENAS] = {};
@@ -9127,7 +9402,11 @@ private:
     volatile unsigned int *notify_ = nullptr;
     uint32_t notify_want_[PRIM_ARENAS] = {};
     uint16_t *prim_indices_ = nullptr;
-    VertexProgram mesh_programs_[10], skin_programs_[6], prim_program_, menu_program_; // (the second halves: with the mirror's cut)
+    VertexProgram mesh_programs_[10], skin_programs_[6], prim_program_, menu_program_, effect_program_; // (the second halves: with the mirror's cut)
+    EffectGroup effect_groups_[EFFECT_GROUPS];
+    uint32_t effect_groups_used_ = 0, effects_waiting_ = 0 /* vertices */, effects_camera_ = 0;
+    float effects_ws_[16] = {};
+    bool effects_move_ = false, effects_together_ = false, in_effect_ = false;
     bool cut_ok_ = true;
     RdCamera cut_camera_;
     float cut_plane_[4] = {};

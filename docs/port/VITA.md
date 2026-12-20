@@ -38,7 +38,7 @@ own, read at every start; `run.txt` is read in its place by the one start that f
 write `run.txt` and print the log, so a test leaves the player's options alone.
 The first `vita_run.sh` installs the app; later ones replace its program.
 
-On the home screen the app is "King's Field - The Ancient City+" (its title ID and data folder keep their names, so the saves
+On the home screen the app is "King's Field IV+", as a longer name is cut short there (its title ID and data folder keep their names, so the saves
 do too). Its icon, its LiveArea and the picture shown while it starts are the title's own art, which is the game's and so
 not in the repository:
 

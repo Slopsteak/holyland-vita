@@ -52,6 +52,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "libcdvd.h"
 #include "port/disc_release.h"
 #include "port/audio.h"
 #include "port/file_replace.h"
@@ -888,6 +889,7 @@ static int save(int slot, const char *file, const char *copy_path) {
         set_message("%s", why);
         return 1;
     }
+    sceCdSync(0); /* (a read in flight writes to the game's memory: libcdvd.c) */
     finish_write(1); /* (one write at a time: the memory of two states is not held) */
     why = port_sif_state_busy();
     if (why == NULL) {
@@ -945,6 +947,7 @@ static int load(int slot, const char *file) {
         set_message("%s", why);
         return 0;
     }
+    sceCdSync(0); /* (a read in flight writes to the game's memory: libcdvd.c) */
     finish_write(1); /* (it may be this very file) */
     if (file != NULL) {
         snprintf(path, sizeof(path), "%s", file);

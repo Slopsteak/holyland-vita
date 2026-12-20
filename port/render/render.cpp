@@ -609,7 +609,8 @@ std::unordered_map<uint32_t, CacheEntry> cache;
 // but the blocks are hashed whole, as on every other host, one frame in 8, at the first call after any mesh of the
 // list ended, and at every call for 64 frames after a block gave another mesh than the list had (a block that
 // changes every frame, the water's, is then always hashed). So a change outside those first bytes of a block that
-// was still shows up to 8 frames late: NOT exact, unlike every other host. KF4_ND_LISTS=0 looks every block up at
+// was still shows up to 8 frames late: NOT exact, unlike every other host. A list still for 256 frames is summed one
+// frame in 4 and hashed one in 32 (the headers' lines had to be fetched at every call: 1.2 ms a vblank in a full room). KF4_ND_LISTS=0 looks every block up at
 // every call.
 //
 // The list keeps each block's place and hash (2026-12-13: the sum and the look-ups were 6.2 of the game thread's
@@ -948,6 +949,33 @@ extern "C" int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t
     if (lists && count != 0) {
         list = part_list(key, count, uint32_t(fmt));
         known = list->used && list->key == key && list->count == count && list->format == uint32_t(fmt);
+        // are the list's meshes still the cache's? (none ended since they were last known to be)
+        auto living = [&]() {
+            bool live = list->stamp == mesh_stamp;
+            if (!live) {
+                const PartBlock *b = list->blocks.data();
+                live = true;
+                for (uint32_t j = 0; j < count && live; j++) {
+                    live = int32_t(ended_stamps[b[j].id % ENDED_STAMPS] - list->stamp) <= 0;
+                }
+                if (live) {
+                    list->stamp = mesh_stamp;
+                }
+            }
+            return live;
+        };
+        // (one that has not changed for long is not even summed but one frame in 4: every call of that frame, so that a
+        // model drawn twice with two pictures is seen to be)
+        const bool long_still = known && frame_count - list->changed > 256;
+        if (long_still && ((frame_count + (key >> 4)) & 3) != 0 && frame_count - list->checked < 40 && living()) {
+            const PartBlock *b = list->blocks.data();
+            for (uint32_t j = 0; j < count; j++) {
+                meshes[j] = b[j].id;
+            }
+            *program = list->program;
+            rd_stats.mesh_hits += count;
+            return 1;
+        }
         // the sum, by the places the list has while each block is as long as it was, else by each block's size
         PartSum summed;
         bool placed = known;
@@ -985,20 +1013,11 @@ extern "C" int rd_meshes_from_blocks(const void *first, uint32_t count, uint32_t
         }
         sum = summed.folded();
         if (placed) {
-            // are the list's meshes still the cache's? (none ended since they were last known to be)
             PartBlock *b = list->blocks.data();
-            bool live = list->stamp == mesh_stamp;
-            if (!live) {
-                live = true;
-                for (uint32_t j = 0; j < count && live; j++) {
-                    live = int32_t(ended_stamps[b[j].id % ENDED_STAMPS] - list->stamp) <= 0;
-                }
-                if (live) {
-                    list->stamp = mesh_stamp;
-                }
-            }
-            if (live && list->sum == sum && frame_count - list->changed > 64 && frame_count - list->checked < 16 &&
-                (list->checked == frame_count || ((frame_count + (key >> 4)) & 7) != 0)) {
+            const bool live = living();
+            if (live && list->sum == sum && frame_count - list->changed > 64 &&
+                frame_count - list->checked < (long_still ? 40u : 16u) &&
+                (list->checked == frame_count || ((frame_count + (key >> 4)) & (long_still ? 31 : 7)) != 0)) {
                 for (uint32_t j = 0; j < count; j++) {
                     meshes[j] = b[j].id;
                 }

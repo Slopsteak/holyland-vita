@@ -1,8 +1,13 @@
 /* libcdvd for the PC port (port/include/libcdvd.h): the disc drive, reading the user's disc through
    port/platform/disc.c. A read is done by the time sceCdRead returns, so the drive is never busy and
-   never reports an error. */
+   never reports an error; on a Vita a thread reads, and sceCdSync says when it has ("Read by a thread"). */
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#endif
 
 #include "libcdvd.h"
 #include "port/host.h"
@@ -43,9 +48,91 @@ int sceCdDiskReady(int mode) {
     return SCECD_COMPLETE;
 }
 
+static int read_now(unsigned int lsn, unsigned int sectors, void *buf, int size);
+
+#ifdef __vita__
+/* Read by a thread. The game streams a map's creatures and the maps beside it while it is played: it starts a read,
+   goes on, and asks each frame whether it is done (File_Sync(file, 1)). Read where it is asked for, the game stood still
+   for each: 35 to 65 ms for half a megabyte off the memory card. One read at a time, as the drive has; whoever starts
+   another, or asks with mode 0, waits for the one before. Not with --fast (a run whose pictures are compared: a read's
+   end would fall on another frame each time), nor with KF4_VITA_DISC_THREAD=0. */
+static struct {
+    unsigned int lsn, sectors;
+    void *buf;
+    int size;
+} asked;
+static int reading; /* from the asking to the bytes being there */
+static SceUID read_wake = -1, read_done = -1;
+
+static int read_thread(SceSize size, void *data) {
+    (void)size;
+    (void)data;
+    for (;;) {
+        sceKernelWaitSema(read_wake, 1, NULL);
+        if (!read_now(asked.lsn, asked.sectors, asked.buf, asked.size)) {
+            PORT_FATAL("sceCdRead: sectors %u..%u are not on the disc", asked.lsn, asked.lsn + asked.sectors - 1);
+        }
+        __atomic_store_n(&reading, 0, __ATOMIC_RELEASE);
+        sceKernelSignalSema(read_done, 1);
+    }
+    return 0;
+}
+
+static int by_thread(void) {
+    static int state; /* 1: by the thread, -1: not */
+
+    if (state == 0) {
+        const char *set = getenv("KF4_VITA_DISC_THREAD");
+        SceUID thread = -1;
+
+        if (!port_options.fast && (set == NULL || atoi(set) != 0)) {
+            read_wake = sceKernelCreateSema("kf4-disc-wake", 0, 0, 1, NULL);
+            read_done = sceKernelCreateSema("kf4-disc-done", 0, 0, 1, NULL);
+            thread = sceKernelCreateThread("kf4-disc", read_thread, 0x60, 0x10000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
+        }
+        state = read_wake >= 0 && read_done >= 0 && thread >= 0 && sceKernelStartThread(thread, 0, NULL) >= 0 ? 1 : -1;
+    }
+    return state > 0;
+}
+
+static int waited_for; /* (the game's thread's) the read asked for last has had its read_done taken */
+
+int sceCdSync(int mode) {
+    if (__atomic_load_n(&reading, __ATOMIC_ACQUIRE) && (mode & 1) != 0) {
+        return 1;
+    }
+    if (waited_for) {
+        sceKernelWaitSema(read_done, 1, NULL);
+        waited_for = 0;
+    }
+    return 0;
+}
+#else
 int sceCdSync(int mode) {
     (void)mode;
     return 0;
+}
+#endif
+
+/* size: the bytes buf holds, or -1 for whole sectors */
+static void read_asked(unsigned int lsn, unsigned int sectors, void *buf, int size) {
+    log_read(lsn, sectors);
+#ifdef __vita__
+    if (by_thread()) {
+        sceCdSync(0);
+        asked.lsn = lsn;
+        asked.sectors = sectors;
+        asked.buf = buf;
+        asked.size = size;
+        waited_for = 1;
+        __atomic_store_n(&reading, 1, __ATOMIC_RELEASE);
+        sceKernelSignalSema(read_wake, 1);
+        return;
+    }
+#endif
+    if (!read_now(lsn, sectors, buf, size)) {
+        PORT_FATAL("sceCdRead: sectors %u..%u are not on the disc", lsn, lsn + sectors - 1);
+    }
 }
 
 int sceCdGetError(void) {
@@ -80,14 +167,17 @@ int sceCdSearchFile(sceCdlFILE *file, const char *name) {
 
 int sceCdRead(unsigned int lsn, unsigned int sectors, void *buf, sceCdRMode *mode) {
     (void)mode;
-    log_read(lsn, sectors);
-    if (!port_disc_read(lsn, sectors, buf)) {
-        PORT_FATAL("sceCdRead: sectors %u..%u are not on the disc", lsn, lsn + sectors - 1);
-    }
+    read_asked(lsn, sectors, buf, -1);
     return 1;
 }
 
 int port_cd_read_bytes(unsigned int lsn, unsigned int sectors, void *buf, int size, sceCdRMode *mode) {
+    (void)mode;
+    read_asked(lsn, sectors, buf, size);
+    return 1;
+}
+
+static int read_now(unsigned int lsn, unsigned int sectors, void *buf, int size) {
     unsigned int whole = (unsigned int)size / 0x800; /* the sectors that fit in buf */
     unsigned char tail[0x800];
     unsigned char *p = buf;
@@ -98,11 +188,10 @@ int port_cd_read_bytes(unsigned int lsn, unsigned int sectors, void *buf, int si
        PS2, so it gets only size bytes. */
     if (size < 0 || whole >= sectors || sectors != whole + 1 ||
         (p >= ee_ram && p + (size_t)sectors * 0x800 <= ee_ram + EE_RAM_SIZE)) {
-        return sceCdRead(lsn, sectors, buf, mode);
+        return port_disc_read(lsn, sectors, buf);
     }
-    log_read(lsn, sectors);
     if ((whole != 0 && !port_disc_read(lsn, whole, buf)) || !port_disc_read(lsn + whole, 1, tail)) {
-        PORT_FATAL("sceCdRead: sectors %u..%u are not on the disc", lsn, lsn + sectors - 1);
+        return 0;
     }
     port_disc_note_write((unsigned char *)buf + (size_t)whole * 0x800, (size_t)size % 0x800);
     memcpy((unsigned char *)buf + (size_t)whole * 0x800, tail, (size_t)size % 0x800);

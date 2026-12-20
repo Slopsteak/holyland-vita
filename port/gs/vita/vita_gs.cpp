@@ -41,6 +41,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -749,6 +750,7 @@ struct Bound {
     float ux = 1.0f, uy = 1.0f; // (a texel of the GS's to the kept texture's coordinates)
     float ox = 0.0f, oy = 0.0f; // where the GS's texel 0, 0 is in them (a buffer the game drew into: Screen)
     bool nearest = false;       // (a buffer the game drew into, read with no filter: add_primitive's `tex`)
+    bool soft = false;          // (one of the uploads') some texel's alpha is under 0x80, the GS's 1
 };
 
 // The last finds in one of the unordered_maps below, by a few of the key's bits. A find there divides by the count
@@ -1748,6 +1750,8 @@ struct SkinGroup {
     bool shine = false;
     mutable uint16_t kept = 0;
     uint32_t first_index = 0, index_count = 0, batches = 0;
+    uint32_t base = 0;         // (a shine) the group of the first passes it is over; else itself
+    mutable bool soft = false; // seen through in places, as of its last set-up (soft_group)
     float box[2][6] = {{0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}};
     uint8_t sets = 0;
 };
@@ -1758,6 +1762,9 @@ struct SkinList {
     uint8_t *vertices = nullptr;
     uint16_t *indices = nullptr;
     std::vector<SkinGroup> groups;
+    // The groups as they are drawn: those nothing is seen through, their shines, then the others in the model's own
+    // order, each with its shine (a beard's edge, drawn before the face behind it, had the wall behind the head in it)
+    std::vector<uint8_t> order; // (empty: not known yet which are)
     float box[2][6] = {{0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}}, w = 0.0f;
     uint8_t sets = 0;
     bool fogcol = false;
@@ -5490,13 +5497,31 @@ private:
                 fprintf(stderr, "[vita gs] a texture of %ux%u not made: 0x%08x\n", w, h, unsigned(err));
                 return nullptr;
             }
-            it = texels_.emplace(texels_key, Texels{made, w, h, indexed}).first;
+            Texels kept{made, w, h, indexed};
+            if (indexed) {
+                uint8_t seen[256] = {0};
+                for (const uint8_t *i = t.indices.data(), *end = i + size_t(w) * h; i != end; i++) {
+                    seen[*i] = 1;
+                }
+                for (uint32_t i = 0; i < 256; i++) {
+                    kept.seen[i] = seen[i] != 0;
+                }
+            } else {
+                const uint32_t *i = t.rgba.data();
+                kept.soft = ct24 || ct16 || std::any_of(i, i + size_t(w) * h, [](uint32_t c) { return c >> 24 < 0x80; });
+            }
+            it = texels_.emplace(texels_key, kept).first;
             counts_.textures++;
             counts_.texture_bytes += stride * h * unit;
         }
         b.texture = it->second.texture;
+        b.soft = it->second.soft;
         if (it->second.indexed) {
             ClutColours colours = store_.clut_colours(tex0, texa);
+            b.soft = false;
+            for (uint32_t i = 0; i < 256 && !b.soft; i++) {
+                b.soft = it->second.seen[i] && colours.rgba[i] >> 24 < 0x80;
+            }
             uint64_t ph = hash_words(colours.rgba.data(), 256);
             auto pal = palettes_.find(ph);
             if (pal == palettes_.end()) {
@@ -7948,6 +7973,30 @@ private:
         return l;
     }
 
+    // Whether what is behind shows through a draw somewhere: a blend that is not source over, or one by a texture's
+    // alpha that is not the GS's 1 all over
+    static bool soft_group(const Setup &s) {
+        constexpr uint32_t over = SCE_GXM_BLEND_FUNC_ADD << 4 | SCE_GXM_BLEND_FACTOR_SRC_ALPHA << 8 |
+                                  SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA << 12;
+        if (!s.draw || (s.blend >> 4 & 0xF) == SCE_GXM_BLEND_FUNC_NONE) {
+            return false;
+        }
+        return (s.blend & ~0xFu) != over || (s.variant & F_AFIX) ||
+               ((s.variant & F_TME) && (s.variant & F_TCC) && s.texture && s.texture->soft);
+    }
+
+    static void order_groups(SkinList &l) {
+        l.order.clear();
+        for (int pass = 0; pass < 3; pass++) {
+            for (uint32_t i = 0; i < l.groups.size(); i++) {
+                const SkinGroup &g = l.groups[i];
+                if ((l.groups[g.base].soft ? 2 : g.shine ? 1 : 0) == pass) {
+                    l.order.push_back(uint8_t(i));
+                }
+            }
+        }
+    }
+
     void make_skin_list(SkinList &l, const RdHeld &held) {
         l = SkinList();
         l.valid = true;
@@ -8015,10 +8064,11 @@ private:
         };
         std::vector<Found> found;
         std::vector<uint64_t> key;
-        auto group_of = [&](uint32_t prim, bool shine) -> Found & {
+        uint32_t base_now = 0;
+        auto group_of = [&](uint32_t prim, bool shine) -> uint32_t {
             // (the PRIM's context's registers, and those of no context)
             const uint32_t c = bits(prim, 9, 1);
-            key.assign(1, uint64_t(prim) | uint64_t(shine) << 32);
+            key.assign(1, uint64_t(prim) | uint64_t(shine ? base_now + 1 : 0) << 32);
             std::vector<Write> here;
             for (const Write &w : state) {
                 const uint32_t a = w.address;
@@ -8049,7 +8099,7 @@ private:
                             op.value = texture;
                         }
                     }
-                    return f;
+                    return uint32_t(&f - found.data());
                 }
             }
             Found f;
@@ -8060,8 +8110,9 @@ private:
             add_op(f.ops, gs_reg::prim, prim);
             f.group.prim = uint16_t(prim);
             f.group.shine = shine;
+            f.group.base = shine ? base_now : uint32_t(found.size());
             found.push_back(std::move(f));
-            return found.back();
+            return uint32_t(found.size() - 1);
         };
         auto reach = [](float (*to)[6], uint8_t &sets, int set, const float *o) {
             float *b = to[set];
@@ -8094,16 +8145,24 @@ private:
                     }
                     const uint32_t prim = uint32_t((pass ? b.tag2[0] : b.tag[0]) >> 47) & 0x7FF;
                     write(gs_reg::prim, prim);
-                    if (b.triangles.empty()) {
+                    // (some parts end in a strip of zeros, w too: all of it on one point, so nothing is drawn of it, but the
+                    // registers it writes stay)
+                    const bool nothing = std::all_of(b.triangles.begin(), b.triangles.end(), [&](uint8_t t) {
+                        const float *o = &copy[size_t(b.first + t) * 16];
+                        return o[0] == 0.0f && o[1] == 0.0f && o[2] == 0.0f && o[3] == 0.0f;
+                    });
+                    if (nothing) { // (or no triangles)
                         continue;
                     }
-                    Found &f = group_of(prim, pass != 0);
+                    const uint32_t group = group_of(prim, pass != 0);
+                    Found &f = found[group];
+                    base_now = pass ? base_now : group;
                     f.group.batches++;
                     for (uint8_t t : b.triangles) {
                         f.index.push_back(uint16_t(base + b.first + t));
                     }
-                    for (uint32_t k = 0; k < b.count; k++) {
-                        const float *o = &copy[size_t(b.first + k) * 16];
+                    for (uint8_t t : b.triangles) { // (the points no triangle has are nothing, some with w 0)
+                        const float *o = &copy[size_t(b.first + t) * 16];
                         const int set = o[15] >= 2.0f ? 1 : 0;
                         reach(f.group.box, f.group.sets, set, o);
                         reach(l.box, l.sets, set, o);
@@ -8115,7 +8174,7 @@ private:
             memcpy(out + size_t(base) * 16, copy.data(), copy.size() * 4);
             base += n;
         }
-        if (!plain || found.empty()) {
+        if (!plain || found.empty() || found.size() > 255) {
             meshes_arena_.used = arena_before;
             counts_.skin_lists_left++;
             return;
@@ -8123,20 +8182,15 @@ private:
         l.vertices = reinterpret_cast<uint8_t *>(out);
         l.indices = index;
         uint32_t at = 0;
-        for (int shine = 0; shine < 2; shine++) {
-            for (Found &f : found) {
-                if (f.group.shine != (shine != 0)) {
-                    continue;
-                }
-                memcpy(index + at, f.index.data(), f.index.size() * 2);
-                f.group.first_index = at;
-                f.group.index_count = uint32_t(f.index.size());
-                at += f.group.index_count;
-                f.group.ops = op_pool_.keep(f.ops);
-                centred(f.group.box[0]);
-                centred(f.group.box[1]);
-                l.groups.push_back(f.group);
-            }
+        for (Found &f : found) {
+            memcpy(index + at, f.index.data(), f.index.size() * 2);
+            f.group.first_index = at;
+            f.group.index_count = uint32_t(f.index.size());
+            at += f.group.index_count;
+            f.group.ops = op_pool_.keep(f.ops);
+            centred(f.group.box[0]);
+            centred(f.group.box[1]);
+            l.groups.push_back(f.group);
         }
         centred(l.box[0]);
         centred(l.box[1]);
@@ -8369,7 +8423,7 @@ private:
         // (solid: no scale, and an alpha of the GS's 1 or more)
         if (skin_merge_ && keep_ && cull_ && scale[3] == 0.0f && bias[3] >= 128.0f) {
             PORT_STAGE(ST_MESH);
-            const SkinList &l = skin_list_of(held);
+            SkinList &l = skin_list_of(held);
             lap(at, 9);
             if (l.ok) {
                 PORT_STAGE(ST_CULL);
@@ -8390,7 +8444,19 @@ private:
                 }
                 const VertexProgram *set_for = nullptr;
                 float set_place[7] = {};
-                for (const SkinGroup &group : l.groups) {
+                if (l.order.empty()) { // (its first time: each set-up made to see which are soft)
+                    for (const SkinGroup &group : l.groups) {
+                        if ((l.fogcol && front_.put(gs_reg::fogcol, d.fogcol)) | put_ops(group.ops)) {
+                            state_changed();
+                        }
+                        Setup made;
+                        group.soft = !group.shine && soft_group(setup_of(group.kept, front_.prim_in_effect(), made));
+                    }
+                    order_groups(l);
+                }
+                bool order_stays = true;
+                for (const uint8_t which : l.order) {
+                    const SkinGroup &group = l.groups[which];
                     PORT_STAGE(ST_REGS);
                     bool changed = l.fogcol && front_.put(gs_reg::fogcol, d.fogcol);
                     changed |= put_ops(group.ops);
@@ -8407,6 +8473,10 @@ private:
                     Setup made;
                     PORT_STAGE(ST_SETUP);
                     const Setup &s = setup_of(group.kept, prim, made);
+                    if (!group.shine && s.draw && group.soft != soft_group(s)) { // (another texture in its place since)
+                        group.soft = !group.soft;
+                        order_stays = false;
+                    }
                     PORT_STAGE(ST_APPLY);
                     if (!s.draw || !apply(s, program, 1)) {
                         continue;
@@ -8430,6 +8500,9 @@ private:
                     counts_.flat += !group.shine && !bits(prim, 3, 1);
                 }
                 PORT_STAGE(ST_SKINNED);
+                if (!order_stays) {
+                    order_groups(l);
+                }
                 leave();
                 return;
             }
@@ -8531,6 +8604,8 @@ private:
         SceGxmTexture texture;
         uint32_t w, h;
         bool indexed;
+        bool soft = false;  // (not indexed) some texel's alpha is under 0x80
+        std::bitset<256> seen{}; // (indexed) the palette's entries its texels use
         bool finer = false; // (a mod's picture finer than the game's: w x h is the game's, its texels scale times that)
     };
 

@@ -2,7 +2,8 @@
    of (game/title_import.c makes them; ui/title.c has the choices, ui/title_menu.c what they do):
    - IMPORT PS2 SAVES, there while a PS2 memory card waits in the data folder's import/ (port/include/port/import_saves.h);
    - NEW GAME PLUS, there once a cleared game's save is seen, and the screen a new game goes through to its mode
-     (port/include/port/plus.h). */
+     (port/include/port/plus.h);
+   - the port's own line, "Port by Slopsteak", where the PS2 patch of the Ancient City+ has its line. */
 #ifndef GAME_TITLE_IMPORT_H
 #define GAME_TITLE_IMPORT_H
 
@@ -15,6 +16,7 @@ typedef enum {
     TITLE_WORD_SORROW_MODE,
     TITLE_WORD_NORMAL_NOTE, /* two lines at most, under the modes */
     TITLE_WORD_SORROW_NOTE,
+    TITLE_WORD_PORT, /* the port's line, over the two of copyright */
     TITLE_WORD_COUNT
 } TitleWord;
 

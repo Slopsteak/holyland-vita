@@ -66,3 +66,10 @@ Not in the repository: it is an edit of the game's art. With the patch's `assets
 
 makes the LiveArea's pictures and the title screen's with it; the next build packs them, and `tools/vita_run.sh --install`
 puts them on the Vita. Without `--logo` they are the disc's.
+
+## The title's line
+
+The patch's line on the title screen, "Hack by Slopsteak", is "Port by Slopsteak, 2026." here (`TITLE_WORD_PORT`,
+`game/title_import.c`), over the two lines of copyright and in their letters, read from the disc (the P, the k and the y are
+drawn in the file; on another disc the line is in the game's font). The logo is 14 lines higher and the choices closer, as
+in the patch.

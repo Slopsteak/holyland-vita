@@ -1,5 +1,6 @@
 /* title_import.c: PC-only. The title menu's words the disc has no picture of (port/include/port/title_import.h): IMPORT
    PS2 SAVES, and King's Field - The Ancient City+'s NEW GAME PLUS, NORMAL MODE, SORROW MODE and a note under each mode.
+   Also the port's own line over the title's two of copyright, in their letters.
 
    The title's choices are pictures of words in a typewriter's capitals (title/title_menu2.tm2 to 5: PSMT8, 256 x 64, a
    palette of greys, black adding nothing to the picture behind). These are made of their letters as they are read from
@@ -115,6 +116,36 @@ static const struct {
     [TITLE_WORD_SORROW_MODE] = {"SORROW MODE", plus_places, 0, 14},
     [TITLE_WORD_NORMAL_NOTE] = {"The original game.", NULL, 0, 0},
     [TITLE_WORD_SORROW_NOTE] = {"The world has been distorted\nfurther by the darkness.", NULL, 0, 0},
+    [TITLE_WORD_PORT] = {"Port by Slopsteak, 2026.", NULL, 0, 0},
+};
+
+/* The port's line: where its letters are in the North American disc's title/copy.tm2 (512 x 32, two lines of 15 rows): the
+   line's first row, the columns. Three it has not are others of it turned round; the P is drawn here. */
+#define LINE_ROWS 18
+#define LINE_SPACE 5
+enum { AS_IT_IS, MIRRORED, TURNED_DOWN, TURNED_UP }; /* (turned: half round, its foot put back on its row) */
+static const struct {
+    char letter;
+    u8 top;
+    u16 from, to;
+    u8 way;
+} line_places[] = {
+    {'0', 0, 156, 166, AS_IT_IS},  {'2', 0, 147, 156, AS_IT_IS},  {'6', 15, 112, 121, TURNED_UP}, {'S', 15, 221, 230, AS_IT_IS},
+    {'a', 15, 259, 266, AS_IT_IS}, {'b', 0, 375, 383, MIRRORED},  {'e', 0, 332, 341, AS_IT_IS},   {'l', 0, 274, 277, AS_IT_IS},
+    {'o', 15, 230, 238, AS_IT_IS}, {'p', 0, 375, 383, TURNED_DOWN}, {'r', 0, 285, 290, AS_IT_IS}, {'s', 0, 315, 322, AS_IT_IS},
+    {'t', 0, 310, 315, AS_IT_IS},  {',', 0, 234, 237, AS_IT_IS},  {'.', 0, 256, 261, AS_IT_IS},   {0, 0, 0, 0, 0},
+};
+static const u64 line_known = 0x613A92888B4B8D4Eull;
+static const struct {
+    char letter;
+    u8 top, rows, width;
+    const char *shades; /* " .:-=+*#%@", 28 each */
+} line_drawn[] = {
+    {'P', 2, 13, 11, ".======-.  :@@@@@@@*. :@*:::-%@= :@=    :@# :@=     @% :@=    :@# :@+:::-%@= :@@@@@@@*. :@*====-.  "
+                     ":@=        :@=        :@=        .=:        "},
+    {'k', 2, 13, 8, ".=:     :@=     :@=     :@=  .=-:@= .%@::@=:%@- :@%@@:  :@@%@*  :@%.+@- :@= .%@.:@=  =@*:@=  .%@.=:   :="},
+    {'y', 5, 13, 7, ".=: .=:*@. =@-=@- *@..@+ %%  %%.@*  *@=@=  =@%@.  :@@%   @@*    %@-   =@@   +@@+   ==-    "},
+    {0, 0, 0, 0, NULL},
 };
 
 typedef struct {
@@ -229,6 +260,65 @@ static void write_in_font(Picture *out, const char *text, int apart, int top) {
     free(file);
 }
 
+/* one letter of the port's line at x (out NULL: only measured); its width with what is kept after it */
+static int line_letter(Picture *out, const u8 *texels, char c, int x) {
+    static const char shades[] = " .:-=+*#%@";
+    const u32 *palette = (const u32 *)(texels + W * 32);
+    int i, row, column;
+
+    for (i = 0; line_drawn[i].letter != 0; i++) {
+        if (line_drawn[i].letter == c) {
+            const int width = line_drawn[i].width;
+
+            for (row = 0; out != NULL && row < line_drawn[i].rows; row++) {
+                for (column = 0; column < width; column++) {
+                    const char *shade = strchr(shades, line_drawn[i].shades[row * width + column]);
+
+                    put(out, x + column, line_drawn[i].top + row, shade != NULL ? (int)(shade - shades) * 28 : 0);
+                }
+            }
+            return width;
+        }
+    }
+    for (i = 0; line_places[i].letter != 0; i++) {
+        if (line_places[i].letter == c) {
+            const int width = line_places[i].to - line_places[i].from, way = line_places[i].way;
+
+            for (row = 0; out != NULL && row < LINE_ROWS; row++) {
+                const int from = way == TURNED_DOWN ? 19 - row : way == TURNED_UP ? 16 - row : row;
+
+                for (column = 0; from >= 1 && from <= 15 && column < width; column++) {
+                    const int at = line_places[i].from + (way == AS_IT_IS ? column : width - 1 - column);
+
+                    put(out, x + column, row, (int)(palette[swizzled(texels[(line_places[i].top + from) * W + at])] & 0xFF));
+                }
+            }
+            return width + (c == 'l'); /* (a round letter after it would touch) */
+        }
+    }
+    return LINE_SPACE;
+}
+
+static void write_line(Picture *out, const char *text) {
+    u8 *file = read_member("title/copy.tm2", sizeof(TextureHeader) + W * 32 + 1024, 0x8000);
+    const u8 *texels = file + sizeof(TextureHeader);
+    const char *c;
+    int x = 0;
+
+    if (file == NULL || hash_of(texels, W * 32 + 1024) != line_known) {
+        write_in_font(out, text, 10, 0); /* (another disc's) */
+    } else {
+        for (c = text; *c != '\0'; c++) {
+            x += line_letter(NULL, texels, *c, 0);
+        }
+        x = (W - x) / 2;
+        for (c = text; *c != '\0'; c++) {
+            x += line_letter(out, texels, *c, x);
+        }
+    }
+    free(file);
+}
+
 /* whether a word's letters are where the places say */
 static int letters_known(const TextureHeader *const pictures[PICTURES], const Place *places) {
     for (; places->letter != 0; places++) {
@@ -250,7 +340,9 @@ const TextureHeader *TitleWord_Picture(TitleWord word, const TextureHeader *pres
     if (out->header.tex0 != 0) {
         return &out->header;
     }
-    if (words[word].places == NULL) {
+    if (word == TITLE_WORD_PORT) {
+        write_line(out, words[word].text);
+    } else if (words[word].places == NULL) {
         write_in_font(out, words[word].text, 10, 4);
     } else {
         if (words[word].places == plus_places) { /* (the U is the game-over screen's, not loaded with the title) */

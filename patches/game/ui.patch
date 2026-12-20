@@ -5848,7 +5848,7 @@ index 9158a8a2bd6b47784a7aaa33e7bd5e8787d6e157..a2f71653e166205babb740e9d138dab2
  /* the effect shown when item `kind` is used (files item_ms/...), item_effect_defs_by_kind[kind] (kinds 0x46 to 0x52 are used) */
  typedef struct {
 diff --git a/src/game/ui/title.c b/src/game/ui/title.c
-index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa12060cc44 100644
+index cd2dcc4df93e39118ed42306e12844f72b8cf19d..81480fa5a9bfa340e2bd78f058966d72969e39d5 100644
 --- a/src/game/ui/title.c
 +++ b/src/game/ui/title.c
 @@ -7,6 +7,12 @@
@@ -5883,7 +5883,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
      { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 },
      { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 },
      { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 },
-@@ -88,21 +97,35 @@ static BootSprite title_logo_left_sprite;              /* 0x5FAE00 */
+@@ -88,21 +97,38 @@ static BootSprite title_logo_left_sprite;              /* 0x5FAE00 */
  static BootSprite title_logo_right_sprite;             /* 0x5FAE20 */
  static BootSprite press_start_sprite;                  /* 0x5FAE40 */
  static BootSprite copyright_sprite;                    /* 0x5FAE60 */
@@ -5895,6 +5895,9 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
 +static s8 menu_shows_modes;
 +static int menu_fade_in;                               /* frames left of the fade from one to the other */
 +static BootSprite mode_note_sprites[2];
++static BootSprite port_line_sprite;                    /* "Port by Slopsteak", over the copyright */
++static void Title_SetPortLine(void);
++#define PORT_LINE_ROOM 14                              /* the logo that much higher for it, as in the Ancient City+'s patch */
 +#define MENU_PLUS_RESULT 7                             /* NEW GAME PLUS, never Title_Run's: it leads to the modes */
 +#define MENU_GOING_BACK  2                             /* menu_confirmed: from the modes to the menu */
  static BootSprite game_over_choice_sprites[2];         /* 0x5FAEF0 */
@@ -5920,7 +5923,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
      } while (result == 0);
      Title_StopMusic();
      return result;
-@@ -128,7 +151,9 @@ int Title_Init(void) {
+@@ -128,7 +154,9 @@ int Title_Init(void) {
      Title_LoadTexture("title\\itimaie_00.tm2", TITLE_TEXTURE_PICTURE_LEFT);
      Title_LoadTexture("title\\itimaie_01.tm2", TITLE_TEXTURE_PICTURE_MIDDLE);
      Title_LoadTexture("title\\itimaie_02.tm2", TITLE_TEXTURE_PICTURE_RIGHT);
@@ -5931,7 +5934,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
      Texture_SendTexFlush();
      return 0;
  }
-@@ -209,30 +234,30 @@ int Title_DrawSprite(float scale, BootSprite *sprite, int blend) {
+@@ -209,30 +237,30 @@ int Title_DrawSprite(float scale, BootSprite *sprite, int blend) {
      *packet_cursor++ = 0x20000000;
      *packet_cursor++ = 0xEE;
      *packet_cursor++ = 0;
@@ -5973,7 +5976,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
      sprite->frame++;
      if (sprite->track->length < sprite->frame) {
          sprite->frame = 0;
-@@ -283,6 +308,9 @@ void Title_InitLogos(void) {
+@@ -283,6 +311,9 @@ void Title_InitLogos(void) {
      Title_SetSprite(TITLE_TEXTURE_LOGO, -0x100, -0x20, 0x200, 0x40, &logo_sprite, &logo_track);
      Title_SetSprite(TITLE_TEXTURE_LOGO2, -0x100, -0x80, 0x200, 0x100, &logo2_sprite, &logo2_track);
      logo_phase = 0;
@@ -5983,7 +5986,19 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
  }
  
  /* One frame of the logo screen; after both logos, or on START, goes on to PRESS START. */
-@@ -351,9 +379,11 @@ int Title_UpdatePressStart(void) {
+@@ -318,8 +349,9 @@ int Title_InitPressStart(void) {
+     screen_timer = PRESS_START_FRAMES;
+     Title_SetSprite(TITLE_TEXTURE_PRESS_START, -0x80, 0x40, 0x100, 0x40, &press_start_sprite, &press_start_track);
+     Title_SetSprite(TITLE_TEXTURE_COPYRIGHT, -0x140, 0xB4, 0x280, 0x20, &copyright_sprite, &copyright_track);
+-    Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_LEFT, -0x100, -0xC0, 0x100, 0x100, &title_logo_left_sprite, &title_logo_left_track);
+-    Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_RIGHT, 0, -0xC0, 0x100, 0x100, &title_logo_right_sprite, &title_logo_right_track);
++    Title_SetPortLine(); /* PC */
++    Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_LEFT, -0x100, -0xC0 - PORT_LINE_ROOM, 0x100, 0x100, &title_logo_left_sprite, &title_logo_left_track); /* PC */
++    Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_RIGHT, 0, -0xC0 - PORT_LINE_ROOM, 0x100, 0x100, &title_logo_right_sprite, &title_logo_right_track); /* PC */
+     Title_SetSprite(TITLE_TEXTURE_PICTURE_LEFT, -0x140, -0xE0, 0x100, 0x200, &picture_left_sprite, &picture_left_track);
+     Title_SetSprite(TITLE_TEXTURE_PICTURE_MIDDLE, -0x40, -0xE0, 0x100, 0x200, &picture_middle_sprite, &picture_middle_track);
+     Title_SetSprite(TITLE_TEXTURE_PICTURE_RIGHT, 0xC0, -0xE0, 0x80, 0x200, &picture_right_sprite, &picture_right_track);
+@@ -351,11 +383,14 @@ int Title_UpdatePressStart(void) {
              return 0;
          }
      }
@@ -5994,8 +6009,11 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
 +    Widescreen_FillTitle(0); /* PC */
      Title_DrawSprite(brightness, &press_start_sprite, 0);
      Title_DrawSprite(brightness, &copyright_sprite, 0);
++    Title_DrawSprite(brightness, &port_line_sprite, 0); /* PC */
      Title_DrawSprite(brightness, &title_logo_left_sprite, 2);
-@@ -365,35 +395,153 @@ int Title_UpdatePressStart(void) {
+     Title_DrawSprite(brightness, &title_logo_right_sprite, 2);
+     if (press_start_fading_out == FALSE && (pad->pressed & PAD_START)) {
+@@ -365,35 +400,159 @@ int Title_UpdatePressStart(void) {
      return 0;
  }
  
@@ -6024,9 +6042,20 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
 +    }
 +}
 +
++static void Title_SetPortLine(void) {
++    Title_AddWord(TITLE_WORD_PORT, 0);
++    Title_SetSprite(TITLE_WORD_TEXTURE + TITLE_WORD_PORT, -0x140, 0xA4, 0x280, 0x40, &port_line_sprite, &copyright_track);
++}
++
 +static void Title_PlaceChoices(int top, int step, int choice) {
      int i;
  
+-    Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_LEFT, -0x100, -0xC0, 0x100, 0x100, &title_logo_left_sprite, &title_logo_left_track);
+-    Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_RIGHT, 0, -0xC0, 0x100, 0x100, &title_logo_right_sprite, &title_logo_right_track);
+-    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 0, -0x80, 0x20, 0x100, 0x40, &menu_choice_sprites[0], &menu_choice_tracks[0]);
+-    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 1, -0x80, 0x40, 0x100, 0x40, &menu_choice_sprites[1], &menu_choice_tracks[1]);
+-    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 2, -0x80, 0x60, 0x100, 0x40, &menu_choice_sprites[2], &menu_choice_tracks[2]);
+-    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 3, -0x80, 0x80, 0x100, 0x40, &menu_choice_sprites[3], &menu_choice_tracks[3]);
 +    menu_choice = choice;
 +    menu_confirmed = FALSE;
 +    for (i = 0; i < menu_choice_count; i++) {
@@ -6058,13 +6087,13 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
 +    }
 +    switch (menu_choice_count) {
 +    case 4:
-+        Title_PlaceChoices(0x20, 0x20, choice); /* as the game has them */
++        Title_PlaceChoices(0x10, 0x1F, choice); /* the game's: 0x20 apart from 0x20, without the port's line under them */
 +        break;
 +    case 5:
-+        Title_PlaceChoices(0x1C, 0x1A, choice);
++        Title_PlaceChoices(0x0E, 0x19, choice);
 +        break;
 +    default:
-+        Title_PlaceChoices(0x18, 0x16, choice);
++        Title_PlaceChoices(0x0D, 0x15, choice);
 +        break;
 +    }
 +}
@@ -6084,13 +6113,10 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
 +
 +/* Sets up the sprites of the menu: four choices in a column, the one Menu_CardsHaveSaves returns pulsing. */
 +int Title_InitMenu(void) {
-     Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_LEFT, -0x100, -0xC0, 0x100, 0x100, &title_logo_left_sprite, &title_logo_left_track);
-     Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_RIGHT, 0, -0xC0, 0x100, 0x100, &title_logo_right_sprite, &title_logo_right_track);
--    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 0, -0x80, 0x20, 0x100, 0x40, &menu_choice_sprites[0], &menu_choice_tracks[0]);
--    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 1, -0x80, 0x40, 0x100, 0x40, &menu_choice_sprites[1], &menu_choice_tracks[1]);
--    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 2, -0x80, 0x60, 0x100, 0x40, &menu_choice_sprites[2], &menu_choice_tracks[2]);
--    Title_SetSprite(TITLE_TEXTURE_MENU_CHOICE + 3, -0x80, 0x80, 0x100, 0x40, &menu_choice_sprites[3], &menu_choice_tracks[3]);
++    Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_LEFT, -0x100, -0xC0 - PORT_LINE_ROOM, 0x100, 0x100, &title_logo_left_sprite, &title_logo_left_track); /* PC */
++    Title_SetSprite(TITLE_TEXTURE_TITLE_LOGO_RIGHT, 0, -0xC0 - PORT_LINE_ROOM, 0x100, 0x100, &title_logo_right_sprite, &title_logo_right_track); /* PC */
      Title_SetSprite(TITLE_TEXTURE_COPYRIGHT, -0x140, 0xB4, 0x280, 0x20, &copyright_sprite, &copyright_track);
++    Title_SetPortLine(); /* PC */
      Title_SetSprite(TITLE_TEXTURE_PICTURE_LEFT, -0x140, -0xE0, 0x100, 0x200, &picture_left_sprite, &picture_left_track);
      Title_SetSprite(TITLE_TEXTURE_PICTURE_MIDDLE, -0x40, -0xE0, 0x100, 0x200, &picture_middle_sprite, &picture_middle_track);
      Title_SetSprite(TITLE_TEXTURE_PICTURE_RIGHT, 0xC0, -0xE0, 0x80, 0x200, &picture_right_sprite, &picture_right_track);
@@ -6164,7 +6190,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
  /* One frame of the menu: moves the choice with the pad, and once one is confirmed
     fades the screen out and returns the choice plus one. Returns 0 until then. */
  int Title_UpdateMenu(void) {
-@@ -413,13 +561,24 @@ int Title_UpdateMenu(void) {
+@@ -413,13 +572,24 @@ int Title_UpdateMenu(void) {
      }
      stick_pressed = stick & ~menu_held_stick;
      menu_held_stick = stick;
@@ -6192,7 +6218,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
      } else if (((PadReportUnion *)report)->pressed.buttons & (PAD_CROSS | PAD_START)) {
          menu_confirmed = TRUE;
          screen_timer = TITLE_FADE_FRAMES;
-@@ -431,19 +590,26 @@ int Title_UpdateMenu(void) {
+@@ -431,19 +601,29 @@ int Title_UpdateMenu(void) {
          } else if ((stick_pressed | ((PadReportUnion *)report)->pressed.buttons) & PAD_DOWN) {
              menu_choice++;
          }
@@ -6221,10 +6247,13 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
      }
 -    Title_DrawSprite(brightness, &copyright_sprite, 0);
 +    Title_DrawSprite(brightness, menu_shows_modes ? &mode_note_sprites[menu_choice] : &copyright_sprite, 0); /* PC: a mode's note */
++    if (!menu_shows_modes) { /* PC */
++        Title_DrawSprite(brightness, &port_line_sprite, 0);
++    }
      return 0;
  }
  
-@@ -455,6 +621,9 @@ int Title_RunGameOver(void) {
+@@ -455,6 +635,9 @@ int Title_RunGameOver(void) {
      do {
          result = Title_UpdateGameOver();
          Title_SwapBuffers();
@@ -6234,7 +6263,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
      } while (result == 0);
      return result;
  }
-@@ -466,7 +635,7 @@ int Title_InitGameOver(void) {
+@@ -466,7 +649,7 @@ int Title_InitGameOver(void) {
      sceGsSyncV(0);
      sceGsResetGraph(0, 1, 2, 1);
      sceGsSetDefDBuff(&title_dbuff, 0, 640, 224, 3, 0, 1);
@@ -6243,7 +6272,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..247531d273c4e83603e01f1629371fa1
      ((int (*)(void))Title_SwapBuffers)(); // match: called as if it returned a value, which keeps $2 busy
      texture_cursor = (TextureHeader *)map_file_area;
      Title_LoadTexture("title\\gameover_load.tm2", TITLE_TEXTURE_GAME_OVER_LOAD);
-@@ -510,6 +679,9 @@ int Title_UpdateGameOver(void) {
+@@ -510,6 +693,9 @@ int Title_UpdateGameOver(void) {
      }
      stick_pressed = stick & ~game_over_held_stick;
      game_over_held_stick = stick;

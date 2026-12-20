@@ -48,10 +48,13 @@ cmake --preset vita && cmake --build --preset vita                    # kf4.vpk 
 VITA_IP=<address> tools/vita_run.sh --install                         # the whole package over the app; the saves stay
 ```
 
-The system takes a new name and icon only from an install, not from a replaced program. It copies the LiveArea
-(`ur0:appmeta/HOLY00001/livearea`) when the bubble is touched by hand, not at the install and not when the app is launched
-over the network: of 60 apps on the player's Vita only those that had been opened had theirs. The layout is
-`port/vita/template.xml`.
+The system takes a new name and icon only from an install, not from a replaced program. It copies the LiveArea to
+`ur0:appmeta/HOLY00001/livearea` when an app is first opened. On the player's Vita, where the app was first installed and
+opened without one, installing over it has not brought it in (the page stays the system's white one): `ur0:shell/db/app.db`
+has the value 4096 at the app's key 1363286379, which no other app there has, and which probably says that it has none.
+Not the pictures' fault: VitaShell's own files are passed over the same way. Do not call
+`scePromoterUtilityUpdateLiveArea` for it: it takes an archive of a format nobody has described, refuses a folder, and one
+made by guess was followed by the Vita restarting itself. The layout is `port/vita/template.xml`.
 
 After a run `vita_run.sh` starts the app again with `KF4_VITA_WAIT=1`: it draws nothing (a black screen, for an OLED) and
 keeps the Vita from locking, so that the next run needs nobody there. `tools/vita_run.sh --quit` closes it, and the Vita

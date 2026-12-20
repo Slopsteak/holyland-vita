@@ -1334,9 +1334,60 @@ void test_random_bytes() {
     CHECK(events.ok);
 }
 
+// Strips of ST, RGBAQ and XYZF2, as the menus send their models: whole in a feed they are taken at once
+// (GifFrontEnd::take_strip), and fed a qword at a time they are not. The events and all that is left behind are the same,
+// whatever PRIM is, with vertices that do not draw among them, and with vertices queued before
+void test_whole_strips() {
+    struct Counting : Recorder {
+        size_t whole = 0;
+        void strip(uint32_t prim, std::span<const GifVertex> vertices) override {
+            whole++;
+            GifEvents::strip(prim, vertices);
+        }
+    };
+    std::mt19937_64 rng(20261219);
+    size_t whole = 0;
+    for (int round = 0; round < 400; round++) {
+        Counting a, b;
+        GifFrontEnd at_once(a), in_pieces(b);
+        a.front_end = &at_once;
+        b.front_end = &in_pieces;
+        std::vector<uint64_t> packet;
+        for (int tags = 0; tags < 5; tags++) {
+            const uint64_t n = rng() % 12, pre = rng() % 8 != 0;
+            const uint64_t type = rng() % 4 == 0 ? rng() % 8 : 4, prim = type | (rng() & 0x7F8);
+            packet.push_back(n | 1ull << 15 | pre << 46 | prim << 47 | 3ull << 60);
+            packet.push_back(rng() % 10 == 0 ? 0x512 : 0x412);
+            const bool skips = rng() % 4 == 0;
+            for (uint64_t i = 0; i < n; i++) {
+                const uint64_t adc = skips && rng() % 4 == 0;
+                const uint64_t words[6] = {rng(), rng(), rng(), rng(), rng(), (rng() & ~(1ull << 47)) | adc << 47};
+                packet.insert(packet.end(), words, words + 6);
+            }
+        }
+        const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t *>(packet.data()), packet.size() * 8);
+        at_once.feed(3, bytes);
+        for (size_t i = 0; i < bytes.size(); i += 16) {
+            in_pieces.feed(3, bytes.subspan(i, 16));
+        }
+        CHECK(a.log == b.log);
+        // (a state with a NaN in its queue is not equal to itself: its vertices by their bits, then)
+        GifFrontEnd::State left = at_once.state(), right = in_pieces.state();
+        for (size_t i = 0; i < left.queue.size(); i++) {
+            CHECK(vertex_text(left.queue[i]) == vertex_text(right.queue[i]));
+        }
+        left.queue = right.queue = {};
+        CHECK(left == right);
+        CHECK(b.whole == 0);
+        whole += a.whole;
+    }
+    CHECK(whole > 400);
+}
+
 } // namespace
 
 int main() {
+    test_whole_strips();
     test_register_writes();
     test_feed_registers();
     test_primitive_types();

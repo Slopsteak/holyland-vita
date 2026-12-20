@@ -2990,6 +2990,113 @@ public:
         counts_.us_prims += clock_us() - t0;
     }
 
+    // A strip whole (the menus' models: 3,000 triangles a frame, each corner of them made three times over before): its
+    // first triangle as any, which finds the set-up and begins the batch, and the rest with each vertex made once.
+    // KF4_VITA_STRIPS=0: each triangle by itself, as it was
+    void strip(uint32_t prim, std::span<const GifVertex> g) override {
+        static const bool whole = !getenv("KF4_VITA_STRIPS") || atoi(getenv("KF4_VITA_STRIPS")) != 0;
+        const size_t triangles = g.size() - 2;
+        if (!whole || pass_ || pass_skip_) {
+            GifEvents::strip(prim, g);
+            return;
+        }
+        const uint64_t t0 = clock_us();
+        Stage stage(ST_PRIMS);
+        bool made = false;
+        for (size_t i = 0; i < triangles;) {
+            const uint32_t room = prim_first_ ? (32760u - std::min(prim_count_, 32760u)) / 3u : 0;
+            if (i == 0 || room == 0) {
+                GifPrimitive p;
+                p.shape = PrimitiveShape::triangle;
+                p.prim = prim;
+                p.vertex_count = 3;
+                p.vertices = {g[i], g[i + 1], g[i + 2]};
+                add_primitive(p);
+                i++;
+                if (prim_state_ && !prim_setup_.draw) {
+                    break; // (nor is any other of them)
+                }
+                if (!prim_first_ || prim_held_ || (bits(prim, 4, 1) && (bits(prim, 8, 1) || (prim_setup_.variant & F_SURF)))) {
+                    GifEvents::strip(prim, g.subspan(i)); // (not the usual: each by itself)
+                    break;
+                }
+                continue;
+            }
+            if (!made) {
+                strip_vertices(prim, g);
+                made = true;
+            }
+            const uint32_t k = uint32_t(std::min<size_t>(room, triangles - i));
+            uint8_t *v = static_cast<uint8_t *>(take_prims(k * 3 * PRIM_VERTEX, 4));
+            if (!v || v != prim_first_ + size_t(prim_count_) * PRIM_VERTEX) {
+                flush_prims();
+                if (!v) {
+                    break; // (the scene's memory for primitives is full)
+                }
+                prim_first_ = v;
+            }
+            const bool smooth = bits(prim, 3, 1) != 0;
+            const uint8_t *from = strip_made_.data() + i * PRIM_VERTEX;
+            for (uint32_t t = 0; t < k; t++, v += 3 * PRIM_VERTEX, from += PRIM_VERTEX) {
+                memcpy(v, from, 3 * PRIM_VERTEX);
+                if (!smooth) { // (all of it the last corner's colour)
+                    memcpy(v + 28, from + 2 * PRIM_VERTEX + 28, 4);
+                    memcpy(v + PRIM_VERTEX + 28, from + 2 * PRIM_VERTEX + 28, 4);
+                }
+            }
+            prim_count_ += k * 3;
+            counts_.prims += k;
+            i += k;
+        }
+        counts_.us_prims += clock_us() - t0;
+    }
+
+    // (a strip's vertices as add_primitive makes a triangle's: the same sums in the same order, to the bit)
+    void strip_vertices(uint32_t prim, std::span<const GifVertex> vertices) {
+        static const bool z32_steps = !getenv("KF4_VITA_GS_Z32") || atoi(getenv("KF4_VITA_GS_Z32")) != 0;
+        const Setup &s = prim_setup_;
+        const float ofx = s.ofx, ofy = s.ofy, to_x = 2.0f / s.gw, to_y = 2.0f / s.gh, zmax = s.zmax;
+        const bool on_screen = s.screen < SCREENS, z32 = z32_steps && s.zmax > 16777215.0f;
+        const bool mapped = bits(prim, 4, 1) != 0, read = mapped && s.texture;
+        const float sx = read ? s.texture->sx : 0.0f, sy = read ? s.texture->sy : 0.0f;
+        const float ox = read ? s.texture->ox : 0.0f, oy = read ? s.texture->oy : 0.0f;
+        if (strip_made_.size() < vertices.size() * PRIM_VERTEX) {
+            strip_made_.resize(vertices.size() * PRIM_VERTEX);
+        }
+        uint8_t *v = strip_made_.data();
+        for (const GifVertex &g : vertices) {
+            float f[7], xg = float(g.x) / 16.0f, yg = float(g.y) / 16.0f, w = 1.0f;
+            f[4] = f[5] = 0.0f;
+            if (read) {
+                const float q = g.q != 0.0f && std::isfinite(g.q) ? g.q : 1.0f;
+                f[4] = g.s / q * sx + ox;
+                f[5] = g.t / q * sy + oy;
+            }
+            if (on_screen && xg == ofx) {
+                xg -= 0.5f;
+            }
+            if (on_screen && yg == ofy) {
+                yg -= 0.5f;
+            }
+            if (mapped && g.q > 0.0f && std::isfinite(g.q)) {
+                w = 1.0f / g.q;
+            }
+            f[0] = ((xg - ofx + 0.5f) * to_x - 1.0f) * w;
+            f[1] = (1.0f - (yg - ofy + 0.5f) * to_y) * w;
+            if (z32) { // (add_primitive has why)
+                const double step = g.z < 4096u ? double(g.z) : 4096.0 + double(g.z - 4096u) * (16773119.0 / 4294963199.0);
+                f[2] = (float(uint32_t(step)) * (1.0f / 8388608.0f) - 1.0f) * w;
+            } else {
+                f[2] = (std::min(float(g.z), zmax) / zmax * 2.0f - 1.0f) * w;
+            }
+            f[3] = w;
+            f[6] = float(g.fog) / 255.0f;
+            memcpy(v, f, sizeof(f));
+            memcpy(v + 28, &g.rgba, 4);
+            v += PRIM_VERTEX;
+        }
+    }
+
     void image_upload(const TransferRegisters &t, std::span<const uint8_t> bytes, UploadEnd) override {
         uploaded(t, bytes, 0xFFFFFFFFu);
     }
@@ -8802,6 +8909,7 @@ private:
     static constexpr size_t RECENT_BYTES = 4u * 1024u * 1024u;
     std::unordered_map<uint64_t, std::shared_ptr<const std::vector<uint8_t>>> recent_;
     size_t recent_bytes_ = 0;
+    std::vector<uint8_t> strip_made_; // (strip_vertices)
     std::array<uint32_t, GS_BLOCKS> owner_{}; // each block's upload in sent_, 0 none
     std::array<uint32_t, GS_BLOCKS> token_ = filled_tokens(); // and its token: 0 not known, 1 never written
     // (the place of the upload that last wrote a part of the block, 0 when none has since a whole write; and the

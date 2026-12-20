@@ -131,6 +131,19 @@ public:
     virtual void register_written(uint32_t address, uint64_t old_value, uint64_t new_value) = 0;
     virtual void texture_written(uint32_t context, uint64_t tex0, uint64_t texclut) = 0; // context 0 or 1
     virtual void primitive(const GifPrimitive &primitive) = 0;
+    // A whole strip of triangles at once (three vertices or more, each of them drawing, none queued before it), when a
+    // PACKED tag of ST, RGBAQ and XYZF2 is it: the menus' models, some 300 a frame. The same as its triangles one by
+    // one, which is what it does here
+    virtual void strip(uint32_t prim, std::span<const GifVertex> vertices) {
+        GifPrimitive p;
+        p.shape = PrimitiveShape::triangle;
+        p.prim = prim;
+        p.vertex_count = 3;
+        for (size_t i = 0; i + 3 <= vertices.size(); i++) {
+            p.vertices = {vertices[i], vertices[i + 1], vertices[i + 2]};
+            primitive(p);
+        }
+    }
     // (bytes are valid during the call only)
     virtual void image_upload(const TransferRegisters &transfer, std::span<const uint8_t> bytes, UploadEnd end) = 0;
     // (bytes are the block's: valid during the call only) A transfer's bytes all from one block (known_uploads.h)
@@ -263,6 +276,7 @@ private:
     void read_tag(PathTag &tag, uint64_t low, uint64_t high);
     void write_packed(uint32_t descriptor, uint64_t low, uint64_t high);
     void write_reglist(PathTag &tag, uint64_t low, uint64_t high);
+    bool take_strip(PathTag &tag, const uint8_t *at, size_t qwords);
     void write_register(uint32_t address, uint64_t value);
     void store(uint32_t address, uint64_t value);
     void write_prim(uint64_t value);
@@ -280,6 +294,7 @@ private:
     GsRegisterFile file_;
     std::array<PathTag, path_count> paths_{};
     std::array<GifVertex, 3> queue_{}; // the GS's vertex queue
+    std::vector<GifVertex> strip_;     // (take_strip's)
     uint32_t queued_ = 0;
     std::optional<PendingUpload> upload_;
     // the kicks' numbers (number_kicks): on, whether the write is the packets' (not a native draw's), the next number,

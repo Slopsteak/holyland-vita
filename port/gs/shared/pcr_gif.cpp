@@ -108,6 +108,11 @@ void GifFrontEnd::feed(int path, std::span<const uint8_t> bytes) {
             i += n;
             continue;
         }
+        if (tag.mode == TagMode::packed && tag.register_count == 3 && take_strip(tag, at, qwords - i)) {
+            i += tag.qwords_left;
+            tag.qwords_left = 0;
+            continue;
+        }
         if (poll_ != nullptr && (i & 31) == 0) {
             poll_(); // (set_poll)
         }
@@ -122,6 +127,62 @@ void GifFrontEnd::feed(int path, std::span<const uint8_t> bytes) {
         i++;
     }
     feeding_ = false;
+}
+
+// All of a PACKED tag's data as one strip (GifEvents::strip), and what its registers' writes leave behind. False, with
+// nothing done, when it is not one: another layout, a vertex that does not draw, not all of it here, kicks numbered
+bool GifFrontEnd::take_strip(PathTag &tag, const uint8_t *at, size_t qwords) {
+    const size_t n = tag.qwords_left / 3;
+    if ((tag.registers & 0xFFF) != 0x412 || tag.next_register != 0 || numbering_ || queued_ != 0 || n < 3 ||
+        tag.qwords_left > qwords || tag.qwords_left % 3 != 0) {
+        return false;
+    }
+    const uint32_t prim = prim_in_effect();
+    if ((prim & 7) != 4) {
+        return false;
+    }
+    for (size_t k = 0; k < n; k++) {
+        if (packed_adc(read_u64(at + k * 48 + 40))) {
+            return false;
+        }
+    }
+    if (strip_.size() < n) {
+        strip_.resize(n);
+    }
+    const uint64_t uv = file_.reg[gs_reg::uv];
+    const uint16_t u = uint16_t(bits(uv, 0, 14)), v = uint16_t(bits(uv, 16, 14));
+    uint64_t st = 0, q = 0;
+    uint32_t rgba = 0;
+    for (size_t k = 0; k < n; k++, at += 48) {
+        if (poll_ != nullptr && (k & 7) == 0) {
+            poll_(); // (set_poll)
+        }
+        uint64_t w[6];
+        std::memcpy(w, at, sizeof(w));
+        GifVertex &g = strip_[k];
+        st = w[0];
+        q = uint32_t(w[1]);
+        rgba = uint32_t(w[2] & 0xFF) | uint32_t(w[2] >> 32 & 0xFF) << 8 | uint32_t(w[3] & 0xFF) << 16 |
+               uint32_t(w[3] >> 32 & 0xFF) << 24;
+        g.x = uint16_t(w[4]);
+        g.y = uint16_t(w[4] >> 32);
+        g.z = uint32_t(w[5] >> 4) & 0xFFFFFF;
+        g.fog = uint8_t(w[5] >> 36);
+        g.rgba = rgba;
+        g.q = as_float(q);
+        g.s = as_float(st);
+        g.t = as_float(st >> 32);
+        g.u = u;
+        g.v = v;
+    }
+    file_.reg[gs_reg::st] = st;
+    file_.reg[gs_reg::rgbaq] = rgba | q << 32;
+    file_.internal_q = uint32_t(q);
+    st_src_ = rgba_src_ = q_src_ = rgba_q_src_ = kicks_;
+    std::copy_n(strip_.begin() + ptrdiff_t(n - 3), 3, queue_.begin());
+    queued_ = 3;
+    events_.strip(prim, std::span<const GifVertex>(strip_.data(), n));
+    return true;
 }
 
 void GifFrontEnd::feed_registers(int path, const uint64_t *packet, size_t count) {

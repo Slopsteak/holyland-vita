@@ -232,6 +232,17 @@ done:
     return out;
 }
 
+uint32_t *port_png_read(const char *path, uint32_t width, uint32_t height) {
+    uint32_t w = 0, h = 0, *picture = read_png(path, width, height, &w, &h);
+
+    if (picture != NULL && w != width) {
+        fprintf(stderr, "[signs] %s: %ux%u, not %ux%u\n", path, w, h, width, height);
+        free(picture);
+        return NULL;
+    }
+    return picture;
+}
+
 int port_sign_finer(uint64_t fingerprint, const uint32_t **rgba, uint32_t *scale) {
     int k, found = 0;
 

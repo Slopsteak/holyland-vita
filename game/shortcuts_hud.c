@@ -20,6 +20,7 @@
 #include "port/host.h"
 #include "port/platform.h"
 #include "port/signs.h"
+#include "port/twin_stick.h"
 #include "hands_cross.h"
 #include "hud_packet.h"
 #include "shortcuts_hud.h"
@@ -260,6 +261,173 @@ static void draw_arm(HudPacket *g, int slot, float hud_scale, float alpha) {
     arm_outline(g, slot, edge_width(g, hud_scale), edge);
 }
 
+/* ---- The boxes' pictures ----------------------------------------------------------------------------------------- */
+
+/* The d-pad and the Select box drawn as the HUD's frame is: a picture with the frame's own texels (as wide and tall on
+   the screen at the HUD's default size), its frame, stone and dark panels, and a second with the panels alone, which light up. They are the
+   project's own art, not in the repository (tools/make_hud_art.py, packed as app0:hud; docs/port/VITA.md); without them
+   the arms are the boxes above, and the Select box the one below. */
+#define ART_W 112
+#define ART_H 136
+#define ART_X0 2               /* what is not empty of it: left, bottom */
+#define ART_Y1 134
+#define ART_TEXEL_X 1.2523f    /* a texel in the packet's own units: gage.tx2's 256 x 128 drawn at 218 x 90, 1.5 times as */
+#define ART_TEXEL_Y 1.0340f    /* large, under this packet's scale then (1.2 x PAD_SCALE) */
+#define ART_SPLIT 68           /* too tall for one sheet: the first has the rows to here and a few more, the second */
+#define ART_SECOND 64          /* the rows from here */
+#define ART_HELD 72            /* a sheet's rows of it; the panels are under them */
+
+/* the arms' panels in the picture with an empty texel round them, and where each is in its sheet */
+static const struct {
+    short x0, y0, x1, y1, sheet, sheet_x;
+} panels[4] = {{38, 14, 74, 69, 0, 0}, {56, 46, 100, 90, 1, 38}, {38, 67, 74, 122, 1, 0}, {12, 46, 56, 90, 1, 84}};
+
+#define SELECT_W 64            /* the Select box's: in one sheet, its panel beside it */
+#define SELECT_H 96
+#define SELECT_X 13            /* the texel the box's top left (0, 0) is at */
+#define SELECT_Y 23
+#define SELECT_X1 52           /* what is not empty of it: right, bottom */
+#define SELECT_Y1 70
+#define SELECT_TEXEL_X 1.0645f /* (its packet's scale is the d-pad's without PAD_SCALE) */
+#define SELECT_TEXEL_Y 0.8789f
+#define SELECT_OUT 1.5f        /* it is this much larger than the box: the words and glyphs by it that much further */
+
+static HudSheet art[2], select_art;
+static int art_state, select_art_state; /* 0 not read, 1 read, -1 none */
+
+/* a picture and its panels' from the folder of them: 1 with both, for the caller to free */
+static int read_pair(const char *name, int width, int height, uint32_t **picture, uint32_t **lit) {
+    const char *folder = getenv("KF4_HUD_ART"); /* (another folder; one that is not there: the boxes) */
+    char path[300];
+
+#ifdef __vita__
+    folder = folder != NULL ? folder : "app0:hud";
+#endif
+    *picture = *lit = NULL;
+    if (folder == NULL) {
+        return 0;
+    }
+    snprintf(path, sizeof(path), "%s/%s.png", folder, name);
+    *picture = port_png_read(path, (uint32_t)width, (uint32_t)height);
+    snprintf(path, sizeof(path), "%s/%s_flash.png", folder, name);
+    *lit = port_png_read(path, (uint32_t)width, (uint32_t)height);
+    if (*picture != NULL && *lit != NULL) {
+        return 1;
+    }
+    free(*picture);
+    free(*lit);
+    return 0;
+}
+
+static void read_art(void) {
+    uint32_t *picture, *lit;
+    int x, y, i;
+
+    art_state = select_art_state = -1;
+    if (read_pair("dpad", ART_W, ART_H, &picture, &lit)) {
+        for (i = 0; i < 2; i++) {
+            for (y = 0; y < ART_HELD; y++) {
+                memcpy(&art[i].pixels[y * HUD_SHEET_SIDE], &picture[(y + i * ART_SECOND) * ART_W], ART_W * 4);
+            }
+        }
+        for (i = 0; i < 4; i++) {
+            for (y = panels[i].y0; y < panels[i].y1; y++) {
+                for (x = panels[i].x0; x < panels[i].x1; x++) {
+                    /* (whose panel: the arms meet on the diagonals) */
+                    const int across = abs(2 * x + 1 - ART_W) * 53, down = abs(2 * y + 1 - ART_H) * 43;
+                    const int mine = (across > down) == (i & 1);
+
+                    art[panels[i].sheet].pixels[(ART_HELD + y - panels[i].y0) * HUD_SHEET_SIDE + panels[i].sheet_x + x - panels[i].x0] =
+                        0xFFFFFF | (mine ? lit[y * ART_W + x] & 0xFF000000u : 0);
+                }
+            }
+        }
+        art_state = 1;
+        free(picture);
+        free(lit);
+    }
+    if (read_pair("select", SELECT_W, SELECT_H, &picture, &lit)) {
+        for (y = 0; y < SELECT_H; y++) {
+            memcpy(&select_art.pixels[y * HUD_SHEET_SIDE], &picture[y * SELECT_W], SELECT_W * 4);
+            memcpy(&select_art.pixels[y * HUD_SHEET_SIDE + SELECT_W], &lit[y * SELECT_W], SELECT_W * 4);
+        }
+        select_art_state = 1;
+        free(picture);
+        free(lit);
+    }
+}
+
+/* a sheet sent and in use: TEX0 of TBP0, TBW 2, PSMCT32, TW 7 and TH 7 (128), TCC, modulate; bilinear, as the HUD's
+   frame is, and clamped */
+static void use_art(HudPacket *g, HudSheet *of) {
+    HudPacket_Sheet(g, PICTURE_TBP, of);
+    HudPacket_Register(g, HUD_GS_TEXFLUSH, 0);
+    HudPacket_Register(g, HUD_GS_TEX0_1,
+                       (u64)PICTURE_TBP | (u64)(HUD_SHEET_SIDE / 64) << 14 | (u64)7 << 26 | (u64)7 << 30 | (u64)1 << 34);
+    HudPacket_Register(g, HUD_GS_TEX1_1, 0x60);
+    HudPacket_Register(g, HUD_GS_CLAMP_1, 5);
+}
+
+/* (the HUD's frame is drawn darker than its texture: hud_sprites[0]'s colour) */
+static u64 art_colour(float alpha) {
+    return hud_rgba(HUD_GAGE_GREY, HUD_GAGE_GREY, HUD_GAGE_GREY, (int)(0x80 * alpha));
+}
+
+static u64 flash_colour(float warm, float alpha) {
+    return hud_rgba(0x60, 0x44, 0x20, (int)(0x48 * warm * alpha));
+}
+
+/* texels of the picture as the packet's own units, its middle the pad's */
+static HudBox art_box(float x0, float y0, float x1, float y1) {
+    return (HudBox){REACH + (x0 - ART_W / 2) * ART_TEXEL_X, REACH + (y0 - ART_H / 2) * ART_TEXEL_Y,
+                    REACH + (x1 - ART_W / 2) * ART_TEXEL_X, REACH + (y1 - ART_H / 2) * ART_TEXEL_Y};
+}
+
+static void draw_art(HudPacket *g, float alpha) {
+    const u64 colour = art_colour(alpha);
+    int i, slot;
+
+    for (i = 0; i < 2; i++) {
+        const int from = i == 0 ? 0 : ART_SPLIT, to = i == 0 ? ART_SPLIT : ART_H, held = i * ART_SECOND;
+
+        use_art(g, &art[i]);
+        HudPacket_Texels(g, 0, (float)(from - held), ART_W, (float)(to - held), art_box(0, (float)from, ART_W, (float)to), colour);
+        for (slot = 0; slot < 4; slot++) {
+            const float warm = glow(slot);
+
+            if (panels[slot].sheet == i && warm > 0.0f) {
+                const float u = panels[slot].sheet_x, v = ART_HELD;
+
+                HudPacket_Texels(g, u, v, u + (float)(panels[slot].x1 - panels[slot].x0), v + (float)(panels[slot].y1 - panels[slot].y0),
+                                 art_box(panels[slot].x0, panels[slot].y0, panels[slot].x1, panels[slot].y1),
+                                 flash_colour(warm, alpha));
+            }
+        }
+    }
+    HudPacket_Register(g, HUD_GS_CLAMP_1, 0);
+}
+
+static HudBox select_art_box(void) {
+    return (HudBox){-SELECT_X * SELECT_TEXEL_X, -SELECT_Y * SELECT_TEXEL_Y, (SELECT_W - SELECT_X) * SELECT_TEXEL_X,
+                    (SELECT_H - SELECT_Y) * SELECT_TEXEL_Y};
+}
+
+static void draw_select_art(HudPacket *g, float alpha) {
+    const float warm = glow(4);
+
+    use_art(g, &select_art);
+    HudPacket_Texels(g, 0, 0, SELECT_W, SELECT_H, select_art_box(), art_colour(alpha));
+    if (warm > 0.0f) {
+        HudPacket_Texels(g, SELECT_W, 0, 2 * SELECT_W, SELECT_H, select_art_box(), flash_colour(warm, alpha));
+    }
+    HudPacket_Register(g, HUD_GS_CLAMP_1, 0);
+}
+
+/* how much further out than the plain box's the words and glyphs by the Select box are */
+static float select_out(void) {
+    return select_art_state > 0 ? SELECT_OUT : 0.0f;
+}
+
 /* ---- Pictures, counts, glyphs ---------------------------------------------------------------------------------- */
 
 /* where a slot's picture goes: the arm's end, or the Select box's middle (its packet's own units) */
@@ -316,7 +484,7 @@ static HudBox glyph_box(int slot) {
         arm_point(slot, REACH, ARM_W / 2, &x, &y);
         return (HudBox){x - GLYPH / 2, y - GLYPH / 2, x + GLYPH / 2, y + GLYPH / 2};
     }
-    return (HudBox){BOX - GLYPH, -GLYPH - 2, BOX, -2};
+    return (HudBox){BOX - GLYPH, -GLYPH - 2 - select_out(), BOX, -2 - select_out()};
 }
 
 static int any_glyph(void) {
@@ -381,7 +549,7 @@ static void draw_names(HudPacket *g, int select_box, float alpha) {
 
     if (select_box) {
         if (moved_button(4) == 0 && !port_buttons_has_select()) {
-            HudPacket_Text(g, "SELECT", BOX - hud_text_width("SELECT", LABEL_SIZE), -HUD_GLYPH_H * LABEL_SIZE - 1.0f,
+            HudPacket_Text(g, "SELECT", BOX - hud_text_width("SELECT", LABEL_SIZE), -HUD_GLYPH_H * LABEL_SIZE - 1.0f - select_out(),
                            LABEL_SIZE, brown);
         }
         return;
@@ -398,22 +566,24 @@ static void draw_names(HudPacket *g, int select_box, float alpha) {
 }
 
 #define PICTURE_QUADWORDS (HUD_QUADWORDS_IMAGE + 2 + HUD_QUADWORDS_TEXELS)
+#define ART_QUADWORDS (2 * (HUD_QUADWORDS_IMAGE + 5) + 6 * HUD_QUADWORDS_TEXELS + 1)
 #define ARM_QUADWORDS (HUD_QUADWORDS_RECT + HUD_QUADWORDS_TRIANGLE + 10 * HUD_QUADWORDS_TRIANGLE)
 #define SHEET_QUADWORDS (HUD_QUADWORDS_IMAGE + 2 + 5 * HUD_QUADWORDS_TEXELS)
-#define CLUSTER_QUADWORDS (2 * HUD_QUADWORDS_USE + 4 * (ARM_QUADWORDS + PICTURE_QUADWORDS + HUD_QUADWORDS_TEXT(COUNT_DIGITS)) + \
+#define CLUSTER_QUADWORDS (2 * HUD_QUADWORDS_USE + ART_QUADWORDS + 4 * (ARM_QUADWORDS + PICTURE_QUADWORDS + HUD_QUADWORDS_TEXT(COUNT_DIGITS)) + \
                            SHEET_QUADWORDS + 4 * HUD_QUADWORDS_TEXT(6))
-#define SELECT_QUADWORDS (2 * HUD_QUADWORDS_USE + HUD_QUADWORDS_RECT + HUD_QUADWORDS_FRAME + PICTURE_QUADWORDS + SHEET_QUADWORDS + \
+#define SELECT_QUADWORDS (2 * HUD_QUADWORDS_USE + ART_QUADWORDS + HUD_QUADWORDS_RECT + HUD_QUADWORDS_FRAME + PICTURE_QUADWORDS + SHEET_QUADWORDS + \
                           HUD_QUADWORDS_TEXT(COUNT_DIGITS) + HUD_QUADWORDS_TEXT(6))
 
 void ShortcutsHud_Draw(void) {
     HudPacket g;
+    HudPlace place;
     float alpha;
     /* (a larger HUD, larger boxes: 1x, 1.2 at 1.5x, 1.4 at 2x) */
     const float scale = 1.0f + 0.4f * (float)(port_hud_size() - 100) / 100.0f;
     int slot, glyphs, select_label;
 
-    if (game_options[9] == 0 || map_draw_state.hud_shown == 0) {
-        return;
+    if (game_options[9] == 0 || map_draw_state.hud_shown == 0 || !port_twin_stick_setting()) {
+        return; /* (with the modern controls off there are no shortcuts but the game's own, which shows nothing) */
     }
     update_pictures();
     if (!HudPacket_Fits(CLUSTER_QUADWORDS + SELECT_QUADWORDS)) {
@@ -422,15 +592,27 @@ void ShortcutsHud_Draw(void) {
     if (sheet_state == 0 && (any_glyph() || port_buttons_has_select())) {
         read_sheet();
     }
+    if (art_state == 0) {
+        read_art();
+    }
     glyphs = sheet_state > 0 && any_glyph();
     /* (Select's own glyph under the box: the box raised by it, the glyph's bottom where the box's was) */
     select_label = sheet_state > 0 && moved_button(4) == 0 && port_buttons_has_select();
     alpha = port_hud_fade() != PORT_HUD_FADE_OFF ? port_hud_fade_alpha() : 1.0f;
     HudPacket_QueueFont();
     Widescreen_Mark(PORT_WIDESCREEN_HUD_LEFT);
-    HudPacket_Begin(&g, CLUSTER_QUADWORDS,
-                    (HudPlace){SIDE_MARGIN, HUD_HEIGHT - END_MARGIN - 2 * REACH * scale * PAD_SCALE, scale * PAD_SCALE});
-    for (slot = 0; slot < 4; slot++) {
+    place = (HudPlace){SIDE_MARGIN, HUD_HEIGHT - END_MARGIN - 2 * REACH * scale * PAD_SCALE, scale * PAD_SCALE};
+    if (art_state > 0) { /* (the picture's own edge as far in as the HUD's frame) */
+        const HudBox b = art_box(ART_X0, 0, ART_W, ART_Y1);
+
+        place.x = HUD_MARGIN - b.x0 * place.scale;
+        place.y = HUD_HEIGHT - HUD_MARGIN - b.y1 * place.scale;
+    }
+    HudPacket_Begin(&g, CLUSTER_QUADWORDS, place);
+    if (art_state > 0) {
+        draw_art(&g, alpha);
+    }
+    for (slot = 0; slot < 4 && art_state < 0; slot++) {
         draw_arm(&g, slot, scale, alpha);
     }
     for (slot = 0; slot < 4; slot++) {
@@ -450,10 +632,20 @@ void ShortcutsHud_Draw(void) {
     HudPacket_End(&g);
     Widescreen_Mark(PORT_WIDESCREEN_HUD_RIGHT);
     HudPacket_QueueFont();
-    HudPacket_Begin(&g, SELECT_QUADWORDS,
-                    (HudPlace){HUD_WIDTH - SIDE_MARGIN - BOX * scale,
-                               HUD_HEIGHT - END_MARGIN - (BOX + (select_label ? LABEL_GAP + LABEL_TALL : 0.0f)) * scale, scale});
-    draw_select_box(&g, scale, alpha);
+    place.scale = scale;
+    place.x = HUD_WIDTH - SIDE_MARGIN - BOX * scale;
+    place.y = HUD_HEIGHT - END_MARGIN - (BOX + (select_label ? LABEL_GAP + LABEL_TALL : 0.0f)) * scale;
+    if (select_art_state > 0) {
+        place.x = HUD_WIDTH - HUD_MARGIN - (SELECT_X1 - SELECT_X) * SELECT_TEXEL_X * scale;
+        place.y = HUD_HEIGHT - HUD_MARGIN -
+                  (select_label ? BOX + LABEL_GAP + SELECT_OUT + LABEL_TALL : (SELECT_Y1 - SELECT_Y) * SELECT_TEXEL_Y) * scale;
+    }
+    HudPacket_Begin(&g, SELECT_QUADWORDS, place);
+    if (select_art_state > 0) {
+        draw_select_art(&g, alpha);
+    } else {
+        draw_select_box(&g, scale, alpha);
+    }
     draw_picture(&g, 4, alpha);
     if (glyphs && moved_button(4) != 0) {
         use_sheet(&g);
@@ -462,7 +654,7 @@ void ShortcutsHud_Draw(void) {
         /* (Select's own glyph under the box, in place of the word over it) */
         use_sheet(&g);
         HudPacket_Texels(&g, (float)(2 * CELL), (float)(CELL + LABEL_TOP), (float)(3 * CELL), (float)(CELL + LABEL_BOTTOM),
-                         (HudBox){BOX - LABEL_W, BOX + LABEL_GAP, BOX, BOX + LABEL_GAP + LABEL_TALL},
+                         (HudBox){BOX - LABEL_W, BOX + LABEL_GAP + select_out(), BOX, BOX + LABEL_GAP + select_out() + LABEL_TALL},
                          hud_rgba(0x80, 0x80, 0x80, (int)(0x80 * alpha)));
     }
     HudPacket_UseFont(&g);

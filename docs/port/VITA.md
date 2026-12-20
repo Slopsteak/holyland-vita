@@ -38,7 +38,7 @@ own, read at every start; `run.txt` is read in its place by the one start that f
 write `run.txt` and print the log, so a test leaves the player's options alone.
 The first `vita_run.sh` installs the app; later ones replace its program.
 
-On the home screen the app is "King's Field - The Ancient City" (its title ID and data folder keep their names, so the saves
+On the home screen the app is "King's Field - The Ancient City+" (its title ID and data folder keep their names, so the saves
 do too). Its icon, its LiveArea and the picture shown while it starts are the title's own art, which is the game's and so
 not in the repository:
 
@@ -208,6 +208,16 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
   buttons as they come there are none. They grow with the HUD size (1x, 1.2x at 1.5x, 1.4x at 2x). Their
   outlines are two of the screen's pixels wide at the smallest (2026-12-19; one unit of the HUD was about one, and broke up). Key Config shows
   L and R with the game's own L1 and R1 glyphs.
+- **The shortcuts' pictures** (2026-12-20): the d-pad and the Select box are drawn from the project's own art, not in the
+  repository: `tools/make_hud_art.py assets/shortcut-art` makes `assets/hud/{dpad,select}.png` and `*_flash.png` of it,
+  packed at configure as `app0:hud` (a new one needs `tools/vita_run.sh --install`). Without them, plain boxes. The d-pad's
+  are 112 x 136 and the Select box's 64 x 96, a pixel for each of the HUD frame's texture's (`gage.tx2`, 256 x 128 drawn
+  at 218 x 90); the `_flash` ones are the panels alone, which light up when a shortcut is used. Drawn as the HUD's frame
+  is: bilinear, at its colour, 0x5A of 0x80, and as far from the edges. `KF4_HUD_ART=<folder>` reads them from elsewhere;
+  a folder that is not there gives the boxes.
+- **Modern controls off** (`"controls": {"twin_stick": false}` in `settings.json`; no menu has it): the PS2's controls. The
+  d-pad walks and turns, shortcuts 1 to 4 do nothing, and the HUD shows neither the d-pad nor the Select box. Select is
+  still the game's own shortcut.
 - **Loading screen** (`port_loading_begin`/`_end` in `port/platform/console.c`, `loading_vblank` in `vita_gs.cpp`):
   while the game loads with nothing on the screen (the start, a save loaded or a new game begun, the way back to the
   title) the Idol of Sorrow (its menu model's picture, the statue's middle half) stands at the bottom right of the

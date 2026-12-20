@@ -46,6 +46,10 @@ void port_buttons_start(void);
 /* 1 when the sheet drawn is a mod's, whose L2 cell is the Select button (game/shortcuts_hud.c draws it for Select) */
 int port_buttons_has_select(void);
 
+/* An 8-bit, not interlaced PNG of exactly that size as colours (r in the low byte, the GS's alpha), rows top down; the
+   caller frees it. NULL: none there, or not such a one (said) */
+uint32_t *port_png_read(const char *path, uint32_t width, uint32_t height);
+
 #ifdef __cplusplus
 }
 #endif

@@ -143,23 +143,22 @@ void HudPacket_Texels(HudPacket *p, float u0, float v0, float u1, float v1, HudB
     HudPacket_Register(p, GS_XYZ2, xyz(p, box.x1, box.y1));
 }
 
-/* A GIF IMAGE transfer to GS memory at `tbp`, by a DMA ref to the picture: this part of the packet ends before it and
-   another begins after it */
-void HudPacket_Image(HudPacket *p, int tbp, HudImage *image) {
-    const u32 pixels = HUD_IMAGE_W * HUD_IMAGE_H / 4; /* (quadwords) */
-    const u32 quadwords = (u32)(sizeof(image->head) / 16) + pixels;
-    u64 *h = image->head;
+/* A GIF IMAGE transfer to GS memory at `tbp`, by a DMA ref to the picture (its head, the pixels right after it): this part
+   of the packet ends before it and another begins after it */
+static void send_picture(HudPacket *p, int tbp, u64 *h, u32 width, u32 height) {
+    const u32 pixels = width * height / 4; /* (quadwords) */
+    const u32 quadwords = 7 + pixels;
     u32 *ref;
 
     h[0] = 0;                                              /* VIF NOP, NOP */
     h[1] = (u64)(0x50000000u | (quadwords - 1)) << 32;     /* NOP, DIRECT */
     h[2] = 4ull | (u64)1 << 60;                            /* four registers, A+D */
     h[3] = 0xE;
-    h[4] = (u64)tbp << 32 | (u64)(HUD_IMAGE_W / 64) << 48;
+    h[4] = (u64)tbp << 32 | (u64)(width / 64) << 48;
     h[5] = GS_BITBLTBUF;
     h[6] = 0;
     h[7] = GS_TRXPOS;
-    h[8] = (u64)HUD_IMAGE_W | (u64)HUD_IMAGE_H << 32;
+    h[8] = (u64)width | (u64)height << 32;
     h[9] = GS_TRXREG;
     h[10] = 0;
     h[11] = GS_TRXDIR;
@@ -168,9 +167,17 @@ void HudPacket_Image(HudPacket *p, int tbp, HudImage *image) {
     end_part(p);
     ref = (u32 *)p->at;
     ref[0] = 0x30000000u | quadwords; /* DMA ref */
-    ref[1] = EE_WORD(image);
+    ref[1] = EE_WORD(h);
     ref[2] = ref[3] = 0;
     begin_part(p, ref + 4);
+}
+
+void HudPacket_Image(HudPacket *p, int tbp, HudImage *image) {
+    send_picture(p, tbp, image->head, HUD_IMAGE_W, HUD_IMAGE_H);
+}
+
+void HudPacket_Sheet(HudPacket *p, int tbp, HudSheet *sheet) {
+    send_picture(p, tbp, sheet->head, HUD_SHEET_SIDE, HUD_SHEET_SIDE);
 }
 
 /* ---- gage.tx2 ----------------------------------------------------------------------------------------------------- */

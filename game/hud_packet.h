@@ -39,6 +39,13 @@ typedef struct {
     u32 pixels[HUD_IMAGE_W * HUD_IMAGE_H];
 } HudImage;
 
+/* A larger one, sent the same way (HudPacket_Sheet) */
+#define HUD_SHEET_SIDE 128
+typedef struct {
+    _Alignas(16) u64 head[2 * 7];
+    u32 pixels[HUD_SHEET_SIDE * HUD_SHEET_SIDE];
+} HudSheet;
+
 typedef struct {
     u32 *start;
     u32 *part; /* the DMA tag of the part being filled: an image ends one */
@@ -88,6 +95,7 @@ void HudPacket_Frame(HudPacket *p, HudBox box, u64 colour);
 void HudPacket_Texels(HudPacket *p, float u0, float v0, float u1, float v1, HudBox box, u64 colour);
 /* a picture sent to GS memory at `tbp` (PSMCT32); registers are to follow it */
 void HudPacket_Image(HudPacket *p, int tbp, HudImage *image);
+void HudPacket_Sheet(HudPacket *p, int tbp, HudSheet *sheet);
 
 /* ---- gage.tx2, the HUD's frame (hud_sprites[0]: 256 x 128 PSMT8), still in GS memory from Hud_Draw ---------- */
 #define HUD_GAGE_GREY 0x5A                  /* hud_sprites[0]'s colour */

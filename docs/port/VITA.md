@@ -898,7 +898,7 @@ cameras and the pace), `KF4_VITA_BETWEEN_PROFILE=N` and `KF4_VITA_GPU_TIME=1` (t
 
 ### The disc's reads (2026-12-14)
 
-A read is done on the thread that asks, from `kf4.iso` on the memory card (`sceIoPread`), with no cache of the port's
+(Since 2026-12-19 a thread reads: "Standing still less often while walking".) A read is done on the thread that asks, from `kf4.iso` on the memory card (`sceIoPread`), with no cache of the port's
 own and nothing read ahead. `KF4_HITCH_MS=N` prints each vblank of over N ms with the time and the bytes read in it.
 From the start to standing in map 0 or 110 by a quick load, 20 s in all: 17 MB read in 1.4 to 1.6 s (11 to 12 MB a
 second), of which the map's own 11 MB took 0.7 to 0.9 s in one vblank. The other 18 s are the CPU's. No read in the
@@ -1464,6 +1464,50 @@ Sessions hold the player's save and settings: they are kept in `~/holyland-perf/
 
 For places nobody has played, `tools/vita_survey.py` puts the player at several places of each map, turns them right round
 at real speed and lists the maps and the views by speed; `--compare` sets it beside an earlier survey.
+
+### The freeze, found (2026-12-19)
+
+In a survey of every map the game stood still twice, for 3 and 34 seconds, and both times its thread was inside a `printf`:
+the log went to the memory card a line at a time, and a card can take that long to take a write. The same happens to
+anything the game writes while it is played. So the log, the explored maps and the hands' file are now given to a thread
+of their own (`port/platform/vita_card.c`), which writes them when the card lets it. A write that took more than a quarter
+of a second is a line in the log, `the memory card took N ms`.
+
+This fits the freezes met while playing (the picture stands, the music goes on), but none of those left a log, so it is not
+proven to be all of them. The freeze watch (above) stays.
+
+### Standing still less often while walking (2026-12-19)
+
+- **Textures made.** Half of a map's textures are one upload's picture as it was sent: taken as they are
+  (`decode_straight`). The rest are read out of the GS's memory a block at a time, not a texel at a time.
+- **The uploads compared.** A map's uploads are named once and compared with their bytes from time to time. All were compared
+  in one frame, every two seconds: 35 to 55 ms. Now 4 KB at a time, each block in its own turn.
+- **The disc read by a thread** (`port/sdk/libcdvd.c`). The game starts a read, goes on, and asks each frame whether it is
+  done; that is how it streams creatures and the next map. The port read where it was asked, and the game stood still for
+  it: 35 to 65 ms for half a megabyte. Not with `--fast`, whose pictures are compared; `KF4_VITA_DISC_THREAD=0`: as before.
+- **Models that do not change** are looked at less often (`rd_meshes_from_blocks`): after 256 frames a part's blocks' headers
+  are summed one frame in 4, and the blocks hashed one in 32. A block changed after that can show up to 32 frames late.
+- **The button pictures** are unpacked by a thread at the start, not when the first menu opens.
+
+`KF4_VITA_STAGES_SLOW=MS`, with `KF4_VITA_STAGES`, writes what each vblank longer than that was made of.
+
+### A creature's part in a few draws (2026-12-19)
+
+The game's models are strips of about ten triangles, each drawn with its texture and then, for many, with its shine, the
+state changed at every one. Where there are creatures that was 70 to 90% of the draw calls, and a draw call costs the CPU
+10 to 15 us. Now a part's strips are kept as one mesh, those of one set-up together (`SkinList`, `make_skin_list`).
+
+The order of the pieces matters where one is seen through. A part's groups are drawn solid ones first, then their shines,
+then those with a texture whose alpha is under 1 somewhere, each with its shine. Drawn in the order they came, a beard's
+edge was drawn before the face behind it, and had the wall behind the head in it. A texture is known to be soft from the
+palette's entries its texels use. Creatures that are faded or glow as a whole are drawn as before, strip by strip.
+
+Six maps with many creatures (97, 43, 17, 44, 37, 34), three places each, eight headings: 392 to 237 draws a vblank, and with
+the disc's thread 47.4 to 54.8 pictures a second. 27 pictures are the same with `KF4_VITA_SKIN_MERGE=0`, but for two in which
+the world had been drawn at another size.
+
+**Hidden behind walls: not done.** Counted with the chip's visibility test in six heavy maps, under 2% of what is drawn is
+behind something else: the game already leaves out the rooms that cannot be seen.
 
 ### The times (perf.csv)
 

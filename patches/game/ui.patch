@@ -5820,20 +5820,22 @@ index 9158a8a2bd6b47784a7aaa33e7bd5e8787d6e157..a2f71653e166205babb740e9d138dab2
  /* the effect shown when item `kind` is used (files item_ms/...), item_effect_defs_by_kind[kind] (kinds 0x46 to 0x52 are used) */
  typedef struct {
 diff --git a/src/game/ui/title.c b/src/game/ui/title.c
-index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc06c2657b 100644
+index cd2dcc4df93e39118ed42306e12844f72b8cf19d..483470b8d9257f8956ea8c845246047bdafde968 100644
 --- a/src/game/ui/title.c
 +++ b/src/game/ui/title.c
-@@ -7,6 +7,9 @@
+@@ -7,6 +7,11 @@
  #include <eeregs.h>
  #include <libgraph.h>
  #include "ui/menu_screens.h"
 +#include "port/menu_pointer.h" /* PC: the mouse in the menus */
 +void Widescreen_FillTitle(int on); /* PC: --widescreen, the picture behind the title fills the screen (game/widescreen.c) */
 +#include "port/disc_members.h" /* PC: the members the disc's archive has */
++#include "port/import_saves.h"
++#include "port/title_import.h" /* PC: a fifth choice while a PS2 memory card waits in import/ */
  
  #define LOGO_FRAMES         300  /* each logo stays this long */
  #define PRESS_START_FRAMES  3600 /* the PRESS START screen goes back to the logos after this long */
-@@ -18,6 +21,7 @@ int SoundDriver_PlayStreamFile(int, char *, int);
+@@ -18,6 +23,7 @@ int SoundDriver_PlayStreamFile(int, char *, int);
  s32 Sound_PlayMenu(s32);
  int SoundDriver_FlushCommands(void);
  void Texture_SendTexFlush(void);
@@ -5841,7 +5843,25 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc
  
  typedef void (*TitleScreenInit)(void);
  
-@@ -94,15 +98,21 @@ static BootSprite game_over_ok_sprite;                 /* 0x5FAF28 */
+@@ -44,7 +50,8 @@ static BootSpriteTrack title_logo_left_track = { { 0, 32, 64, 100 }, { 128, 128,
+ static BootSpriteTrack title_logo_right_track = { { 0, 32, 64, 100 }, { 128, 128, 128, 0 }, 64 };    /* 0x42C2D0 */
+ static BootSpriteTrack press_start_track = { { 0, 60, 120, 999 }, { 32, 96, 32, 0 }, 120 };          /* 0x42C2F8 */
+ static BootSpriteTrack copyright_track = { { 0, 32, 64, 100 }, { 96, 96, 96, 0 }, 64 };              /* 0x42C320 */
+-static BootSpriteTrack menu_choice_tracks[4] = {                                                     /* 0x42C348 */
++static BootSpriteTrack menu_choice_tracks[5] = {                                                     /* 0x42C348 */
++    { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 }, /* PC: one more */
+     { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 },
+     { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 },
+     { { 0, 60, 120, 999 }, { 32, 96, 32, 96 }, 0 },
+@@ -88,21 +95,28 @@ static BootSprite title_logo_left_sprite;              /* 0x5FAE00 */
+ static BootSprite title_logo_right_sprite;             /* 0x5FAE20 */
+ static BootSprite press_start_sprite;                  /* 0x5FAE40 */
+ static BootSprite copyright_sprite;                    /* 0x5FAE60 */
+-static BootSprite menu_choice_sprites[4];              /* 0x5FAE80 */
++static BootSprite menu_choice_sprites[5];              /* 0x5FAE80 PC: one more */
++static int menu_choice_count = 4;                      /* PC */
+ static BootSprite game_over_choice_sprites[2];         /* 0x5FAEF0 */
+ static BootSprite game_over_ok_sprite;                 /* 0x5FAF28 */
  static BootSprite game_over_sprite;                    /* 0x5FAF48 */
  
  /* Runs the title screens from `screen` (0 logos, 1 PRESS START, 2 menu) until one returns a result. */
@@ -5863,7 +5883,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc
      } while (result == 0);
      Title_StopMusic();
      return result;
-@@ -128,7 +138,9 @@ int Title_Init(void) {
+@@ -128,7 +142,9 @@ int Title_Init(void) {
      Title_LoadTexture("title\\itimaie_00.tm2", TITLE_TEXTURE_PICTURE_LEFT);
      Title_LoadTexture("title\\itimaie_01.tm2", TITLE_TEXTURE_PICTURE_MIDDLE);
      Title_LoadTexture("title\\itimaie_02.tm2", TITLE_TEXTURE_PICTURE_RIGHT);
@@ -5874,7 +5894,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc
      Texture_SendTexFlush();
      return 0;
  }
-@@ -209,30 +221,30 @@ int Title_DrawSprite(float scale, BootSprite *sprite, int blend) {
+@@ -209,30 +225,30 @@ int Title_DrawSprite(float scale, BootSprite *sprite, int blend) {
      *packet_cursor++ = 0x20000000;
      *packet_cursor++ = 0xEE;
      *packet_cursor++ = 0;
@@ -5916,7 +5936,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc
      sprite->frame++;
      if (sprite->track->length < sprite->frame) {
          sprite->frame = 0;
-@@ -283,6 +295,9 @@ void Title_InitLogos(void) {
+@@ -283,6 +299,9 @@ void Title_InitLogos(void) {
      Title_SetSprite(TITLE_TEXTURE_LOGO, -0x100, -0x20, 0x200, 0x40, &logo_sprite, &logo_track);
      Title_SetSprite(TITLE_TEXTURE_LOGO2, -0x100, -0x80, 0x200, 0x100, &logo2_sprite, &logo2_track);
      logo_phase = 0;
@@ -5926,7 +5946,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc
  }
  
  /* One frame of the logo screen; after both logos, or on START, goes on to PRESS START. */
-@@ -351,9 +366,11 @@ int Title_UpdatePressStart(void) {
+@@ -351,9 +370,11 @@ int Title_UpdatePressStart(void) {
              return 0;
          }
      }
@@ -5938,7 +5958,32 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc
      Title_DrawSprite(brightness, &press_start_sprite, 0);
      Title_DrawSprite(brightness, &copyright_sprite, 0);
      Title_DrawSprite(brightness, &title_logo_left_sprite, 2);
-@@ -394,6 +411,33 @@ int Title_InitMenu(void) {
+@@ -379,9 +400,23 @@ int Title_InitMenu(void) {
+     Title_SetSprite(TITLE_TEXTURE_PICTURE_LEFT, -0x140, -0xE0, 0x100, 0x200, &picture_left_sprite, &picture_left_track);
+     Title_SetSprite(TITLE_TEXTURE_PICTURE_MIDDLE, -0x40, -0xE0, 0x100, 0x200, &picture_middle_sprite, &picture_middle_track);
+     Title_SetSprite(TITLE_TEXTURE_PICTURE_RIGHT, 0xC0, -0xE0, 0x80, 0x200, &picture_right_sprite, &picture_right_track);
++    menu_choice_count = 4;
++    if (port_import_waiting()) { /* PC: PS2 memory cards to import (port/title_import.h) */
++        const TextureHeader *words[4];
++
++        for (i = 0; i < 4; i++) {
++            words[i] = title_textures[TITLE_TEXTURE_MENU_CHOICE + i].file;
++            menu_choice_sprites[i].pos_y = TITLE_IMPORT_TOP + i * TITLE_IMPORT_STEP;
++        }
++        title_textures[TITLE_IMPORT_TEXTURE].file = (TextureHeader *)TitleImport_Picture(words);
++        title_textures[TITLE_IMPORT_TEXTURE].tex0 = *(BootTex0 *)&title_textures[TITLE_IMPORT_TEXTURE].file->tex0;
++        Title_SetSprite(TITLE_IMPORT_TEXTURE, -0x100, TITLE_IMPORT_TOP + 4 * TITLE_IMPORT_STEP, 0x200, 0x40,
++                        &menu_choice_sprites[4], &menu_choice_tracks[4]);
++        menu_choice_count = 5;
++    }
+     menu_choice = Menu_CardsHaveSaves();
+     menu_confirmed = FALSE;
+-    for (i = 0; i < 4; i++) {
++    for (i = 0; i < menu_choice_count; i++) {
+         if (menu_choice == i) {
+             menu_choice_tracks[i].length = 120;
+         } else {
+@@ -394,6 +429,33 @@ int Title_InitMenu(void) {
      return 0;
  }
  
@@ -5972,17 +6017,29 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc
  /* One frame of the menu: moves the choice with the pad, and once one is confirmed
     fades the screen out and returns the choice plus one. Returns 0 until then. */
  int Title_UpdateMenu(void) {
-@@ -413,6 +457,9 @@ int Title_UpdateMenu(void) {
+@@ -413,10 +475,16 @@ int Title_UpdateMenu(void) {
      }
      stick_pressed = stick & ~menu_held_stick;
      menu_held_stick = stick;
 +    if (!menu_confirmed) {
-+        Title_Point(menu_choice, menu_choice_sprites, 4, report); /* PC: the mouse's pointing */
++        Title_Point(menu_choice, menu_choice_sprites, menu_choice_count, report); /* PC: the mouse's pointing */
 +    }
      if (menu_confirmed) {
          screen_timer--;
          if (screen_timer <= 0) {
-@@ -435,9 +482,11 @@ int Title_UpdateMenu(void) {
+             menu_held_stick = 0xFFFF;
++            if (menu_choice == TITLE_IMPORT_CHOICE) { /* PC */
++                return TITLE_IMPORT_RESULT;
++            }
+             return menu_choice + 1;
+         }
+         brightness = screen_timer / 30.0f;
+@@ -431,16 +499,18 @@ int Title_UpdateMenu(void) {
+         } else if ((stick_pressed | ((PadReportUnion *)report)->pressed.buttons) & PAD_DOWN) {
+             menu_choice++;
+         }
+-        menu_choice &= 3;
++        menu_choice = (menu_choice + menu_choice_count) % menu_choice_count; /* PC: was & 3 */
          menu_choice_sprites[menu_choice].frame = 60;
          menu_choice_tracks[menu_choice].length = 120;
      }
@@ -5993,8 +6050,12 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc
 +    Widescreen_FillTitle(0); /* PC */
      Title_DrawSprite(brightness, &title_logo_left_sprite, 2);
      Title_DrawSprite(brightness, &title_logo_right_sprite, 2);
-     for (i = 0; i < 4; i++) {
-@@ -455,6 +504,9 @@ int Title_RunGameOver(void) {
+-    for (i = 0; i < 4; i++) {
++    for (i = 0; i < menu_choice_count; i++) {
+         Title_DrawSprite(brightness, &menu_choice_sprites[i], 0);
+     }
+     Title_DrawSprite(brightness, &copyright_sprite, 0);
+@@ -455,6 +525,9 @@ int Title_RunGameOver(void) {
      do {
          result = Title_UpdateGameOver();
          Title_SwapBuffers();
@@ -6004,7 +6065,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc
      } while (result == 0);
      return result;
  }
-@@ -466,7 +518,7 @@ int Title_InitGameOver(void) {
+@@ -466,7 +539,7 @@ int Title_InitGameOver(void) {
      sceGsSyncV(0);
      sceGsResetGraph(0, 1, 2, 1);
      sceGsSetDefDBuff(&title_dbuff, 0, 640, 224, 3, 0, 1);
@@ -6013,7 +6074,7 @@ index cd2dcc4df93e39118ed42306e12844f72b8cf19d..6fbb19744f98b8e3d19291a7448b89fc
      ((int (*)(void))Title_SwapBuffers)(); // match: called as if it returned a value, which keeps $2 busy
      texture_cursor = (TextureHeader *)map_file_area;
      Title_LoadTexture("title\\gameover_load.tm2", TITLE_TEXTURE_GAME_OVER_LOAD);
-@@ -510,6 +562,9 @@ int Title_UpdateGameOver(void) {
+@@ -510,6 +583,9 @@ int Title_UpdateGameOver(void) {
      }
      stick_pressed = stick & ~game_over_held_stick;
      game_over_held_stick = stick;
@@ -6046,13 +6107,25 @@ index d2f5e8400d6b90650eee3a9655e84c6329a51bd7..2d741d35a5e232d8215604a8882257f3
  int Title_Run(int screen);
  int Title_Init(void);
 diff --git a/src/game/ui/title_menu.c b/src/game/ui/title_menu.c
-index 2d93d8ffe6c19858a638f7e6f0beb307be469ea1..3adaa127017dca14e9b69bb4acce26c4fae003da 100644
+index 2d93d8ffe6c19858a638f7e6f0beb307be469ea1..7311d3c7919b8ad25919dcb9b1288915cd1a78a5 100644
 --- a/src/game/ui/title_menu.c
 +++ b/src/game/ui/title_menu.c
-@@ -28,8 +28,11 @@ int TitleMenu_Run(void) {
+@@ -1,6 +1,7 @@
+ #include "ui/title.h"
+ #include "ui/menu_screens.h"
+ #include "item/item.h"
++#include "port/import_saves.h" /* PC */
+ 
+ extern u8 item_counts[];
+ extern u8 spell_levels[6][5];
+@@ -28,8 +29,15 @@ int TitleMenu_Run(void) {
              Menu_Run(3);
              screen = 2;
              break;
++        case 6: /* PC: PS2 saves imported (port/title_import.h) */
++            port_import_screen();
++            screen = 2;
++            break;
 +        case 5: /* PC: a quick save was loaded, as a save loaded by case 2 (game/quicksave.c) */
 +            return 1;
          }

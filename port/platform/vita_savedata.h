@@ -18,6 +18,9 @@ int port_vita_savedata_is(const char *folder);
 /* Save `index` (its slot) written whole as `name`, with the save it replaces as `backup` (NULL: none). 1 when done. */
 int port_vita_savedata_write(int index, const uint8_t *record, const char *name, const void *file, size_t size,
                              const char *backup, const void *old, size_t old_size);
+/* Between (1, map) and (0, -1) the saves written are ones from a PS2's memory card: "(imported)" stands after the place in
+   the system's list, until the place is saved over, with the picture of the save point of the map they were made in */
+void port_vita_savedata_importing(int on, int map);
 /* The copy of a save in ux0:data/holyland/export/ */
 void port_vita_savedata_export(const char *name, const void *file, size_t size);
 

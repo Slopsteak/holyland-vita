@@ -20,6 +20,7 @@
 #include <psp2/io/stat.h>
 #include <psp2/rtc.h>
 
+#include "port/own_text.h"
 #include "port/settings.h"
 #include "port/platform.h"
 #include "port/save_files.h"
@@ -109,6 +110,13 @@ static void put_text(SceWChar16 *to, size_t characters, const char *from) {
     memset(bytes + i, 0, room - i);
 }
 
+static int importing, importing_map = -1;
+
+void port_vita_savedata_importing(int on, int map) {
+    importing = on;
+    importing_map = map;
+}
+
 static int32_t word(const uint8_t *record, int at) {
     return (int32_t)(record[at] | record[at + 1] << 8 | record[at + 2] << 16 | (uint32_t)record[at + 3] << 24);
 }
@@ -120,12 +128,11 @@ static void describe(SceAppUtilSaveDataSlotParam *param, int index, const uint8_
     memset(param, 0, sizeof(*param));
     put_text(param->title, 32, "King's Field: The Ancient City");
     place_name(word(record, 0x04), place, sizeof(place));
-    if (place[0] != '\0') {
-        put_text(param->subTitle, 64, place);
-    } else {
-        snprintf(text, sizeof(text), "Save %d", index + 1);
-        put_text(param->subTitle, 64, text);
+    if (place[0] == '\0') {
+        snprintf(place, sizeof(place), "Save %d", index + 1);
     }
+    snprintf(text, sizeof(text), "%s%s%s", place, importing ? " " : "", importing ? port_own_text("(imported)") : "");
+    put_text(param->subTitle, 64, text);
     const uint8_t *time = record + 0x178;
     const int hours = time[3] + time[5] * 99;
     snprintf(text, sizeof(text), "Level %d   HP %d/%d   MP %d/%d   Gold %d\nPlay time %d:%02d:%02d", word(record, 0x0C),
@@ -140,7 +147,7 @@ int SaveViews_StatueMap(void); /* (game/save_views.c) */
 
 /* The picture for a save made now (its PNG's bytes in out), 0: none (no save point near, or no picture of it) */
 static size_t save_icon(uint8_t *out, size_t room) {
-    const int map = SaveViews_StatueMap();
+    const int map = importing ? importing_map : SaveViews_StatueMap();
     char path[512];
     if (map < 0) {
         return 0;

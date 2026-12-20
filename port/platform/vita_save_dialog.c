@@ -13,6 +13,7 @@
 
 #include <psp2/apputil.h>
 #include <psp2/common_dialog.h>
+#include <psp2/message_dialog.h>
 #include <psp2/rtc.h>
 
 #include "port/save_files.h"
@@ -341,4 +342,67 @@ int port_saves_system_screen(int load, int (*act)(int slot)) {
     vita_gs_dialog(0);
     sceGsSyncV(0); /* (the game's own picture back) */
     return done;
+}
+
+/* ---- The system's boxes round a piece of work (the import of a PS2's saves: port/platform/import_saves.c) ---- */
+static int box_up(const SceMsgDialogParam *param) {
+    const int err = sceMsgDialogInit(param);
+
+    if (err < 0) {
+        fprintf(stderr, "[vita] sceMsgDialogInit: 0x%08x\n", (unsigned)err);
+    }
+    return err >= 0;
+}
+
+static void box_down(void) {
+    while (sceMsgDialogGetStatus() == SCE_COMMON_DIALOG_STATUS_RUNNING) {
+        sceGsSyncV(0);
+    }
+    sceMsgDialogTerm();
+}
+
+/* "Please wait" while `work` runs, which stands still meanwhile, then what it says, with OK. KF4_VITA_BOX_CLOSE=N, a test:
+   the box closed after N vblanks with no button. */
+void port_vita_box_screen(int (*work)(char *message, size_t room)) {
+    static char message[1024];
+    const char *test = getenv("KF4_VITA_BOX_CLOSE");
+    int left = test != NULL ? atoi(test) : -1;
+    SceMsgDialogParam param;
+    SceMsgDialogSystemMessageParam wait;
+    SceMsgDialogUserMessageParam said;
+    int i;
+
+    sceMsgDialogParamInit(&param);
+    memset(&wait, 0, sizeof(wait));
+    wait.sysMsgType = SCE_MSG_DIALOG_SYSMSG_TYPE_WAIT;
+    param.mode = SCE_MSG_DIALOG_MODE_SYSTEM_MSG;
+    param.sysMsgParam = &wait;
+    vita_gs_dialog(1);
+    const int waiting = box_up(&param);
+    for (i = 0; waiting && i < 40; i++) {
+        sceGsSyncV(0);
+    }
+    work(message, sizeof(message));
+    if (waiting) {
+        sceMsgDialogClose();
+        box_down();
+    }
+    sceMsgDialogParamInit(&param);
+    memset(&said, 0, sizeof(said));
+    said.buttonType = SCE_MSG_DIALOG_BUTTON_TYPE_OK;
+    said.msg = (const SceChar8 *)message;
+    param.mode = SCE_MSG_DIALOG_MODE_USER_MSG;
+    param.userMsgParam = &said;
+    if (box_up(&param)) {
+        while (left > 0 && sceMsgDialogGetStatus() == SCE_COMMON_DIALOG_STATUS_RUNNING) {
+            sceGsSyncV(0);
+            if (--left == 0) {
+                sceMsgDialogClose();
+            }
+        }
+        box_down();
+    }
+    port_pad_vita_sticks(); /* (the dialog left the controller read without its sticks) */
+    vita_gs_dialog(0);
+    sceGsSyncV(0);
 }

@@ -162,6 +162,7 @@ add_library(kf4_port STATIC
     port/sdk/libgraph.c
     port/platform/save_files.c
     port/platform/card_import.c
+    port/platform/import_saves.c
     port/sdk/libmpeg.c
     port/sdk/mpeg2.c
     port/sdk/libpad.c
@@ -496,7 +497,7 @@ target_sources(game_data PRIVATE game/menu_sounds.c)
 # the Extras page of the System menu (port/include/port/extras.h; ui.patch, player.patch)
 target_sources(game_data PRIVATE game/extras.c game/menu_page.c game/key_page.c game/console_controls.c game/shortcuts_hud.c)
 # a console's rows of the title screen's Settings, and the HUD's size (port/include/port/console.h; ui.patch)
-target_sources(game_data PRIVATE game/title_options.c game/hud_size.c)
+target_sources(game_data PRIVATE game/title_options.c game/title_import.c game/hud_size.c)
 # Smith Job Timers: the smith's Receive list with the time left (game/smith_jobs.c; ui.patch)
 target_sources(game_data PRIVATE game/smith_jobs.c)
 # the font layout of the disc's release (game/release_text.h; ui.patch)

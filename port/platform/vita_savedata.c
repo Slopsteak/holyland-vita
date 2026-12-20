@@ -320,9 +320,9 @@ int port_vita_saves_open(void) {
             }
         }
         static const char note[] =
-            "Holyland now keeps its saves in the PS Vita's own saved data, which the Content Manager copies.\n"
+            "The game now keeps its saves in the PS Vita's own saved data, which the Content Manager copies.\n"
             "The saves that were here were copied there once, into the places that were empty, and are left here\n"
-            "as they were. Holyland no longer reads this folder.\n\n"
+            "as they were. The game no longer reads this folder.\n\n"
             "A copy of each save is written to ux0:data/holyland/export/ as it is made, to play on a PC.\n"
             "A save put in ux0:data/holyland/import/ (save1.kf4save, save2 or save3) replaces that save at the next start;\n"
             "the save it replaces is kept in export/ first.\n";

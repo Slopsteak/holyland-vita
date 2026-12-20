@@ -595,7 +595,22 @@ elseif(KF4_VITA)
     target_link_options(kf4 PRIVATE -Wl,-T,${CMAKE_SOURCE_DIR}/cmake/vita_gap.ld)
     set_property(TARGET kf4 APPEND PROPERTY LINK_DEPENDS ${CMAKE_SOURCE_DIR}/cmake/vita_gap.ld)
     vita_create_self(eboot.bin kf4)
-    vita_create_vpk(kf4.vpk HOLY00001 eboot.bin VERSION 00.01 NAME Holyland)
+    # its icon and LiveArea: the game's own title art, made from the owner's disc by tools/make_vita_livearea.py (not in
+    # the repository; without it the app has the system's plain icon)
+    set(KF4_LIVEAREA)
+    set(KF4_LIVEAREA_DIR ${CMAKE_SOURCE_DIR}/assets/livearea)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${KF4_LIVEAREA_DIR})
+    if(EXISTS ${KF4_LIVEAREA_DIR}/pic0.png) # (the last one the tool writes)
+        set(KF4_LIVEAREA FILE
+            ${KF4_LIVEAREA_DIR}/icon0.png sce_sys/icon0.png
+            ${KF4_LIVEAREA_DIR}/pic0.png sce_sys/pic0.png
+            ${KF4_LIVEAREA_DIR}/bg.png sce_sys/livearea/contents/bg.png
+            ${KF4_LIVEAREA_DIR}/startup.png sce_sys/livearea/contents/startup.png
+            ${CMAKE_SOURCE_DIR}/port/vita/template.xml sce_sys/livearea/contents/template.xml)
+    else()
+        message(STATUS "No icon or LiveArea pictures: tools/make_vita_livearea.py makes them from the disc")
+    endif()
+    vita_create_vpk(kf4.vpk HOLY00001 eboot.bin VERSION 00.01 NAME "King's Field - The Ancient City" ${KF4_LIVEAREA})
 else()
     target_link_options(kf4 PRIVATE -no-pie)
 endif()

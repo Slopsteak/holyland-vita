@@ -37,7 +37,7 @@ static const char WARNING[] =
     "If PS Plus Auto-Upload is turned on, saves may be sent to PlayStation Network storage. This game is not an "
     "official PlayStation Vita title. Uploaded data may be rejected, and could even result in a ban.";
 static const char WHERE[] =
-    "Auto-Upload is in Settings > PS Plus > Auto-Upload.\n\nSettings will open now. Holyland stays open: come back to "
+    "Auto-Upload is in Settings > PS Plus > Auto-Upload.\n\nSettings will open now. The game stays open: come back to "
     "it from the home screen when you are done.";
 
 typedef struct {

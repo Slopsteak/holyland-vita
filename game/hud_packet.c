@@ -41,35 +41,43 @@ int HudPacket_Fits(int quadwords) {
     return packet_quadwords_used + quadwords + HUD_QUADWORDS_FIXED + 64 <= packet_buffers_size / 16;
 }
 
+/* A part of the packet: a DMA tag, a quadword of VIF codes (NOP, NOP, NOP, DIRECT: as the game's own packets, the VIF
+   codes in the data), and the GIF data; after the last one a quadword for the chain's next tag */
+static void begin_part(HudPacket *p, u32 *at) {
+    p->part = at;
+    p->at = (u64 *)(at + 8);
+    p->tag = NULL;
+}
+
+static void end_part(HudPacket *p) {
+    const int quadwords = (int)(p->at - (u64 *)(p->part + 8)) / 2;
+
+    p->tag[0] |= (u64)1 << 15;                       /* EOP */
+    p->part[0] = 0x10000000u | (u32)(quadwords + 1); /* DMA cnt */
+    p->part[1] = p->part[2] = p->part[3] = 0;
+    p->part[4] = p->part[5] = p->part[6] = 0;        /* VIF NOP */
+    p->part[7] = 0x50000000u | (u32)quadwords;       /* VIF DIRECT */
+}
+
 void HudPacket_Begin(HudPacket *p, int quadwords, HudPlace place) {
     quadwords += HUD_QUADWORDS_FIXED;
     GsDraw_QueueFlush(); /* the VU1's own GIF packets out before ours (as TextureTable_QueueAll does) */
-    /* a DMA tag, a quadword of VIF codes (NOP, NOP, NOP, DIRECT: as the game's own packets, the VIF codes in the data),
-       the GIF data, and a quadword for the chain's next tag */
     p->start = Packet_Alloc(2 + quadwords + 1);
-    p->at = (u64 *)(p->start + 8);
-    p->end = p->at + quadwords * 2;
-    p->tag = NULL;
+    p->end = (u64 *)(p->start + 8) + quadwords * 2;
+    begin_part(p, p->start);
     p->place = place;
     HudPacket_Register(p, GS_ALPHA_1, 0x44);   /* (Cs - Cd) * As + Cd */
     HudPacket_Register(p, GS_TEST_1, 0x31001); /* the HUD's: no Z written */
 }
 
 void HudPacket_End(HudPacket *p) {
-    int quadwords;
-
     HudPacket_Register(p, HUD_GS_CLAMP_1, 0); /* as Hud_Draw leaves them */
     HudPacket_Register(p, GS_ALPHA_1, 0x48);
-    p->tag[0] |= (u64)1 << 15; /* EOP */
-    quadwords = (int)(p->at - (u64 *)(p->start + 8)) / 2;
+    end_part(p);
     if (p->at > p->end) {
-        port_event("hud packet: ran over (%d quadwords)", quadwords); /* (cannot be: the caller's count) */
+        port_event("hud packet: ran over (%d quadwords)", (int)(p->at - (u64 *)p->start) / 2); /* (cannot be: the caller's count) */
     }
-    p->start[0] = 0x10000000u | (u32)(quadwords + 1); /* DMA cnt */
-    p->start[1] = p->start[2] = p->start[3] = 0;
-    p->start[4] = p->start[5] = p->start[6] = 0;      /* VIF NOP */
-    p->start[7] = 0x50000000u | (u32)quadwords;       /* VIF DIRECT */
-    Packet_AppendToChain(p->start, p->start + 8 + quadwords * 4);
+    Packet_AppendToChain(p->start, (u32 *)p->at);
 }
 
 u64 hud_rgba(int r, int g, int b, int a) {
@@ -135,20 +143,34 @@ void HudPacket_Texels(HudPacket *p, float u0, float v0, float u1, float v1, HudB
     HudPacket_Register(p, GS_XYZ2, xyz(p, box.x1, box.y1));
 }
 
-/* a GIF IMAGE transfer to GS memory at `tbp` */
-void HudPacket_Image(HudPacket *p, int tbp, int width, int height, const u32 *pixels) {
-    int quadwords = width * height * 4 / 16;
+/* A GIF IMAGE transfer to GS memory at `tbp`, by a DMA ref to the picture: this part of the packet ends before it and
+   another begins after it */
+void HudPacket_Image(HudPacket *p, int tbp, HudImage *image) {
+    const u32 pixels = HUD_IMAGE_W * HUD_IMAGE_H / 4; /* (quadwords) */
+    const u32 quadwords = (u32)(sizeof(image->head) / 16) + pixels;
+    u64 *h = image->head;
+    u32 *ref;
 
-    HudPacket_Register(p, GS_BITBLTBUF, ((u64)tbp << 32) | ((u64)(width / 64) << 48));
-    HudPacket_Register(p, GS_TRXPOS, 0);
-    HudPacket_Register(p, GS_TRXREG, (u64)width | ((u64)height << 32));
-    HudPacket_Register(p, GS_TRXDIR, 0);
-    p->tag = NULL;
-    p->at[0] = (u64)quadwords | ((u64)2 << 58); /* FLG IMAGE */
-    p->at[1] = 0;
-    p->at += 2;
-    memcpy(p->at, pixels, (size_t)quadwords * 16);
-    p->at += quadwords * 2;
+    h[0] = 0;                                              /* VIF NOP, NOP */
+    h[1] = (u64)(0x50000000u | (quadwords - 1)) << 32;     /* NOP, DIRECT */
+    h[2] = 4ull | (u64)1 << 60;                            /* four registers, A+D */
+    h[3] = 0xE;
+    h[4] = (u64)tbp << 32 | (u64)(HUD_IMAGE_W / 64) << 48;
+    h[5] = GS_BITBLTBUF;
+    h[6] = 0;
+    h[7] = GS_TRXPOS;
+    h[8] = (u64)HUD_IMAGE_W | (u64)HUD_IMAGE_H << 32;
+    h[9] = GS_TRXREG;
+    h[10] = 0;
+    h[11] = GS_TRXDIR;
+    h[12] = (u64)pixels | (u64)1 << 15 | (u64)2 << 58;     /* FLG IMAGE, EOP */
+    h[13] = 0;
+    end_part(p);
+    ref = (u32 *)p->at;
+    ref[0] = 0x30000000u | quadwords; /* DMA ref */
+    ref[1] = EE_WORD(image);
+    ref[2] = ref[3] = 0;
+    begin_part(p, ref + 4);
 }
 
 /* ---- gage.tx2 ----------------------------------------------------------------------------------------------------- */

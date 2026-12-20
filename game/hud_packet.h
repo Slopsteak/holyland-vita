@@ -28,8 +28,20 @@ typedef struct {
     float x0, y0, x1, y1;
 } HudBox;
 
+/* A picture sent to GS memory (RGBA, the GS's alpha). It is kept by the caller, in memory of the program's own, and the
+   packet only points to it, as the game's texture tables are sent: the renderer knows a picture by where it is, and one
+   copied into each frame's packet was a new one to it whenever the packet began elsewhere, so every frame on the move.
+   A frame in the making must not change one the frame before it drew: that may be read yet (two, in turn). */
+#define HUD_IMAGE_W 128
+#define HUD_IMAGE_H 64
+typedef struct {
+    _Alignas(16) u64 head[2 * 7]; /* what goes before the pixels (HudPacket_Image) */
+    u32 pixels[HUD_IMAGE_W * HUD_IMAGE_H];
+} HudImage;
+
 typedef struct {
     u32 *start;
+    u32 *part; /* the DMA tag of the part being filled: an image ends one */
     u64 *at, *end;
     u64 *tag; /* the A+D tag being filled (NULL: none) */
     HudPlace place;
@@ -50,7 +62,7 @@ typedef struct {
 #define HUD_QUADWORDS_USE 4         /* HudPacket_UseGage, _UseFont, _UseTexture */
 #define HUD_QUADWORDS_GAGE_EDGE (8 * HUD_QUADWORDS_TEXELS)
 #define HUD_QUADWORDS_TEXT(chars) (2 * (chars) * 6) /* each glyph and its shadow */
-#define HUD_QUADWORDS_IMAGE(width, height) ((width) * (height) * 4 / 16 + 6)
+#define HUD_QUADWORDS_IMAGE 4
 
 /* Whether the game's packet buffer can take a packet of `quadwords` more (a full one would overflow, and hang) */
 int HudPacket_Fits(int quadwords);
@@ -74,8 +86,8 @@ void HudPacket_Triangle(HudPacket *p, float x0, float y0, float x1, float y1, fl
 void HudPacket_Frame(HudPacket *p, HudBox box, u64 colour);
 /* texels u0, v0 to u1, v1 of the texture in use drawn over the box; u0 > u1 or v0 > v1 draws them mirrored */
 void HudPacket_Texels(HudPacket *p, float u0, float v0, float u1, float v1, HudBox box, u64 colour);
-/* a picture sent to GS memory at `tbp` (PSMCT32, `width` a multiple of 64) */
-void HudPacket_Image(HudPacket *p, int tbp, int width, int height, const u32 *pixels);
+/* a picture sent to GS memory at `tbp` (PSMCT32); registers are to follow it */
+void HudPacket_Image(HudPacket *p, int tbp, HudImage *image);
 
 /* ---- gage.tx2, the HUD's frame (hud_sprites[0]: 256 x 128 PSMT8), still in GS memory from Hud_Draw ---------- */
 #define HUD_GAGE_GREY 0x5A                  /* hud_sprites[0]'s colour */

@@ -111,7 +111,8 @@ static const HandKind card_hands[CARD_COUNT] = {
 typedef struct {
     int key;                               /* what it shows: the model's file (MODEL_KEY), 0 nothing */
     int loaded;                            /* the picture was read */
-    u32 pixels[PICTURE_W * PICTURE_H];     /* RGBA, the GS's alpha (0x80 opaque) */
+    int image;                             /* which of the two it is (game/shortcuts_hud.c) */
+    HudImage images[2];
 } CardPicture;
 
 static CardPicture pictures[CARD_COUNT];
@@ -225,7 +226,8 @@ static void update_pictures(void) {
 
         if (key != p->key) {
             p->key = key;
-            p->loaded = key != 0 && Hands_ReadPicture(key, p->pixels);
+            p->image ^= 1;
+            p->loaded = key != 0 && Hands_ReadPicture(key, p->images[p->image].pixels);
         }
     }
 }
@@ -344,7 +346,7 @@ static void draw_card_picture(HudPacket *g, int card, float alpha) {
     }
     x0 = (b.x0 + b.x1 - side) * 0.5f;
     y0 = (b.y0 + b.y1 - side) * 0.5f;
-    HudPacket_Image(g, PICTURE_TBP, PICTURE_W, PICTURE_H, p->pixels);
+    HudPacket_Image(g, PICTURE_TBP, &p->images[p->image]);
     HudPacket_Register(g, HUD_GS_TEXFLUSH, 0);
     /* TEX0: TBP0, TBW 2, PSMCT32, TW 7 (128), TH 6 (64), TCC (RGBA), TFX modulate */
     HudPacket_Register(g, HUD_GS_TEX0_1, (u64)PICTURE_TBP | (u64)(PICTURE_W / 64) << 14 | (u64)7 << 26 | (u64)6 << 30 | (u64)1 << 34);
@@ -381,7 +383,7 @@ static void draw_count(HudPacket *g, int count, float alpha) {
    frames), each picture with its registers, and the count */
 #define CROSS_QUADWORDS                                                                                              \
     (HUD_QUADWORDS_USE + CARD_COUNT * (HUD_QUADWORDS_RECT + HUD_QUADWORDS_GAGE_EDGE + 2 * HUD_QUADWORDS_FRAME) +    \
-     CARD_COUNT * (HUD_QUADWORDS_IMAGE(PICTURE_W, PICTURE_H) + 2 + HUD_QUADWORDS_TEXELS) + HUD_QUADWORDS_USE +       \
+     CARD_COUNT * (HUD_QUADWORDS_IMAGE + 2 + HUD_QUADWORDS_TEXELS) + HUD_QUADWORDS_USE +       \
      HUD_QUADWORDS_TEXT(COUNT_DIGITS))
 
 void Hands_DrawCross(void) {

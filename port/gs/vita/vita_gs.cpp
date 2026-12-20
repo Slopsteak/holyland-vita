@@ -5615,7 +5615,7 @@ private:
             uint32_t w = t.level_width(0), h = t.level_height(0), stride = (w + 7u) & ~7u;
             uint32_t unit = indexed ? 1 : 4;
             uint8_t *data = static_cast<uint8_t *>(textures_arena_.take(stride * h * unit, 16));
-            if (log_targets_ && stride * h * unit >= 262144) {
+            if (log_targets_ && stride * h * unit >= 65536) {
                 fprintf(stderr, "[vita gs] vblank %llu: a texture of %u KB: TBP 0x%x TBW %u PSM 0x%x %ux%u, read %ux%u, CLAMP 0x%llx; "
                         "%.1f MB kept\n", (unsigned long long)vblanks_, stride * h * unit / 1024, bits(tex0, 0, 14), bits(tex0, 14, 6),
                         psm, tw, th, cols, rows, (unsigned long long)clamp, double(textures_arena_.used) / 1048576.0);

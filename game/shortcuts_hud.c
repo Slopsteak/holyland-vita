@@ -39,13 +39,14 @@ void Widescreen_Mark(int what);
 #define COUNT_AT 13.5f     /* the count's middle, from the pad's middle */
 #define PAD_SCALE 0.85f    /* the d-pad drawn this much smaller than its numbers say (the Select box not) */
 #define BOX 40.0f          /* the Select box's side */
+#define EDGE_W 1.8f        /* the boxes' outline, in the HUD's pixels: two of the Vita's, or more with a larger HUD */
 #define LABEL_SIZE 0.55f   /* "SELECT" */
 #define GLYPH 16.0f        /* a button's glyph */
 #define SIDE_MARGIN 18.0f  /* as the hands mod's cross keeps from the edges */
 #define END_MARGIN 16.0f
 #define PULSE_VBLANKS 12
-#define PICTURE_W 128      /* as game/hands_cross.c keeps them */
-#define PICTURE_H 64
+#define PICTURE_W HUD_IMAGE_W /* as game/hands_cross.c keeps them */
+#define PICTURE_H HUD_IMAGE_H
 #define PICTURE_TBP 0x3640 /* where gage.tx2 is: the game sends it again each frame before the HUD */
 #define MARGIN 0.08f
 #define COUNT_SIZE 0.6f
@@ -62,7 +63,8 @@ void Widescreen_Mark(int what);
 typedef struct {
     int key;
     int loaded;
-    u32 pixels[PICTURE_W * PICTURE_H];
+    int image; /* which of the two it is: a changed picture goes into the other, as the frame before may still be read */
+    HudImage images[2];
 } Picture;
 
 static Picture pictures[SLOTS];
@@ -92,14 +94,15 @@ static void update_pictures(void) {
 
         if (key != p->key) {
             p->key = key;
-            p->loaded = key != 0 && Hands_ReadPicture(key, p->pixels);
+            p->image ^= 1;
+            p->loaded = key != 0 && Hands_ReadPicture(key, p->images[p->image].pixels);
         }
     }
 }
 
 /* ---- The sheet of buttons ---------------------------------------------------------------------------------- */
 
-static u32 sheet[PICTURE_W * PICTURE_H]; /* RGBA, the GS's alpha (0x80 opaque) */
+static HudImage sheet;
 static int sheet_state;                  /* 0 not read, 1 read, -1 none */
 
 static u32 le32(const unsigned char *at) {
@@ -143,11 +146,11 @@ static void read_sheet(void) {
         const u32 index = indices[i];
         const u32 row = (index & ~0x18u) | (index & 0x08u) << 1 | (index & 0x10u) >> 1;
 
-        sheet[i] = le32(clut + row * 4);
+        sheet.pixels[i] = le32(clut + row * 4);
     }
     free(file);
     sheet_state = 1;
-    port_buttons_sheet_sent(sheet); /* (so a mod's finer sheet is drawn for it: port/include/port/signs.h) */
+    port_buttons_sheet_sent(sheet.pixels); /* (so a mod's finer sheet is drawn for it: port/include/port/signs.h) */
 }
 
 /* where a button's glyph is on the sheet, and whether it is drawn mirrored (the d-pad's Up and Left are its Down
@@ -200,29 +203,48 @@ static HudBox arm_box(int slot, float along0, float across0, float along1, float
     return (HudBox){x0 < x1 ? x0 : x1, y0 < y1 ? y0 : y1, x0 < x1 ? x1 : x0, y0 < y1 ? y1 : y0};
 }
 
-/* a line one unit wide from one point of an arm to another */
-static void arm_edge(HudPacket *g, int slot, float along0, float across0, float along1, float across1, u64 colour) {
-    float ax, ay, bx, by, nx, ny, length;
-
-    arm_point(slot, along0, across0, &ax, &ay);
-    arm_point(slot, along1, across1, &bx, &by);
-    nx = -(by - ay);
-    ny = bx - ax;
-    length = nx * nx + ny * ny;
-    if (length <= 0.0f) {
-        return;
-    }
-    {
-        float k = 0.5f / __builtin_sqrtf(length);
-
-        nx *= k;
-        ny *= k;
-    }
-    HudPacket_Triangle(g, ax - nx, ay - ny, bx - nx, by - ny, ax + nx, ay + ny, colour);
-    HudPacket_Triangle(g, bx - nx, by - ny, bx + nx, by + ny, ax + nx, ay + ny, colour);
+/* how wide the boxes' outline is, in the packet's own units: the same on the screen whatever the packet's scale, and wider
+   only with a larger HUD (a line of one unit was about one of the Vita's pixels, and fell between two) */
+static float edge_width(const HudPacket *g, float hud_scale) {
+    return EDGE_W * (hud_scale > 1.0f ? hud_scale : 1.0f) / g->place.scale;
 }
 
-static void draw_arm(HudPacket *g, int slot, float alpha) {
+/* The arm's outline, `wide` units inside it: each side of it one piece, cut at the corners where it meets the next, so
+   that no part is drawn twice (it is seen through) */
+static void arm_outline(HudPacket *g, int slot, float wide, u64 colour) {
+    const float w = ARM_W / 2, inner = ARM_W / 2 + GAP, end = REACH;
+    const float corners[5][2] = {{end, -w}, {end, w}, {inner, w}, {GAP, 0}, {inner, -w}}; /* along, across */
+    float in[5][2], nx[5], ny[5];
+    int i;
+
+    for (i = 0; i < 5; i++) { /* each side's direction into the arm */
+        const float dx = corners[(i + 1) % 5][0] - corners[i][0], dy = corners[(i + 1) % 5][1] - corners[i][1];
+        const float length = __builtin_sqrtf(dx * dx + dy * dy);
+
+        nx[i] = -dy / length;
+        ny[i] = dx / length;
+    }
+    for (i = 0; i < 5; i++) {
+        const int before = (i + 4) % 5;
+        const float k = wide / (1.0f + nx[i] * nx[before] + ny[i] * ny[before]);
+
+        in[i][0] = corners[i][0] + (nx[i] + nx[before]) * k;
+        in[i][1] = corners[i][1] + (ny[i] + ny[before]) * k;
+    }
+    for (i = 0; i < 5; i++) {
+        const int next = (i + 1) % 5;
+        float ax, ay, bx, by, cx, cy, dx, dy;
+
+        arm_point(slot, corners[i][0], corners[i][1], &ax, &ay);
+        arm_point(slot, corners[next][0], corners[next][1], &bx, &by);
+        arm_point(slot, in[i][0], in[i][1], &cx, &cy);
+        arm_point(slot, in[next][0], in[next][1], &dx, &dy);
+        HudPacket_Triangle(g, ax, ay, bx, by, cx, cy, colour);
+        HudPacket_Triangle(g, bx, by, dx, dy, cx, cy, colour);
+    }
+}
+
+static void draw_arm(HudPacket *g, int slot, float hud_scale, float alpha) {
     const float w = ARM_W / 2, inner = ARM_W / 2 + GAP, end = REACH;
     float warm = glow(slot), ax, ay, bx, by, cx, cy;
     int a = (int)(0x80 * alpha);
@@ -235,11 +257,7 @@ static void draw_arm(HudPacket *g, int slot, float alpha) {
     arm_point(slot, inner, w, &bx, &by);
     arm_point(slot, GAP, 0, &cx, &cy);
     HudPacket_Triangle(g, ax, ay, bx, by, cx, cy, fill);
-    arm_edge(g, slot, end, -w, end, w, edge);
-    arm_edge(g, slot, inner, w, end, w, edge);
-    arm_edge(g, slot, inner, -w, end, -w, edge);
-    arm_edge(g, slot, inner, w, GAP, 0, edge);
-    arm_edge(g, slot, inner, -w, GAP, 0, edge);
+    arm_outline(g, slot, edge_width(g, hud_scale), edge);
 }
 
 /* ---- Pictures, counts, glyphs ---------------------------------------------------------------------------------- */
@@ -264,7 +282,7 @@ static void draw_picture(HudPacket *g, int slot, float alpha) {
     if (HOTKEY_TYPE(value) == HOTKEY_ITEM && item_counts[HOTKEY_NUMBER(value)] == 0) {
         alpha *= 0.4f; /* (none left: it comes back when more are found) */
     }
-    HudPacket_Image(g, PICTURE_TBP, PICTURE_W, PICTURE_H, p->pixels);
+    HudPacket_Image(g, PICTURE_TBP, &p->images[p->image]);
     HudPacket_Register(g, HUD_GS_TEXFLUSH, 0);
     /* TEX0: TBP0, TBW 2, PSMCT32, TW 7 (128), TH 6 (64), TCC, modulate */
     HudPacket_Register(g, HUD_GS_TEX0_1,
@@ -274,14 +292,20 @@ static void draw_picture(HudPacket *g, int slot, float alpha) {
 }
 
 /* the Select box: as an arm's, square */
-static void draw_select_box(HudPacket *g, float alpha) {
+static void draw_select_box(HudPacket *g, float hud_scale, float alpha) {
     HudBox b = {0, 0, BOX, BOX};
+    const float wide = edge_width(g, hud_scale);
     float warm = glow(4);
     int a = (int)(0x80 * alpha);
+    u64 edge;
 
     HudPacket_Rect(g, b, hud_rgba(0x08 + (int)(0x30 * warm), 0x08 + (int)(0x28 * warm), 0x0A + (int)(0x18 * warm),
                                   a * (0x48 + (int)(0x20 * warm)) / 0x80));
-    HudPacket_Frame(g, b, hud_rgba(0x60 + (int)(0x40 * warm), 0x60 + (int)(0x30 * warm), 0x5C, a * (0x58 + (int)(0x28 * warm)) / 0x80));
+    edge = hud_rgba(0x60 + (int)(0x40 * warm), 0x60 + (int)(0x30 * warm), 0x5C, a * (0x58 + (int)(0x28 * warm)) / 0x80);
+    HudPacket_Rect(g, (HudBox){0, 0, BOX, wide}, edge);
+    HudPacket_Rect(g, (HudBox){0, BOX - wide, BOX, BOX}, edge);
+    HudPacket_Rect(g, (HudBox){0, wide, wide, BOX - wide}, edge);
+    HudPacket_Rect(g, (HudBox){BOX - wide, wide, BOX, BOX - wide}, edge);
 }
 
 /* where a moved shortcut's glyph goes: on its arm's end's clockwise corner, or above the Select box at its right */
@@ -310,7 +334,7 @@ static int any_glyph(void) {
 
 /* the sheet sent once for the packet's glyphs (after its pictures, in the same place) */
 static void use_sheet(HudPacket *g) {
-    HudPacket_Image(g, PICTURE_TBP, PICTURE_W, PICTURE_H, sheet);
+    HudPacket_Image(g, PICTURE_TBP, &sheet);
     HudPacket_Register(g, HUD_GS_TEXFLUSH, 0);
     HudPacket_Register(g, HUD_GS_TEX0_1,
                        (u64)PICTURE_TBP | (u64)(PICTURE_W / 64) << 14 | (u64)7 << 26 | (u64)6 << 30 | (u64)1 << 34);
@@ -373,9 +397,9 @@ static void draw_names(HudPacket *g, int select_box, float alpha) {
     }
 }
 
-#define PICTURE_QUADWORDS (HUD_QUADWORDS_IMAGE(PICTURE_W, PICTURE_H) + 2 + HUD_QUADWORDS_TEXELS)
+#define PICTURE_QUADWORDS (HUD_QUADWORDS_IMAGE + 2 + HUD_QUADWORDS_TEXELS)
 #define ARM_QUADWORDS (HUD_QUADWORDS_RECT + HUD_QUADWORDS_TRIANGLE + 10 * HUD_QUADWORDS_TRIANGLE)
-#define SHEET_QUADWORDS (HUD_QUADWORDS_IMAGE(PICTURE_W, PICTURE_H) + 2 + 5 * HUD_QUADWORDS_TEXELS)
+#define SHEET_QUADWORDS (HUD_QUADWORDS_IMAGE + 2 + 5 * HUD_QUADWORDS_TEXELS)
 #define CLUSTER_QUADWORDS (2 * HUD_QUADWORDS_USE + 4 * (ARM_QUADWORDS + PICTURE_QUADWORDS + HUD_QUADWORDS_TEXT(COUNT_DIGITS)) + \
                            SHEET_QUADWORDS + 4 * HUD_QUADWORDS_TEXT(6))
 #define SELECT_QUADWORDS (2 * HUD_QUADWORDS_USE + HUD_QUADWORDS_RECT + HUD_QUADWORDS_FRAME + PICTURE_QUADWORDS + SHEET_QUADWORDS + \
@@ -407,7 +431,7 @@ void ShortcutsHud_Draw(void) {
     HudPacket_Begin(&g, CLUSTER_QUADWORDS,
                     (HudPlace){SIDE_MARGIN, HUD_HEIGHT - END_MARGIN - 2 * REACH * scale * PAD_SCALE, scale * PAD_SCALE});
     for (slot = 0; slot < 4; slot++) {
-        draw_arm(&g, slot, alpha);
+        draw_arm(&g, slot, scale, alpha);
     }
     for (slot = 0; slot < 4; slot++) {
         draw_picture(&g, slot, alpha);
@@ -429,7 +453,7 @@ void ShortcutsHud_Draw(void) {
     HudPacket_Begin(&g, SELECT_QUADWORDS,
                     (HudPlace){HUD_WIDTH - SIDE_MARGIN - BOX * scale,
                                HUD_HEIGHT - END_MARGIN - (BOX + (select_label ? LABEL_GAP + LABEL_TALL : 0.0f)) * scale, scale});
-    draw_select_box(&g, alpha);
+    draw_select_box(&g, scale, alpha);
     draw_picture(&g, 4, alpha);
     if (glyphs && moved_button(4) != 0) {
         use_sheet(&g);

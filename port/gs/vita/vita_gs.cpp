@@ -4157,6 +4157,9 @@ private:
         uint32_t wms = bits(clamp, 0, 2), wmt = bits(clamp, 2, 2);
         uint64_t key = mix(mix(uint64_t(slot) | uint64_t(rows) << 8 | uint64_t(tw) << 24 | uint64_t(th) << 40, tex1 & 0x1E0),
                            uint64_t(wms | wmt << 2) | uint64_t(uint32_t(sc.gh)) << 8 | uint64_t(sc.size) << 40);
+        // (and the memory it has now: begin_scene and swap_world give a buffer another's. Without this the credits after
+        // the ending, whose pictures go through a buffer the game showed a moment before, were black in most runs)
+        key = mix(key, uint64_t(uintptr_t(sc.pixels)));
         Bound &b = surface_bound_[key];
         sc.reads++;
         if (b.ok) {

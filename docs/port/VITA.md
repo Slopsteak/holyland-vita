@@ -49,12 +49,16 @@ VITA_IP=<address> tools/vita_run.sh --install                         # the whol
 ```
 
 The system takes a new name and icon only from an install, not from a replaced program. It copies the LiveArea to
-`ur0:appmeta/HOLY00001/livearea` when an app is first opened. On the player's Vita, where the app was first installed and
-opened without one, installing over it has not brought it in (the page stays the system's white one): `ur0:shell/db/app.db`
-has the value 4096 at the app's key 1363286379, which no other app there has, and which probably says that it has none.
-Not the pictures' fault: VitaShell's own files are passed over the same way. Do not call
-`scePromoterUtilityUpdateLiveArea` for it: it takes an archive of a format nobody has described, refuses a folder, and one
-made by guess was followed by the Vita restarting itself. The layout is `port/vita/template.xml`.
+`ur0:appmeta/HOLY00001/livearea` when the bubble is opened by hand.
+
+On the player's Vita that did not happen: the app had first been installed and opened without a LiveArea, and the page
+stayed the system's white one through every install over it (with VitaShell's own LiveArea files too). The home screen's
+database, `ur0:shell/db/app.db`, had the value 4096 for the app at `tbl_appinfo`'s key 1363286379, which no other app there
+had. Set to 0 (2026-12-19, by a one-off program on the Vita with the system's SQLite, after a copy was taken), the LiveArea
+came in the next time the bubble was opened. A Vita whose first install has the LiveArea should not need it; that has not
+been tried. Do not call `scePromoterUtilityUpdateLiveArea` for it: it refuses a folder, takes an archive of a format nobody
+has described, and the Vita restarted itself while archives made by guess were being tried. The layout is
+`port/vita/template.xml`.
 
 After a run `vita_run.sh` starts the app again with `KF4_VITA_WAIT=1`: it draws nothing (a black screen, for an OLED) and
 keeps the Vita from locking, so that the next run needs nobody there. `tools/vita_run.sh --quit` closes it, and the Vita

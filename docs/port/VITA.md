@@ -338,6 +338,10 @@ data, never in the repo; both are the mod `widescreen-movies` on their Vita, the
   16:9 ending and staff roll whole in the opening's place (4420 pictures, longer than the disc's 2772, and 2250), a
   START skip (memory back as it was), the 4:3 opening (726 wide, centred). Not checked: a person watching with sound,
   the ending reached in play (the same call, with no skip).
+- **The credits black after play (fixed 2026-12-19)**: the disc's movies are uploaded where the game's second screen buffer
+  was (FBP 140), so a picture goes through that buffer and is read back from it. `surface_bind` kept its textures by the
+  buffer's number; pictures between frames swap the memory under a number (`begin_scene`, `swap_world`), and the read was of
+  another buffer. The memory is now part of the key.
 - `KF4_VITA_MOVIE_DUMP=N` (a test) writes picture N as the player gave it, YUV, to `movie_<NAME>_N.yuv` in the data folder.
 
 ## The renderer

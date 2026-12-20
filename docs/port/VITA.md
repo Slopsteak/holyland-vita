@@ -1497,6 +1497,19 @@ Sessions hold the player's save and settings: they are kept in `~/holyland-perf/
 For places nobody has played, `tools/vita_survey.py` puts the player at several places of each map, turns them right round
 at real speed and lists the maps and the views by speed; `--compare` sets it beside an earlier survey.
 
+Every map, some 1,237 views (2026-12-19, before and after the day's work; a vblank is 16.7 ms):
+
+| | first | after the creatures' parts | after the new textures and the late pictures |
+| --- | --- | --- | --- |
+| the game's speed, mean | 96.8% | 99.0% | 99.6% |
+| pictures a second, mean (some maps rest at 30 or 40) | 48.7 | 57.0 | 58.3 |
+| 95th percentile of a frame | 47.6 ms | 40.1 ms | 38.5 ms |
+| views under 95% of the speed | 257 | 73 | 18 |
+| views under 80% | 34 | 8 | 2 |
+
+The slowest views of the last one are single long frames, which come at other places the next time: five maps measured again
+(15, 20, 44, 103, 111) had none of their worst five again under 96%.
+
 ### The freeze, found (2026-12-19)
 
 In a survey of every map the game stood still twice, for 3 and 34 seconds, and both times its thread was inside a `printf`:

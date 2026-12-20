@@ -30,7 +30,8 @@ extern int port_vita_late_us;
    port_vita_card_start: the thread, and what is printed to stderr into `log` by it.
    port_vita_write_later: the file replaced by `data` (malloc'd; freed here) when the card gets to it, and 1; 0 when it
    cannot be, and data is still the caller's. One asked for again before it was written is written once.
-   port_vita_card_finish: waits until all is written, at most `ms` (before the program ends, or a file is read back). */
+   port_vita_card_finish: waits until all is written, at most `ms` (before the program ends, or a file is read back): 1;
+   0 when the card did not take it in time. */
 void port_vita_card_start(const char *log);
 int port_vita_write_later(const char *path, void *data, size_t size);
 int port_vita_card_finish(unsigned ms);

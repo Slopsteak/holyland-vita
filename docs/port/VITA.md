@@ -361,8 +361,8 @@ a frame, movies.
   on the Vita the copy is made as the feed is read, without the IMAGE data that gets a name
   (`pcr_known_uploads_rewrite_from`), since copying a full map's 10 MB of textures a frame took half as long again as
   the frame. On every host a feed that is all the data of an IMAGE tag met earlier is no longer copied.
-- **The King's Map** (2026-12-17; `KF4_FX=mapview=5` on map 29): it draws the maps around as primitives, not native
-  draws, about 11,000 triangles at map 29, more than one block of primitives' memory (1 MB) holds. What came after the
+- **The King's Map** (2026-12-17; `KF4_FX=mapview=5` on map 29): until 2026-12-19 ("The menus' models drawn whole") it
+  drew the maps around as primitives, about 11,000 triangles at map 29, more than one block of primitives' memory (1 MB) holds. What came after the
   block's end was not drawn: part of the map, its gold tint, its frame and its panel. The memory now grows by blocks
   while a scene needs them and gives them back after (`take_prims`). Its second picture is blended by the frame's alpha
   (ALPHA 0x54, the game's only one), which `gs_blend` took for the source's. With widescreen its frame is squeezed as
@@ -1340,6 +1340,36 @@ packets and 7.7 ms making the primitives, spread over the GIF front end and `add
 it (a profile of the renderer's functions: `-DKF4_VITA_PROFILE_RENDERER=ON` with `KF4_VITA_PROFILE`, in a build
 folder of its own). Writing the vertices into cached memory and copying them out whole changed nothing.
 
+### The menus' models drawn whole (2026-12-19)
+
+The figure above is the bare one. In full armour the page was at 52 ms a vblank: 901 packets (795 KB) and 1,539 draws. Now:
+
+- **A strip read whole.** A PACKED tag of ST, RGBAQ and XYZF2 that is one strip of triangles is taken at once and each of
+  its vertices made once (`GifEvents::strip`; `KF4_VITA_STRIPS=0`: as before). The pictures are the same to the bit; the
+  bare figure went from 19.1 to 16.7 ms. What is still sent as packets goes this way.
+- **A part given whole** (`game/native_draw/nd_menu.c`, `port/include/port/menu_model.h`): the three drawers of
+  `menu_draw.c` (`PoolPart_Draw`, `PoolPart_DrawTinted`, `PoolSlot_Draw`: the figure, the items, the key items) hand the
+  renderer a part with its matrix and its parent's, by a register write the GS does not have (0x79). The part is a mesh in
+  the chip's memory, kept by what is in it; the chip moves the points. Strips with the same registers are one draw, and
+  the shines come after them; a part that is seen through somewhere keeps the game's order. A part with a fog, flat
+  strips of several colours or a w that is not 1 goes by packets. `KF4_VITA_MENU_MODELS=0`: all do.
+
+| Equipment, a vblank | before | after |
+| --- | --- | --- |
+| the bare figure | 19.1 ms | 16.7 ms |
+| full armour | 51.7 ms | 16.7 ms |
+| full armour: the game's thread | 50.4 ms | 8.6 ms |
+| full armour: draws | 1,539 | 209 |
+
+At most 0.3% of the picture's pixels differ by more than 8 of 255, at the models' edges: the GS's points were whole
+sixteenths of a pixel. These screens have a depth of 32 bits, whose steps are not spread evenly (`add_primitive`): a model
+placed by the chip must use the same steps, or the panels cover it.
+
+**The King's Map** (`NativeDraw_ViewerFrame`) is a loop of the game's own with its own camera, and drew every map record
+through VU1, which was imitated: 182 ms a vblank at map 29. Its models are native draws now. It shows 30 pictures a second,
+as the game has it, and the game's thread needs 11 to 17 ms of each 33 (maps 29, 37, 43, 97, 101, 115). At most 0.15% of
+the pixels differ by more than 8 of 255.
+
 ### The fires' glow at half size: not done (2026-12-15)
 
 Tried for map 9's glow (draws 64 to 112 of a picture, 6.6 ms of its 15): light added (blend `141f`, the GS's sprites)
@@ -1439,6 +1469,8 @@ music playing on. Nothing was left to read: log.txt is written again at each sta
   opening movie for a freeze and stopped the game 20 seconds into it. It also stopped a game left paused for 20 seconds:
   pausing leaves one picture on the screen. Now a game that reads the pad and draws nothing is taken to be waiting for
   the player and left alone, with one line in the log.
+- The line itself goes to the memory card. A card that does not take it within 5 seconds is the likelier reason that the
+  game stands still: then the watch writes that down and waits for the card, and stops nothing (2026-12-19).
 - Every 5 minutes it writes the memory left (`free memory after N minutes`), which a leak would show going down.
 
 ### A recorded session (2026-12-19)

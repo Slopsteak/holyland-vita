@@ -1515,14 +1515,14 @@ which go by address, it was a new texture each time. They are now sent from one 
 
 | The same play | Recorded | Before | After |
 | --- | --- | --- | --- |
-| New textures | 362 MB | 227 MB | 11 MB |
-| All of it made again | 11 times | 7 times | once |
-| Speed | 98.1% | 99.2% | 99.9% |
-| Pictures a second | 52.2 | 55.0 | 56.4 |
+| New textures | 362 MB | 227 MB | 8 MB |
+| All of it made again | 11 times | 7 times | never |
+| Speed | 98.1% | 99.2% | 99.8% |
+| Pictures a second | 52.2 | 55.0 | 56.6 |
 | The slowest 5% of frames | 42 ms | 38 ms | 36 ms |
 
-(Speed and pictures with the idle stretches left out. The replays had only the Select shortcut filled: a session did not
-keep its shortcuts then. It does now, in its `hands/`.)
+(Speed and pictures with the idle stretches left out. The replay before had only the Select shortcut filled: a session did
+not keep its shortcuts then. It does now, in its `hands/`, and the one after had all that the player had.)
 
 Sessions hold the player's save and settings: they are kept in `~/holyland-perf/sessions`, never in the repository.
 `KF4_SESSION_RECORD_AT=VBLANK` records a pad script's play, to test the recorder.

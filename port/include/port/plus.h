@@ -43,6 +43,7 @@ void Plus_Frame(void);           /* once a game frame: what else goes by the mod
 void Plus_FlipPicture(void);     /* what is drawn so far, left for right */
 void Plus_MirrorArm(void);       /* after Player_UpdateArmModels, Player_UpdateWeaponAim */
 void Plus_MirrorAim(void);
+void Plus_MirrorOver(int on);    /* 1 before the effects drawn over the flipped world (DrawList layer 3), 0 after */
 int Plus_Pan(int pan);           /* 0 to 126, the middle 63; above: not a place */
 int Plus_EnemyDamage(int damage);
 int Plus_SwapButtons(int buttons, int left, int right);

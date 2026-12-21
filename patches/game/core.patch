@@ -894,7 +894,7 @@ index a865b608d3deba4297c0ebe4440d53c66f45be2f..45d537fddca1082bf211ca65d5a1e550
  /* the 0x20 bytes in front of a strip's points as the four words PoolPartFile_Expand copies them as */
  typedef union {
 diff --git a/src/game/core/game_loop.c b/src/game/core/game_loop.c
-index 4e157dccb6c9fafec8f4f098024e3983189adf2e..14562d99ca58a3cc65541d4fd99e01c359118c00 100644
+index 4e157dccb6c9fafec8f4f098024e3983189adf2e..94b0cb6273ec3db4447c8cc6dc39000c8e4891a4 100644
 --- a/src/game/core/game_loop.c
 +++ b/src/game/core/game_loop.c
 @@ -9,6 +9,9 @@
@@ -1178,7 +1178,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..14562d99ca58a3cc65541d4fd99e01c3
      if ((s32)(player_state.status_bits >> 39) & 1) {
          GsDraw_CopyFrame(0x2BC0);
          tinted = TRUE;
-@@ -473,24 +532,36 @@ int GameLoop_DrawFrame(int arg) {
+@@ -473,45 +532,72 @@ int GameLoop_DrawFrame(int arg) {
      }
      Player_DrawScreenFade();
      if (map_draw_state.bit44) {
@@ -1221,10 +1221,12 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..14562d99ca58a3cc65541d4fd99e01c3
          Game_ShiftScreenByViewTurn();
      }
      GsDraw_ClearDepth();
-@@ -498,20 +569,33 @@ int GameLoop_DrawFrame(int arg) {
+     if (tinted) {
          Effect_UploadTextures();
      }
++    Plus_MirrorOver(1); /* PC: Sorrow Mode: these by the mirrored camera, on the weapon as the arm is (game/plus.c) */
      DrawList_Draw(3, 0);
++    Plus_MirrorOver(0); /* PC */
 +    FrameInterp_BeginArm(); /* PC: --frame-rate 60 (game/frame_interp.c) */
      Player_DrawArm();
 +    FrameInterp_EndWorld(); /* PC */
@@ -1260,7 +1262,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..14562d99ca58a3cc65541d4fd99e01c3
      }
      Game_DrawFade();
      Splash_Draw();
-@@ -529,14 +613,22 @@ int GameLoop_DrawFrame(int arg) {
+@@ -529,14 +615,22 @@ int GameLoop_DrawFrame(int arg) {
          }
      }
      if (message_dim_alpha != 0) {
@@ -1286,7 +1288,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..14562d99ca58a3cc65541d4fd99e01c3
      func_001095D8();
  }
  
-@@ -656,14 +748,24 @@ void GameLoop_SetCameraMatrices(int projection, int mode) {
+@@ -656,14 +750,24 @@ void GameLoop_SetCameraMatrices(int projection, int mode) {
      f32 other[16];
      f32 translation[4];
      f32 angle;
@@ -1314,7 +1316,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..14562d99ca58a3cc65541d4fd99e01c3
          break;
      }
      translation[0] = -camera_state.position[0];
-@@ -703,6 +805,7 @@ void GameLoop_SetCameraMatrices(int projection, int mode) {
+@@ -703,6 +807,7 @@ void GameLoop_SetCameraMatrices(int projection, int mode) {
          sceVu0MulMatrix(world_screen_matrix, view_screen_matrix, local);
          break;
      }
@@ -1322,7 +1324,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..14562d99ca58a3cc65541d4fd99e01c3
  }
  
  /* Runs the queued sound loads, one at a time. */
-@@ -729,7 +832,7 @@ void GameLoop_RunSoundLoads(void) {
+@@ -729,7 +834,7 @@ void GameLoop_RunSoundLoads(void) {
      }
      switch (sound_load_queue.step) {
      case 1:
@@ -1331,7 +1333,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..14562d99ca58a3cc65541d4fd99e01c3
          if (sound_load_queue.map_bank_load_pending == 0) {
              sound_load_queue.pending_map_slot = NULL;
              sound_load_queue.step = 0;
-@@ -1043,6 +1146,7 @@ void GameLoop_UpdatePause(void) {
+@@ -1043,6 +1148,7 @@ void GameLoop_UpdatePause(void) {
              while (sceGsSyncV(0) != 1) {
              }
              Input_Update();

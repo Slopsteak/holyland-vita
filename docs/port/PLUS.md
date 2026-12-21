@@ -48,6 +48,12 @@ The picture is turned at the mark `PORT_FRAME_INTERP_MIRROR`, sent after the wor
 apart (at 60, dynamic resolution) is turned as it is put into the frame, where it is copied anyway; at the whole size
 Sorrow Mode alone has it drawn apart. Otherwise (30, the maps) the picture is copied out and drawn back turned.
 
+After the turn and a clearing of depth the game draws the effects that go over everything (`DrawList` layer 3), then the
+arm. The arrow on a drawn bow's string is one: it follows the weapon's tip, which is moved to its mirror image for the
+shot to leave from where the weapon is seen, so drawn after the turn it lay across the wrong side of the bow (2026-12-20).
+`Plus_MirrorOver` draws that layer by a camera with the mirror in it (the matrices times the mirror about the line the
+player faces along), and puts the camera back for the arm.
+
 `KF4_SORROW=1` in a test's options puts any game into it (0: out of it); the log's `[plus]` line says what a game is.
 
 ## Myu's Ring

@@ -38,6 +38,9 @@ extern PlayerArmPoints held_item_arm_points;
 extern MapLightBlockHalf held_item_light_blocks[2];
 extern f32 weapon_tip_position[4];
 extern f32 weapon_tip_angles[4];
+extern f32 world_screen_matrix[16];
+extern f32 world_view_matrix[16];
+void GsDraw_QueueVu1Matrix(void *matrix);
 
 void GameLoop_ResetSystems(int);
 void Player_RecomputeStats(void);
@@ -291,6 +294,64 @@ void Plus_MirrorAim(void) {
         across(&weapon_tip_position[0], &weapon_tip_position[2], 0);
         weapon_tip_angles[1] = Angle_Wrap(2.0f * player_state.rotation.y - weapon_tip_angles[1]);
     }
+}
+
+/* The effects drawn over the world after it is flipped (DrawList layer 3: the arrow on the bow's string, what a
+   weapon's magic shows on it) are where the mirrored tip put them, for the flipped world; they are drawn after the
+   flip, as the arm is, so by a camera with the same mirror in it they land on the weapon. The matrices are mirrored
+   about the line the player faces along, as across() does: a point there, by world_screen * R, goes where its
+   mirror image would; the water's reflection draws so too (no culling: the winding does not matter). */
+void Plus_MirrorOver(int on) {
+    static f32 kept_screen[16], kept_view[16];
+    static int mirrored;
+    f32 r[16], out[16];
+    int pass, col, row, k;
+
+    if (!on) {
+        if (mirrored) {
+            memcpy(world_screen_matrix, kept_screen, sizeof(kept_screen));
+            memcpy(world_view_matrix, kept_view, sizeof(kept_view));
+            GsDraw_QueueVu1Matrix(world_screen_matrix);
+            mirrored = 0;
+        }
+        return;
+    }
+    if (!Plus_Sorrow()) {
+        return;
+    }
+    {
+        const f32 twice = 2.0f * player_state.rotation.y, s = sinf(twice), c = cosf(twice);
+        const f32 px = player_state.position.x, pz = player_state.position.z;
+
+        memset(r, 0, sizeof(r)); /* columns: x, y, z, the translation (sceVu0's order) */
+        r[0] = -c;
+        r[2] = s;
+        r[5] = 1.0f;
+        r[8] = s;
+        r[10] = c;
+        r[12] = c * px - s * pz + px;
+        r[14] = -s * px - c * pz + pz;
+        r[15] = 1.0f;
+    }
+    memcpy(kept_screen, world_screen_matrix, sizeof(kept_screen));
+    memcpy(kept_view, world_view_matrix, sizeof(kept_view));
+    for (pass = 0; pass < 2; pass++) {
+        f32 *m = pass ? world_view_matrix : world_screen_matrix;
+
+        for (col = 0; col < 4; col++) {
+            for (row = 0; row < 4; row++) {
+                f32 sum = 0.0f;
+
+                for (k = 0; k < 4; k++) {
+                    sum += m[k * 4 + row] * r[col * 4 + k];
+                }
+                out[col * 4 + row] = sum;
+            }
+        }
+        memcpy(m, out, sizeof(out));
+    }
+    GsDraw_QueueVu1Matrix(world_screen_matrix);
+    mirrored = 1;
 }
 
 int Plus_Pan(int pan) {

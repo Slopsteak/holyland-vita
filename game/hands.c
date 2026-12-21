@@ -189,6 +189,11 @@ static void weapon_put_in_hand(int weapon) {
     charge_weapon_magic(weapon);
 }
 
+/* (KF4_TEST_WEAPON, game/cheats.c) */
+void Hands_PutWeaponInHand(int weapon) {
+    weapon_put_in_hand(weapon);
+}
+
 static int spell_held(void) {
     return player_state.equipped_magic;
 }

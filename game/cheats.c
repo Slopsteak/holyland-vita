@@ -16,6 +16,7 @@
      cap (the crystals and fruits). */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "common.h"
 #include "item/item.h"
@@ -160,12 +161,67 @@ static void test_hp(void) {
     port_event("cheat: HP set to %ld (KF4_TEST_HP)", (long)player_state.hp_now);
 }
 
+/* KF4_TEST_CHEATS=N: the cheats of those PORT_CHEAT_ bits asked for once at the start (a Vita has no menu of them):
+   6, every weapon and worn item and 99 of the carried items, arrows among them; taken the first frame in play */
+static void test_cheats(void) {
+    static int done;
+    const char *spec;
+
+    if (done) {
+        return;
+    }
+    done = 1;
+    spec = getenv("KF4_TEST_CHEATS");
+    if (spec != NULL && strtol(spec, NULL, 0) > 0) {
+        port_cheat_request((int)strtol(spec, NULL, 0));
+        port_event("cheat: %s asked for (KF4_TEST_CHEATS)", spec);
+    }
+}
+
+/* KF4_TEST_WEAPON=N or "bow": that weapon (a number of PlayerState.weapon's, 1 to 69; "bow" the first that shoots) put
+   in hand once it is owned (with KF4_TEST_CHEATS=2, the first frame in play), as the equipment screen does */
+void Hands_PutWeaponInHand(int weapon);
+extern PlayerItemDef weapon_defs[];
+
+static void test_weapon(void) {
+    static int done;
+    const char *spec;
+    int weapon = 0, i;
+
+    if (done) {
+        return;
+    }
+    spec = getenv("KF4_TEST_WEAPON");
+    if (spec == NULL) {
+        done = 1;
+        return;
+    }
+    if (Quick_WhyNotInPlay() != NULL || port_cheat_pending()) {
+        return;
+    }
+    done = 1;
+    for (i = 1; strcmp(spec, "bow") == 0 && i < 70 && weapon == 0; i++) {
+        weapon = weapon_defs[i].action_handler_index == 2 && item_counts[ITEM_WEAPON_FIRST + i] != 0 ? i : 0;
+    }
+    if (strcmp(spec, "bow") != 0) {
+        weapon = (int)strtol(spec, NULL, 0);
+    }
+    if (weapon <= 0 || weapon >= 70 || item_counts[ITEM_WEAPON_FIRST + weapon] == 0) {
+        port_event("cheat: KF4_TEST_WEAPON=%s is not a weapon owned", spec);
+        return;
+    }
+    Hands_PutWeaponInHand(weapon);
+    port_event("cheat: weapon %d (item %d) put in hand (KF4_TEST_WEAPON)", weapon, ITEM_WEAPON_FIRST + weapon);
+}
+
 void Cheat_Poll(void) {
     char text[320];
     int cheats, n;
     const char *why;
     size_t at = 0;
 
+    test_cheats();
+    test_weapon();
     test_ailments();
     test_hp();
     if (port_cheat_pending() == 0) {

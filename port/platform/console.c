@@ -58,6 +58,7 @@ static const Choice hud_sizes[] = {{"1x", 100}, {"1.5x", 150}, {"2x", 200}, {NUL
 static const Choice screen_modes[] = {{"4:3", PORT_SHAPE_4_3}, {"16:9", PORT_SHAPE_16_9}, {NULL, 0}};
 static const Choice turn_speeds[] = {{"1x", 100}, {"1.5x", 150}, {"2x", 200}, {"2.5x", 250}, {"3x", 300}, {NULL, 0}};
 static const Choice frame_rates[] = {{"30", 30}, {"60", 60}, {NULL, 0}};
+static const Choice on_off[] = {{"Off", 0}, {"On", 1}, {NULL, 0}};
 
 /* (chosen, and for a vblank not yet in force: 0 none, or the shape + 1) */
 static int shape_to_come;
@@ -135,6 +136,7 @@ static const struct {
 } rows[PORT_TITLE_ROW_COUNT] = {
     [PORT_TITLE_HUD_SIZE] = {"HUD Size", hud_sizes, port_hud_size, port_hud_size_set},
     [PORT_TITLE_SCREEN_MODE] = {"Screen Mode", screen_modes, screen_mode, set_screen_mode},
+    [PORT_TITLE_CONTROLS] = {"Modern Controls", on_off, port_twin_stick_setting, port_twin_stick_set},
     [PORT_TITLE_TURN_SPEED] = {"Turn Speed", turn_speeds, port_twin_stick_view_speed, set_turn_speed},
     [PORT_TITLE_FRAME_RATE] = {"Frame Rate", frame_rates, frame_rate, set_frame_rate},
 };

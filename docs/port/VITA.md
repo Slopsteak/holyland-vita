@@ -215,7 +215,8 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
   at 218 x 90); the `_flash` ones are the panels alone, which light up when a shortcut is used. Drawn as the HUD's frame
   is: bilinear, at its colour, 0x5A of 0x80, and as far from the edges. `KF4_HUD_ART=<folder>` reads them from elsewhere;
   a folder that is not there gives the boxes.
-- **Modern controls off** (`"controls": {"twin_stick": false}` in `settings.json`; no menu has it): the PS2's controls. The
+- **Modern controls off** (the title's Settings, Modern Controls; `"controls": {"twin_stick"}` in `settings.json`): the
+  PS2's controls, with the game's own buttons (the shoulders step, the right stick looks). The
   d-pad walks and turns, shortcuts 1 to 4 do nothing, and the HUD shows neither the d-pad nor the Select box. Select is
   still the game's own shortcut.
 - **Loading screen** (`port_loading_begin`/`_end` in `port/platform/console.c`, `loading_vblank` in `vita_gs.cpp`):
@@ -1866,7 +1867,12 @@ the title's alone, as those are. It is saved in the settings (`display.frame_rat
 `KF4_VITA_BETWEEN=0`), and at 30 keeps no frame's draws, so a frame at 30 costs what it did. Its memory is taken either
 way (the video memory free at 30 is what 60's was). At 30, maps 0, 110 and 9 played at full speed as before
 (16.7 to 17.9 ms a vblank against 16.7 to 17.8 with `KF4_VITA_BETWEEN=0`). Set to 60 on the title and then loaded,
-map 9 drew pictures between as a start at 60 does. The page's eleven rows share the ten lines' height.
+map 9 drew pictures between as a start at 60 does.
+
+The title's Settings has two pages (2026-12-21): the game's seven lines where the PS2 has them, 30 apart, and the port's
+rows (HUD Size, Screen Mode, Modern Controls, Turn Speed, Frame Rate) in the same places on the second
+(`game/title_options.c`). Down past the last line or up past the first turns the page; a small triangle under the last
+line or over the first says there is another. A line not on the page shown is not drawn, nor pointed at.
 
 At 16:9 the title's picture had a black bar on its right, a piece of it flickering in about once a second: its right
 part was squeezed as the menus are. The game turns the picture's fill on around its three parts and off after the

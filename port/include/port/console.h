@@ -15,6 +15,8 @@ int port_console(void);
 typedef enum {
     PORT_TITLE_HUD_SIZE,    /* 1x, 1.5x, 2x: port_hud_size */
     PORT_TITLE_SCREEN_MODE, /* 4:3 or 16:9: the PC's Widescreen */
+    PORT_TITLE_CONTROLS,    /* Modern Controls, on or off: twin-stick and the shortcuts (port_twin_stick_setting), or the
+                               PS2's controls */
     PORT_TITLE_TURN_SPEED,  /* 1x to 3x: the PC's Stick Turn Speed, its enemies' attacks turning as much faster (Attack
                                Tracking's Auto) */
     PORT_TITLE_FRAME_RATE,  /* 30 or 60: the game's frames, or with pictures between them (--frame-rate) */

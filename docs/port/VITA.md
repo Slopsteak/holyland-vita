@@ -219,6 +219,14 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
   PS2's controls, with the game's own buttons (the shoulders step, the right stick looks). The
   d-pad walks and turns, shortcuts 1 to 4 do nothing, and the HUD shows neither the d-pad nor the Select box. Select is
   still the game's own shortcut.
+- **Gyro aiming** (the title's Settings, Gyro Aiming, on at first; `"controls": {"gyro_aim"}`; `port/platform/gyro.c`,
+  `Hands_GyroAim` in `game/hands.c`): while a weapon that shoots is drawn (a bow drawn back, a crossbow loaded: its
+  second step, Attack held), the console's turning turns the view too, one for one, as the mouse's turn is added in
+  Player_Move; it stops as Attack is let go. The camera's stick and Attack are under the right thumb. Left and right is
+  the turn about the world's up (against the accelerometer's gravity, smoothed), not the console's own axis, so it is
+  the same however far back the screen is tipped; up and down the turn about the console's x. Sorrow Mode turns it left
+  for right as it does the sticks. The sensor reads exactly 0 still (Sony's library corrects its drift). Off under a
+  pad script; `KF4_GYRO_TEST=1` has it on there too and writes each turn and the gravity to the log.
 - **Loading screen** (`port_loading_begin`/`_end` in `port/platform/console.c`, `loading_vblank` in `vita_gs.cpp`):
   while the game loads with nothing on the screen (the start, a save loaded or a new game begun, the way back to the
   title) the Idol of Sorrow (its menu model's picture, the statue's middle half) stands at the bottom right of the

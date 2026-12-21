@@ -88,6 +88,7 @@
 #include "port/data_dir.h"
 #include "port/disc_release.h"
 #include "port/twin_stick.h"
+#include "port/gyro.h"
 #include "port/walk_keys.h"
 #include "port/host.h"
 #include "port/platform.h"
@@ -342,6 +343,7 @@ static void read_controls(const cJSON *controls) {
                             read_bool(controls, "invert_y", 0));
     port_controls_set_mouse_lead(read_bool(controls, "instant_mouse_look", 0));
     port_twin_stick_set(read_bool(controls, "twin_stick", port_twin_stick_setting())); /* (the build's own: on for a Vita) */
+    port_gyro_aim_set(read_bool(controls, "gyro_aim", port_gyro_aim_setting()));
     port_twin_stick_set_view_speed((int)read_number(controls, "stick_turn_speed", PORT_TWIN_STICK_VIEW_SPEED_MIN,
                                                     PORT_TWIN_STICK_VIEW_SPEED_MIN, PORT_TWIN_STICK_VIEW_SPEED_MAX));
     port_right_stick_set_invert_x(read_bool(controls, "invert_stick_x", 0));
@@ -887,6 +889,7 @@ static void write_controls(cJSON *controls) {
     put(controls, "instant_mouse_look", cJSON_CreateBool(port_controls_mouse_lead()));
     put(controls, "twin_stick", cJSON_CreateBool(port_twin_stick_setting()));
     put(controls, "stick_turn_speed", cJSON_CreateNumber(port_twin_stick_view_speed()));
+    put(controls, "gyro_aim", cJSON_CreateBool(port_gyro_aim_setting()));
     put(controls, "invert_stick_x", cJSON_CreateBool(port_right_stick_invert_x()));
     put(controls, "invert_stick_y", cJSON_CreateBool(port_right_stick_invert_y()));
     put(controls, "instant_wasd_accel", cJSON_CreateBool(port_walk_keys_instant_setting()));

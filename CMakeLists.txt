@@ -170,6 +170,7 @@ add_library(kf4_port STATIC
     port/sdk/controls.c
     port/sdk/controller_layouts.c
     port/sdk/twin_stick.c
+    port/platform/gyro.c
     port/sdk/walk_keys.c
     port/sdk/libsdr.c
     port/platform/savestate.c
@@ -298,7 +299,7 @@ target_link_libraries(kf4_port PUBLIC Threads::Threads)
 if(KF4_VITA)
     target_sources(kf4_port PRIVATE port/platform/vita.c port/audio/vita_ngs.c port/platform/vita_savedata.c port/platform/vita_save_dialog.c
         port/platform/vita_card.c port/platform/vita_dialog.c port/platform/vita_movie.c)
-    target_link_libraries(kf4_port PUBLIC SceSysmem_stub SceKernelModulemgr_stub ScePower_stub SceAudio_stub SceCtrl_stub
+    target_link_libraries(kf4_port PUBLIC SceSysmem_stub SceKernelModulemgr_stub ScePower_stub SceAudio_stub SceCtrl_stub SceMotion_stub
                           SceTouch_stub SceNgsUser_stub SceSysmodule_stub SceAppUtil_stub SceRtc_stub
                           SceCommonDialog_stub SceAppMgr_stub SceGxm_stub SceDisplay_stub SceNpManager_stub SceAvPlayer_stub)
     # (vita.c's __wrap___sfp: the C library's table of open files, which its own build there does not lock)

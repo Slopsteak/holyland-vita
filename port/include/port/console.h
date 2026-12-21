@@ -19,6 +19,7 @@ typedef enum {
                                PS2's controls */
     PORT_TITLE_TURN_SPEED,  /* 1x to 3x: the PC's Stick Turn Speed, its enemies' attacks turning as much faster (Attack
                                Tracking's Auto) */
+    PORT_TITLE_GYRO,        /* Gyro Aiming, on or off: the console's turning aims a drawn bow (port_gyro_aim_setting) */
     PORT_TITLE_FRAME_RATE,  /* 30 or 60: the game's frames, or with pictures between them (--frame-rate) */
     PORT_TITLE_ROW_COUNT
 } PortTitleRow;

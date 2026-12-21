@@ -23,7 +23,9 @@
 #include "sound/sound.h"
 #include "ui/menu.h"
 #include "port/console.h"
+#include "port/gyro.h"
 #include "port/hands.h"
+#include "port/plus.h"
 #include "port/platform.h"
 #include "hands_cross.h"
 #include "hands_put.h"
@@ -192,6 +194,27 @@ static void weapon_put_in_hand(int weapon) {
 /* (KF4_TEST_WEAPON, game/cheats.c) */
 void Hands_PutWeaponInHand(int weapon) {
     weapon_put_in_hand(weapon);
+}
+
+/* Gyro aiming (port/include/port/gyro.h; Player_Move, after the mouse's turn): while a weapon that shoots is drawn (its
+   second step, Player_DrawBow, while Attack is held) in play, the console's turn; in Sorrow Mode turned left for right as
+   the sticks are */
+extern u16 pad_state[];
+extern u16 attack_button;
+
+int Hands_GyroAim(f32 *yaw, f32 *pitch) {
+    const int aiming = game_status.player_control != 0 && !game_status.paused &&
+                       !(game_status.update_hold_flags & 1) && player_state.weapon < WEAPONS &&
+                       weapon_defs[player_state.weapon].action_handler_index == 2 &&
+                       player_state.item_action_step == 1 && (pad_state[0] & attack_button) != 0;
+    float y, p;
+
+    if (!port_gyro_turn(aiming, &y, &p)) {
+        return 0;
+    }
+    *yaw = Plus_Sorrow() ? -y : y;
+    *pitch = p;
+    return 1;
 }
 
 static int spell_held(void) {

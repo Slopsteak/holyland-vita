@@ -6,6 +6,7 @@
 
 #include "cJSON.h"
 
+#include "port/gyro.h"
 #include "port/console.h"
 #include "port/host.h"
 #include "port/live_settings.h"
@@ -138,6 +139,7 @@ static const struct {
     [PORT_TITLE_SCREEN_MODE] = {"Screen Mode", screen_modes, screen_mode, set_screen_mode},
     [PORT_TITLE_CONTROLS] = {"Modern Controls", on_off, port_twin_stick_setting, port_twin_stick_set},
     [PORT_TITLE_TURN_SPEED] = {"Turn Speed", turn_speeds, port_twin_stick_view_speed, set_turn_speed},
+    [PORT_TITLE_GYRO] = {"Gyro Aiming", on_off, port_gyro_aim_setting, port_gyro_aim_set},
     [PORT_TITLE_FRAME_RATE] = {"Frame Rate", frame_rates, frame_rate, set_frame_rate},
 };
 

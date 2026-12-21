@@ -1,10 +1,13 @@
 // Texture uploads known by where they come from (known_uploads.h).
+#include "port/render.h"
 #include "known_uploads.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+
+__attribute__((weak)) int rd_heap_tight; // (port/include/port/render.h; in port/render/render.cpp too, for what links one)
 
 #ifdef __vita__
 // (port/include/port/platform.h's, a C header: where the disc's reads were written)
@@ -195,7 +198,9 @@ uint32_t KnownUploads::add(uint64_t key, std::span<const uint8_t> data) {
 
 // The least recently named blocks let go while the kept bytes are past the cap (never keep_key's, just named)
 void KnownUploads::let_go_past_cap(uint64_t keep_key) {
-    if (counts_.kept_bytes <= cap_ || by_place_.size() <= 1) {
+    // (8 MB at most while a Vita's heap is nearly full: port/include/port/render.h, rd_heap_tight)
+    const size_t cap = __atomic_load_n(&rd_heap_tight, __ATOMIC_RELAXED) ? std::min(cap_, size_t(8) << 20) : cap_;
+    if (counts_.kept_bytes <= cap || by_place_.size() <= 1) {
         return;
     }
     // (an eighth of the cap at once: the blocks are all looked through for it, which at each new block past the cap took
@@ -209,7 +214,7 @@ void KnownUploads::let_go_past_cap(uint64_t keep_key) {
     }
     std::sort(by_age.begin(), by_age.end());
     for (const auto &[named, key] : by_age) {
-        if (counts_.kept_bytes <= cap_ - cap_ / 8) {
+        if (counts_.kept_bytes <= cap - cap / 8) {
             break;
         }
         auto oldest = by_place_.find(key);

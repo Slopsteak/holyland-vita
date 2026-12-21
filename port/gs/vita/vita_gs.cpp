@@ -79,6 +79,8 @@ int SaveViews_Where(float *xzh); /* (game/save_views.c) */
 extern double port_hitch_disc_ms; /* (port/platform/disc.c) */
 }
 
+extern "C" int _newlib_heap_size_user; // (port/platform/vita.c)
+
 namespace {
 
 // What the DMA thread is at, for the sampler (port/stage.h; KF4_VITA_STAGES): the part until this is let go
@@ -408,6 +410,17 @@ void *gpu_block(SceKernelMemBlockType type, uint32_t size, uint32_t attributes) 
     int err = sceGxmMapMemory(base, size, SceGxmMemoryAttribFlags(attributes));
     if (err < 0) {
         fprintf(stderr, "[vita gs] a block of %u bytes not mapped (0x%08x)\n", size, unsigned(err));
+        return nullptr;
+    }
+    return base;
+}
+
+// main memory for the CPU alone, not the C heap's (nullptr: none)
+void *memory_block(const char *name, SceKernelMemBlockType type, uint32_t size) {
+    void *base = nullptr;
+    SceUID uid = sceKernelAllocMemBlock(name, type, (size + 4095) & ~4095u, nullptr);
+    if (uid < 0 || sceKernelGetMemBlockBase(uid, &base) < 0) {
+        fprintf(stderr, "[vita gs] no block of %u bytes for %s (0x%08x)\n", size, name, unsigned(uid));
         return nullptr;
     }
     return base;
@@ -1834,7 +1847,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0, heap_resets = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t self_products = 0, self_products_none = 0; // (add_primitive: the menus' brightness)
     uint64_t us_scene_gpu = 0, scene_gpu_n = 0; // (KF4_VITA_SCENE_TIME: the chip's time for the screens' scenes)
@@ -2259,7 +2272,7 @@ public:
         vblanks_++;
         flow.vblank.store(uint32_t(vblanks_), std::memory_order_relaxed);
         flow.note("vsync");
-        if (dialog_wanted.load(std::memory_order_acquire) || dialog_backdrop_ != nullptr) {
+        if (dialog_wanted.load(std::memory_order_acquire) || dialog_open_) {
             if (dialog_vblank()) {
                 return;
             }
@@ -2560,10 +2573,11 @@ public:
                 double(c.us_arena_waits) / 1000.0, (unsigned long long)c.between_arena_waits);
         fprintf(out,
                 "[stats] vita gs kept: %llu meshes (%.1f MB, %llu refused), %llu textures (%.1f MB), %llu palettes, "
-                "%llu times all let go (%llu of them with the open scene ended for it); %u pixel programs\n",
+                "%llu times all let go (%llu of them with the open scene ended for it, %llu for the C heap); %u pixel programs\n",
                 (unsigned long long)c.meshes, double(c.mesh_bytes) / 1048576.0, (unsigned long long)c.meshes_refused,
                 (unsigned long long)c.textures, double(c.texture_bytes) / 1048576.0, (unsigned long long)c.palettes,
-                (unsigned long long)c.resets, (unsigned long long)c.resets_forced, unsigned(fragment_programs_.size()));
+                (unsigned long long)c.resets, (unsigned long long)c.resets_forced, (unsigned long long)c.heap_resets,
+                unsigned(fragment_programs_.size()));
         fprintf(out,
                 "[stats] vita gs not drawn: %llu that read a frame as a texture, %llu with no texture to read, %llu that never pass, %llu into other targets, "
                 "%llu native draws lost, %llu points and lines, %llu uploads into a frame that are not its own pictures, %llu with no pixel program; "
@@ -4866,10 +4880,36 @@ private:
         }
     }
 
+    // The heap's valve (2026-12-21). The C heap (100 MB: port/platform/vita.c) holds the game's meshes (port/render),
+    // the copies of the upload blocks, the texture store and the renderer's own tables, each kept within a limit of its
+    // own, which together are more than the heap: after 35 minutes of play, or 16 maps loaded one after another, it ran
+    // out (the save's dialog never came; an allocation failed). Every 64 scenes: past 65 MB used the meshes and the
+    // copies keep less (rd_heap_tight); past 78 all the renderer keeps is let go between two scenes, as when the
+    // chip's memory for models is full, at most once in 300 scenes. (A map's load brings 10 MB at once: past 80 and 90
+    // the survey of every map still ran it out.)
+    void heap_valve() {
+        const size_t used = mallinfo().uordblks, size = size_t(_newlib_heap_size_user);
+        const int tight = used > size / 100 * 65;
+        if (tight != __atomic_load_n(&rd_heap_tight, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&rd_heap_tight, tight, __ATOMIC_RELAXED);
+            fprintf(stderr, "[vita gs] the C heap %s: %u KB used\n", tight ? "nearly full, its stores keep less" : "has room again",
+                    unsigned(used >> 10));
+        }
+        if (used > size / 100 * 78 && counts_.scenes - last_heap_reset_ >= 300 && !reset_wanted_) {
+            fprintf(stderr, "[vita gs] the C heap %u KB used: all the renderer keeps let go\n", unsigned(used >> 10));
+            last_heap_reset_ = counts_.scenes;
+            reset_wanted_ = true;
+            counts_.heap_resets++;
+        }
+    }
+
     // (a scene begun: counted, and the developers' lines about the scenes so far)
     void begin_scene_rest() {
         counts_.scenes++;
         port_vita_scenes++;
+        if (counts_.scenes % 64 == 0) {
+            heap_valve();
+        }
         static const uint64_t memory_every = getenv("KF4_VITA_GS_MEMORY") ? strtoull(getenv("KF4_VITA_GS_MEMORY"), nullptr, 0) : 0;
         if (memory_every && counts_.scenes % memory_every == 0) {
             print_memory("now");
@@ -5331,19 +5371,21 @@ private:
     // game is stopped while it is up, its thread calling sceGsSyncV, so each vblank the picture that was on the screen
     // as it opened is copied into a buffer not on the screen, the system draws its dialog over it
     // (sceCommonDialogUpdate) and that buffer is put on the screen. False when the dialog has gone (the game's frames
-    // go on), the copy let go.
+    // go on). The copy and the dialog's depth are main memory of their own, kept for the next dialog: from the C heap,
+    // full after a long play and in pieces, the 2 MB were not found and the dialog never came (2026-12-21). Without
+    // them, the dialog is drawn over black.
     bool dialog_vblank() {
         constexpr uint32_t BYTES = SCREEN_STRIDE * SCREEN_H * 4;
         if (!dialog_wanted.load(std::memory_order_acquire)) {
             sceGxmDisplayQueueFinish();
-            free(dialog_backdrop_);
-            dialog_backdrop_ = nullptr;
+            dialog_open_ = false;
             return false;
         }
         if (shown_ < 0 || shown_ >= SCREENS) {
             return false;
         }
-        if (dialog_backdrop_ == nullptr) {
+        if (!dialog_open_) {
+            dialog_open_ = true;
             flush_prims();
             if (open_ >= 0) {
                 end_scene();
@@ -5355,14 +5397,14 @@ private:
                                           ((SCREEN_W + 31) & ~31u) * ((SCREEN_H + 31) & ~31u) * 4,
                                           SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
             }
-            dialog_backdrop_ = static_cast<uint8_t *>(memalign(64, BYTES));
-            if (dialog_backdrop_ == nullptr || dialog_depth_ == nullptr) {
-                fprintf(stderr, "[vita gs] no memory for a dialog's pictures\n");
-                free(dialog_backdrop_);
-                dialog_backdrop_ = nullptr;
-                return false;
+            if (dialog_backdrop_ == nullptr) {
+                dialog_backdrop_ = static_cast<uint8_t *>(memory_block("kf4_dialog", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, BYTES));
             }
-            if (screens_[shown_].size != 0) { // (drawn at a smaller size: the dialog is over the whole size's)
+            if (dialog_backdrop_ == nullptr || dialog_depth_ == nullptr) {
+                fprintf(stderr, "[vita gs] no memory for a dialog's picture: drawn over black\n");
+            }
+            if (dialog_backdrop_ == nullptr) {
+            } else if (screens_[shown_].size != 0) { // (drawn at a smaller size: the dialog is over the whole size's)
                 upscale(screens_[shown_].pixels, screens_[shown_].size, reinterpret_cast<uint32_t *>(dialog_backdrop_), SCREEN_STRIDE);
             } else {
                 memcpy(dialog_backdrop_, screens_[shown_].pixels, BYTES);
@@ -5388,7 +5430,11 @@ private:
             }
             free(copy);
         }
-        sceDmacMemcpy(sc.pixels, dialog_backdrop_, BYTES);
+        if (dialog_backdrop_ != nullptr) {
+            sceDmacMemcpy(sc.pixels, dialog_backdrop_, BYTES);
+        } else {
+            sceDmacMemset(sc.pixels, 0, BYTES);
+        }
         SceCommonDialogUpdateParam update;
         memset(&update, 0, sizeof(update));
         update.renderTarget.colorFormat = SCE_GXM_COLOR_FORMAT_A8B8G8R8;
@@ -9310,6 +9356,8 @@ private:
     Bound idol_;                               // the loading screen's picture (loading_vblank)
     bool idol_ready_ = false, idol_tried_ = false, idol_drawn_ = false;
     uint8_t *dialog_backdrop_ = nullptr; // (dialog_vblank: the picture under a system dialog)
+    bool dialog_open_ = false;
+    uint64_t last_heap_reset_ = 0; // (heap_valve)
     void *dialog_depth_ = nullptr;
     uint64_t last_vsync_us_ = 0, last_loading_us_ = 0;
     int edges_ = 0; // the brightness of the lines down the picture's sides, 0 to 128 (none)

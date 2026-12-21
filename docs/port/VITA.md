@@ -252,6 +252,9 @@ ui/trade.c's `SaveScreen_UpdateCardSelect` and ui/menu_screens.c's `Menu_UpdateC
   into the buffer that is not, the system draws its dialog there (`sceCommonDialogUpdate`) and that buffer goes on
   the screen (`dialog_vblank`, `vita_gs_dialog`). `KF4_VITA_DIALOG_SHOT=N` (a test) writes its picture after N
   vblanks to `dialog.raw` in the data folder (1024 pixels across).
+- That picture's 2 MB are a memory block of their own (`kf4_dialog`), made once and kept, not the C heap's: after 35
+  minutes of play the heap was 90 of its 100 MB and in pieces, the 2 MB could not be found, and the game waited on a
+  dialog that never came (2026-12-20). Should even the block fail, the dialog is drawn over black.
 - A slot's words are UTF-8 (the SDK's header has them as 16-bit characters): the builds before wrote them as 16-bit
   characters, which the list showed as their first letter; a start describes those slots again (their date then
   the start's). A slot with no save in it is not listed.
@@ -994,6 +997,14 @@ same frame, over half of it textures: the game sets a neighbour up only when the
 were made again every frame, each time in new memory (6354 made in a run, against 326). There are eight places now
 (`skin_list_of`). It was there before the models were made ahead, for anyone unlucky in the same way. What does not fit the
 24 MB of video memory goes to 12 MB of main memory, which the C heap gave (100 MB now; 63 are the most seen used).
+
+**The C heap ran out** (2026-12-20) after those 12 MB were taken from it: its stores' own limits (the game's meshes 20
+MB, the copies of known uploads 20, the textures about 20, the renderer's tables) add up past it after enough maps, and
+a map's load brings 10 MB at once. A survey of every map ran it out after 16; a player's game reached 90 MB in 35
+minutes. `heap_valve` (vita_gs.cpp) looks every 64 scenes: past 65% used, the meshes keep at most 12 MB and are let go
+sooner, and the copies 8 (`rd_heap_tight`); past 78%, all the renderer keeps is let go between two scenes, as when the
+models' memory is full, at most once in 300 scenes. The survey of 40 maps then went to at most 75 MB, with two of
+those let-gos. About 11 MB the memory report does not name grow over the maps and are still to be found.
 
 ### What a load is, and why the game's files are not converted ahead (2026-12-20)
 

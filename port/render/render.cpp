@@ -24,6 +24,7 @@ extern "C" {
 }
 
 RdStats rd_stats;
+__attribute__((weak)) int rd_heap_tight; // (in port/gs/shared/known_uploads.cpp too, for what links one)
 
 namespace {
 
@@ -1249,7 +1250,7 @@ extern "C" uint64_t rd_begin_frame(void) {
         // (a Vita's heap is 100 MB for everything: past 8 MB of meshes, as after a change of map, only the last 96
         // frames' stay. A part's list then asks the cache again within 40 frames, so a mesh in use is never that old. On
         // 2026-12-13 twelve maps loaded one after another held 25 MB of them, and the heap ran out.)
-        const bool tight = rd_stats.mesh_bytes > (8u << 20);
+        const bool tight = rd_stats.mesh_bytes > (8u << 20) || __atomic_load_n(&rd_heap_tight, __ATOMIC_RELAXED);
         const uint64_t keep_frames = tight ? 96 : 600;
         if (tight && list_asks != 32) {
             // (until now a part's list asked the cache for its meshes every 200 frames, with 8 for its turn: one
@@ -1289,7 +1290,10 @@ extern "C" uint64_t rd_begin_frame(void) {
 }
 
 extern "C" int rd_meshes_keep(const RdMesh *meshes, uint32_t count, uint32_t frames) {
-    if (rd_stats.mesh_bytes > (20u << 20)) { // (counted every 64 frames: rd_begin_frame)
+    // (counted every 64 frames: rd_begin_frame. A map's own made ready ahead are kept up to 12 MB, and not while the heap
+    // is nearly full: with 20, the copies of the upload blocks and the texture store, 16 maps loaded one after another
+    // ran a Vita's heap out, 2026-12-21)
+    if (rd_stats.mesh_bytes > (12u << 20) || __atomic_load_n(&rd_heap_tight, __ATOMIC_RELAXED)) {
         return 0;
     }
     for (uint32_t i = 0; i < count; i++) {

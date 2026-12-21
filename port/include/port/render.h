@@ -263,6 +263,10 @@ typedef struct {
 } RdStats;
 extern RdStats rd_stats;
 
+/* 1 while a Vita's C heap is nearly full (set by its renderer, port/gs/vita/vita_gs.cpp, "The heap's valve"): the stores
+   on it keep less (the meshes here, the upload blocks' copies). 0 on other hosts. Read with __atomic_load_n. */
+extern int rd_heap_tight;
+
 /* KF4_ND_DUMP=FILE (debug only): the core writes what it is handed to FILE (render.cpp, "KF4_ND_DUMP";
    tools/nd_measure.py reads it); rd_dump_note adds a line of the caller's. Both nothing when it is unset. */
 int rd_dump_enabled(void);

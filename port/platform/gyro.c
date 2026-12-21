@@ -22,7 +22,7 @@ void port_gyro_aim_set(int on) {
 
 #ifdef __vita__
 /* The sensor's angular velocity (rad/s, about the console's own axes: x to the right, y up the screen, z out of it
-   toward the player; turning the console left is +y, tilting its top back +x), taken once a game frame over the time
+   toward the player; turning the console left is +y, tilting its top back +x; that tilt looks down), taken once a game frame over the time
    since the frame before. Sampling starts at the first frame in play: the sensor runs all the while. */
 static int started;     /* 1 sampling, -1 it could not start */
 static uint64_t last_us; /* the reading of the frame before, while aiming (0: none) */
@@ -85,7 +85,7 @@ int port_gyro_turn(int on, float *yaw, float *pitch) {
         length = sqrt(up_y * up_y + up_z * up_z);
         turn = length > 0.3 ? (w.y * up_y + w.z * up_z) / length : w.y;
         *yaw = (float)(-turn * seconds);
-        *pitch = (float)(-w.x * seconds);
+        *pitch = (float)(w.x * seconds); /* (tilting the top back looks down: the player's choice, 2026-12-20) */
     }
     if (test) {
         fprintf(stderr, "[gyro] %.1f ms: yaw %+.5f pitch %+.5f (rad/s %+.4f %+.4f %+.4f; g %+.3f %+.3f %+.3f)\n", seconds * 1000.0, *yaw, *pitch,

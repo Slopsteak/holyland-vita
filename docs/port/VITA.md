@@ -224,7 +224,8 @@ A start from the home screen with no `args.txt` plays the game: the title, sound
   second step, Attack held), the console's turning turns the view too, one for one, as the mouse's turn is added in
   Player_Move; it stops as Attack is let go. The camera's stick and Attack are under the right thumb. Left and right is
   the turn about the world's up (against the accelerometer's gravity, smoothed), not the console's own axis, so it is
-  the same however far back the screen is tipped; up and down the turn about the console's x. Sorrow Mode turns it left
+  the same however far back the screen is tipped; up and down the turn about the console's x, its top tipped back
+  looking down (as a flight stick does: the player's choice). Sorrow Mode turns it left
   for right as it does the sticks. The sensor reads exactly 0 still (Sony's library corrects its drift). Off under a
   pad script; `KF4_GYRO_TEST=1` has it on there too and writes each turn and the gravity to the log.
 - **Loading screen** (`port_loading_begin`/`_end` in `port/platform/console.c`, `loading_vblank` in `vita_gs.cpp`):

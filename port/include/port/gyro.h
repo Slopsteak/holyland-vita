@@ -13,7 +13,7 @@ int port_gyro_aim_setting(void);
 void port_gyro_aim_set(int on);
 
 /* Once a game frame, aiming or not (on): while on, the console's turn since the frame before as the game's yaw (turning
-   right) and pitch (looking down), in radians, 1 when there is one; while not, none, and the frame before forgotten, so
+   right) and pitch (looking down: the console's top tipped back), in radians, 1 when there is one; while not, none, and the frame before forgotten, so
    an aim's first frame turns nothing */
 int port_gyro_turn(int on, float *yaw, float *pitch);
 

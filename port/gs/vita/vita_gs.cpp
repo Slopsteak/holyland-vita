@@ -152,6 +152,9 @@ enum : uint32_t {
                     // with T_MOVE_SKIN): the uniforms just set are for this frame's camera
 };
 constexpr uint32_t T_MOVE_SKIN = 1u << 8, T_MOVE_FAR = 1u << 9, T_MOVE_CUT = 1u << 10;
+// (T_MOVE_HELD: the matrices are the picture's already, not moved by the camera: the arm's, half way from its place in
+// the frame before, before the eye; arm_between)
+constexpr uint32_t T_MOVE_HELD = 1u << 11;
 constexpr uint32_t TEXTURE_WORDS = (sizeof(SceGxmTexture) + 3) / 4;
 
 // A camera of the frame (RdDraw::camera's index), and how the vertex matrices made with it move
@@ -229,6 +232,124 @@ inline void moved(const float *move, const float *vm, float *out) {
         sum = vaddq_f32(sum, vmulq_lane_f32(m3, vget_high_f32(v), 1));
         vst1q_f32(&out[col * 4], sum);
     }
+}
+
+// A model's matrix (VU layout) split: its linear part a turn r (r[row][col], proper) by the rest s (r's transpose times
+// it), as part_moves.cpp's split
+bool split_turn(const float *m, double r[3][3], double s[3][3]) {
+    double c[3][3];
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) {
+            c[j][i] = m[j * 4 + i];
+        }
+    }
+    const double n0 = sqrt(c[0][0] * c[0][0] + c[0][1] * c[0][1] + c[0][2] * c[0][2]);
+    if (!(n0 > 1e-9) || !std::isfinite(n0)) {
+        return false;
+    }
+    const double r0[3] = {c[0][0] / n0, c[0][1] / n0, c[0][2] / n0};
+    const double d = r0[0] * c[1][0] + r0[1] * c[1][1] + r0[2] * c[1][2];
+    const double u[3] = {c[1][0] - d * r0[0], c[1][1] - d * r0[1], c[1][2] - d * r0[2]};
+    const double n1 = sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+    if (!(n1 > 1e-9 * n0) || !std::isfinite(n1)) {
+        return false;
+    }
+    const double r1[3] = {u[0] / n1, u[1] / n1, u[2] / n1};
+    const double r2[3] = {r0[1] * r1[2] - r0[2] * r1[1], r0[2] * r1[0] - r0[0] * r1[2], r0[0] * r1[1] - r0[1] * r1[0]};
+    const double *rc[3] = {r0, r1, r2};
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            r[i][j] = rc[j][i];
+            s[i][j] = rc[i][0] * c[j][0] + rc[i][1] * c[j][1] + rc[i][2] * c[j][2];
+        }
+    }
+    return true;
+}
+
+// A turn's quaternion (w, x, y, z), and back
+void quaternion_of(const double r[3][3], double q[4]) {
+    const double tr = r[0][0] + r[1][1] + r[2][2];
+    if (tr > 0.0) {
+        const double t = sqrt(tr + 1.0) * 2.0;
+        q[0] = t / 4.0, q[1] = (r[2][1] - r[1][2]) / t, q[2] = (r[0][2] - r[2][0]) / t, q[3] = (r[1][0] - r[0][1]) / t;
+    } else if (r[0][0] > r[1][1] && r[0][0] > r[2][2]) {
+        const double t = sqrt(1.0 + r[0][0] - r[1][1] - r[2][2]) * 2.0;
+        q[0] = (r[2][1] - r[1][2]) / t, q[1] = t / 4.0, q[2] = (r[0][1] + r[1][0]) / t, q[3] = (r[0][2] + r[2][0]) / t;
+    } else if (r[1][1] > r[2][2]) {
+        const double t = sqrt(1.0 + r[1][1] - r[0][0] - r[2][2]) * 2.0;
+        q[0] = (r[0][2] - r[2][0]) / t, q[1] = (r[0][1] + r[1][0]) / t, q[2] = t / 4.0, q[3] = (r[1][2] + r[2][1]) / t;
+    } else {
+        const double t = sqrt(1.0 + r[2][2] - r[0][0] - r[1][1]) * 2.0;
+        q[0] = (r[1][0] - r[0][1]) / t, q[1] = (r[0][2] + r[2][0]) / t, q[2] = (r[1][2] + r[2][1]) / t, q[3] = t / 4.0;
+    }
+}
+
+void turn_of(const double q[4], double r[3][3]) {
+    const double w = q[0], x = q[1], y = q[2], z = q[3];
+    r[0][0] = 1 - 2 * (y * y + z * z), r[0][1] = 2 * (x * y - w * z), r[0][2] = 2 * (x * z + w * y);
+    r[1][0] = 2 * (x * y + w * z), r[1][1] = 1 - 2 * (x * x + z * z), r[1][2] = 2 * (y * z - w * x);
+    r[2][0] = 2 * (x * z - w * y), r[2][1] = 2 * (y * z + w * x), r[2][2] = 1 - 2 * (x * x + y * y);
+}
+
+// A model's matrix t of the way from a to b: its turn the shorter way round, the rest of its linear part (its scale)
+// and its place straight. False when they are too far apart to be a move (more than a half turn, or a jump).
+bool model_between(const float *a, const float *b, double t, float *out) {
+    double ra[3][3], sa[3][3], rb[3][3], sb[3][3], qa[4], qb[4], q[4], r[3][3];
+    if (!split_turn(a, ra, sa) || !split_turn(b, rb, sb)) {
+        return false;
+    }
+    const double dx = b[12] - a[12], dy = b[13] - a[13], dz = b[14] - a[14];
+    if (!(dx * dx + dy * dy + dz * dz < 400.0 * 400.0)) {
+        return false;
+    }
+    quaternion_of(ra, qa);
+    quaternion_of(rb, qb);
+    double dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+    if (dot < 0.0) {
+        dot = -dot;
+        for (double &v : qb) {
+            v = -v;
+        }
+    }
+    if (dot < 0.0) {
+        return false;
+    }
+    double wa = 1.0 - t, wb = t;
+    if (dot < 0.9995) {
+        const double angle = acos(dot), sine = sin(angle);
+        if (angle > 1.6) {
+            return false; // (more than 90 degrees in a frame's time: a jump)
+        }
+        wa = sin((1.0 - t) * angle) / sine;
+        wb = sin(t * angle) / sine;
+    }
+    double n = 0.0;
+    for (int i = 0; i < 4; i++) {
+        q[i] = wa * qa[i] + wb * qb[i];
+        n += q[i] * q[i];
+    }
+    n = sqrt(n);
+    if (!(n > 1e-9)) {
+        return false;
+    }
+    for (double &v : q) {
+        v /= n;
+    }
+    turn_of(q, r);
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) {
+            double sum = 0.0;
+            for (int k = 0; k < 3; k++) {
+                sum += r[i][k] * (sa[k][j] + (sb[k][j] - sa[k][j]) * t);
+            }
+            out[j * 4 + i] = float(sum);
+        }
+        out[j * 4 + 3] = a[j * 4 + 3] + (b[j * 4 + 3] - a[j * 4 + 3]) * float(t);
+    }
+    for (int i = 12; i < 16; i++) {
+        out[i] = a[i] + (b[i] - a[i]) * float(t);
+    }
+    return true;
 }
 
 // A camera's world to view as interp_camera.h has it, and whether it is a turn and a move (not a mirror's)
@@ -1860,7 +1981,7 @@ struct Counts {
     uint64_t lists_merged = 0, merged_bytes = 0, merged_runs = 0, merged_blocks = 0;
     uint64_t setups_kept = 0, setups_made = 0, lists_kept = 0, lists_made = 0, lists_culled = 0;
     uint64_t us_native = 0, us_prims = 0, us_scene = 0, us_uploads = 0, us_setup = 0;
-    uint64_t between_drawn = 0, between_shown = 0, between_bad = 0, between_cuts = 0, between_words = 0, us_between = 0;
+    uint64_t between_drawn = 0, between_shown = 0, between_bad = 0, between_cuts = 0, between_words = 0, us_between = 0, between_arm = 0;
     uint64_t between_slow = 0, between_slow_windows = 0, between_rests = 0;
     uint64_t blended_runs[5] = {}, blended_tris[5] = {};
     uint64_t us_hashed = 0, bytes_hashed = 0, uploads_hashed = 0, us_copied = 0, bytes_copied = 0;
@@ -2502,10 +2623,10 @@ public:
             fprintf(out,
                     "[stats] vita gs pictures between: %llu drawn (%.2f ms and %.0f KB of kept draws each), %llu shown; frames "
                     "without one for a camera that jumped %llu, for something that cannot be drawn again %llu; %llu meshes "
-                    "drawn for the frame before's camera alone\n",
+                    "drawn for the frame before's camera alone; %llu draws of the arm half way\n",
                     (unsigned long long)c.between_drawn, double(c.us_between) / 1000.0 / n, double(c.between_words) * 4.0 / 1024.0 / n,
                     (unsigned long long)c.between_shown, (unsigned long long)c.between_cuts, (unsigned long long)c.between_bad,
-                    (unsigned long long)c.between_widened);
+                    (unsigned long long)c.between_widened, (unsigned long long)c.between_arm);
             fprintf(out,
                     "[stats] vita gs pictures between, the chip's time (KF4_VITA_GPU_TIME=1): %.2f ms for a picture between, "
                     "%.2f ms left of the frame's own scenes when it was whole; scenes begun in a buffer on the screen with the "
@@ -6363,14 +6484,15 @@ private:
         }
     }
     // The uniforms just set hold vertex matrices made with a camera that moves: what a picture needs to make its own
+    // (held: the matrices are the picture's already, the arm's: arm_between)
     void tape_move(const VertexProgram &program, uint32_t camera, const Setup &s, const float *vm0, const float *vm1, bool far,
-                   bool cut) {
+                   bool cut, bool held = false) {
         if (!tape_open_ || tape_pause_) {
             return;
         }
         const size_t at = tape_.size(), matrices = vm1 ? 2 : 1;
         tape_.resize(at + 8 + 16 * matrices);
-        tape_[at] = T_MOVE | (vm1 ? T_MOVE_SKIN : 0) | (far ? T_MOVE_FAR : 0) | (cut ? T_MOVE_CUT : 0);
+        tape_[at] = T_MOVE | (vm1 ? T_MOVE_SKIN : 0) | (far ? T_MOVE_FAR : 0) | (cut ? T_MOVE_CUT : 0) | (held ? T_MOVE_HELD : 0);
         tape_[at + 1] = uint32_t(uintptr_t(&program));
         tape_[at + 2] = camera;
         const float placed[5] = {s.gw, s.gh, s.ofx, s.ofy, s.zmax};
@@ -6384,7 +6506,63 @@ private:
         } else if (tape_serial_ != cams_serial_) {
             tape_bad_ = true; // (two of the game's frames in one tape)
         }
-        tape_moves_++;
+        tape_moves_ += !held; // (the arm's moves alone make no picture between: nothing else would move in it)
+    }
+
+    // The arm and what it holds (drawn before the eye, camera mode 2) with pictures between: its places in the frame,
+    // and the frame before's. A picture between moves the world's models by the camera half way back to the frame
+    // before's, and these not at all: the arm, the weapon and the drawn arrow kept their place on the screen for the
+    // picture and the frame after it, and moved only every other picture over a world moving with each, a judder while
+    // walking with a weapon swung or a bow drawn. They are drawn half way between their two places instead.
+    struct ArmPlace {
+        uint32_t key[5]; // RdDraw's kind and id, and which of the draws of those it is in the frame
+        float model[2][16];
+        float ws[16]; // its camera's world to screen
+    };
+    std::vector<ArmPlace> arm_now_, arm_before_;
+
+    // A draw of camera mode 2 met (sets: 1, or 2 for program 0x280's parent): kept for the next frame; true, `out` the
+    // picture between's vertex matrices, when it was drawn in the frame before too, and elsewhere
+    bool arm_between(const RdDraw &d, const RdCamera &cam, int sets, float out[2][16]) {
+        ArmPlace p;
+        p.key[0] = d.kind;
+        p.key[1] = d.id[0];
+        p.key[2] = d.id[1];
+        p.key[3] = d.id[2];
+        p.key[4] = 0;
+        for (const ArmPlace &a : arm_now_) {
+            p.key[4] += memcmp(a.key, p.key, 4 * sizeof(uint32_t)) == 0;
+        }
+        memcpy(p.model[0], &d.model[0][0], 64);
+        memcpy(p.model[1], &d.parent[0][0], 64);
+        memcpy(p.ws, &cam.world_screen[0][0], 64);
+        if (arm_now_.size() < 256) {
+            arm_now_.push_back(p);
+        }
+        if (!prev_cams_ok_ || cams_cut_) {
+            return false;
+        }
+        for (const ArmPlace &a : arm_before_) {
+            if (memcmp(a.key, p.key, sizeof(p.key)) != 0) {
+                continue;
+            }
+            if (memcmp(a.ws, p.ws, 64) != 0 || memcmp(a.model, p.model, 64 * sets) == 0) {
+                return false; // (another view, as the menus' or a wider one: or it has not moved)
+            }
+            for (int k = 0; k < sets; k++) {
+                float m[16];
+                if (model_between(a.model[k], p.model[k], 0.5, m)) {
+                    moved(p.ws, m, out[k]);
+                } else if (k == 0) {
+                    return false;
+                } else {
+                    moved(p.ws, p.model[k], out[k]); // (a parent's slot of no matrix, never read)
+                }
+            }
+            counts_.between_arm++;
+            return true;
+        }
+        return false;
     }
     // Draws that are the frame's alone: not kept. The scene's state is no longer what the tape last had, so after
     // them every part of it is set again.
@@ -6420,6 +6598,8 @@ private:
         if (serial != cams_serial_) { // (the game's next frame)
             prev_cams_.swap(tape_cams_);
             tape_cams_.clear();
+            arm_before_.swap(arm_now_);
+            arm_now_.clear();
             prev_cams_ok_ = serial == ((cams_serial_ + 1) & 0xFFFFFF);
             cams_serial_ = serial;
             cams_cut_ = false;
@@ -6593,7 +6773,11 @@ private:
                 const float *placed = reinterpret_cast<const float *>(w + 3);
                 float vm[2][16], rows[8][4], cut[2][4];
                 for (int k = 0; k < (skin ? 2 : 1); k++) {
-                    moved(c.at, reinterpret_cast<const float *>(w + 8 + 16 * k), vm[k]);
+                    if (*w & T_MOVE_HELD) {
+                        memcpy(vm[k], w + 8 + 16 * k, 64);
+                    } else {
+                        moved(c.at, reinterpret_cast<const float *>(w + 8 + 16 * k), vm[k]);
+                    }
                     rows_of(vm[k], placed, (*w & T_MOVE_FAR) != 0, &rows[k * 4]);
                     for (int col = 0; col < 4; col++) {
                         const float *v = &vm[k][col * 4];
@@ -7763,6 +7947,8 @@ private:
         // Out of this camera's view. With pictures between, of the frame before's camera's too: what only that one
         // sees is drawn (outside the picture), since the picture between the two frames sees some of it.
         const bool widen = tc && tc->moves && !cams_cut_ && tape_live_;
+        float vm_arm[2][16];
+        const bool arm = tc && tc->cam.mode == 2 && arm_between(d, cam, 1, vm_arm) && tape_live_;
         float vm_before[16];
         bool before_made = false;
         auto outside = [&](const float *box, float w) {
@@ -7882,6 +8068,8 @@ private:
                 set(buffer, program.cut, 4, cut[0]);
                 if (widen) {
                     tape_move(program, d.camera, s, vm, nullptr, d.program == 0 && (d.flags & RD_DRAW_FAR_Z), mirror);
+                } else if (arm) {
+                    tape_move(program, d.camera, s, vm_arm[0], nullptr, false, false, true);
                 }
                 placed[0] = s.zmax;
                 placed[1] = s.ofx;
@@ -9066,6 +9254,8 @@ private:
         ViewPlanes planes[2], planes_before[2];
         // (out of view, as draw_native's `outside`: of the frame before's camera's too with pictures between)
         const bool widen = tc && tc->moves && !cams_cut_ && tape_live_;
+        float vm_arm[2][16];
+        const bool arm = tc && tc->cam.mode == 2 && arm_between(d, cam, 2, vm_arm) && tape_live_;
         float vm_before[2][16];
         bool before_made = false;
         auto outside = [&](uint32_t sets, const float (*box)[6], float w) {
@@ -9120,6 +9310,8 @@ private:
             set(buffer, program.cut, 8, &cut[0][0]);
             if (widen) {
                 tape_move(program, d.camera, s, vm[0], vm[1], false, mirror);
+            } else if (arm) {
+                tape_move(program, d.camera, s, vm_arm[0], vm_arm[1], false, false, true);
             }
             counts_.vertex_uniforms++;
         };

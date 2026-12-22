@@ -14,6 +14,53 @@
 #include "port/settings.h"
 #include "port/twin_stick.h"
 
+/* ---- The battery ---- */
+#ifdef __vita__
+#include <psp2/power.h>
+#endif
+
+static int battery_percent = -1, battery_low, battery_plugged;
+static unsigned long long battery_read_at; /* the vblank it was last read, +1 (0: never) */
+
+static void read_battery(void) {
+    const unsigned long long now = port_vblank_count() + 1;
+    const char *test = getenv("KF4_BATTERY_TEST");
+
+    if (battery_read_at != 0 && now - battery_read_at < 60) {
+        return;
+    }
+    battery_read_at = now;
+    if (test != NULL) {
+        battery_percent = atoi(test);
+        battery_plugged = getenv("KF4_BATTERY_PLUGGED") != NULL;
+        battery_low = battery_percent < 10 && !battery_plugged;
+        return;
+    }
+#ifdef __vita__
+    battery_percent = scePowerGetBatteryLifePercent();
+    if (battery_percent < 0 || battery_percent > 100) {
+        battery_percent = -1;
+    }
+    battery_plugged = scePowerIsPowerOnline() || scePowerIsBatteryCharging();
+    battery_low = scePowerIsLowBattery() && !battery_plugged;
+#endif
+}
+
+int port_battery_percent(void) {
+    read_battery();
+    return battery_percent;
+}
+
+int port_battery_plugged(void) {
+    read_battery();
+    return battery_plugged;
+}
+
+int port_battery_low(void) {
+    read_battery();
+    return battery_low;
+}
+
 int port_console(void) {
     static int console = -1;
 

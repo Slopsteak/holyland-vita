@@ -24,6 +24,14 @@ typedef enum {
     PORT_TITLE_ROW_COUNT
 } PortTitleRow;
 
+/* The battery (scePowerGetBatteryLifePercent, scePowerIsLowBattery, read at most once a second): its charge, 0 to 100 (-1:
+   none known, as a machine with none); 1 while it is plugged in (scePowerIsPowerOnline) or charging; and 1 while the
+   system says it is low and it is not plugged in. KF4_BATTERY_TEST=N says N percent (low under 10), and with
+   KF4_BATTERY_PLUGGED plugged in, for tests. */
+int port_battery_percent(void);
+int port_battery_plugged(void);
+int port_battery_low(void);
+
 const char *port_title_row_name(PortTitleRow row);
 const char *port_title_row_value(PortTitleRow row);
 /* by the player: the value `by` places on (1 or -1), in force at once and kept in settings.json */

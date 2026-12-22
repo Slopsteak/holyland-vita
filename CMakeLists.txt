@@ -497,7 +497,7 @@ target_sources(game_data PRIVATE game/hands.c game/hands_cross.c game/hands_put.
 target_sources(game_data PRIVATE game/recollection_scroll.c)
 target_sources(game_data PRIVATE game/menu_sounds.c)
 # the Extras page of the System menu (port/include/port/extras.h; ui.patch, player.patch)
-target_sources(game_data PRIVATE game/extras.c game/menu_page.c game/key_page.c game/console_controls.c game/shortcuts_hud.c)
+target_sources(game_data PRIVATE game/extras.c game/menu_page.c game/key_page.c game/console_controls.c game/shortcuts_hud.c game/battery_hud.c)
 # a console's rows of the title screen's Settings, and the HUD's size (port/include/port/console.h; ui.patch)
 target_sources(game_data PRIVATE game/title_options.c game/title_import.c game/hud_size.c)
 # King's Field - The Ancient City+: New Game Plus, Sorrow Mode, Myu's Ring (port/include/port/plus.h; docs/port/PLUS.md)

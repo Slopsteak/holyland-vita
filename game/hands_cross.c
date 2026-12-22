@@ -386,6 +386,8 @@ static void draw_count(HudPacket *g, int count, float alpha) {
      CARD_COUNT * (HUD_QUADWORDS_IMAGE + 2 + HUD_QUADWORDS_TEXELS) + HUD_QUADWORDS_USE +       \
      HUD_QUADWORDS_TEXT(COUNT_DIGITS))
 
+void BatteryHud_Draw(void);
+
 void Hands_DrawCross(void) {
     HudPacket g;
     float alpha;
@@ -394,6 +396,7 @@ void Hands_DrawCross(void) {
 
     if (port_console()) {
         ShortcutsHud_Draw(); /* (a console's five shortcuts: game/shortcuts_hud.c) */
+        BatteryHud_Draw();   /* (LOW BATTERY: game/battery_hud.c) */
         return;
     }
     if (!port_hands.enabled || game_options[9] == 0 || map_draw_state.hud_shown == 0) {

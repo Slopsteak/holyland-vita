@@ -406,9 +406,13 @@ a frame, movies.
 - **The reflection**: the mirror image is cut at the water by a clip plane (second copies of the vertex programs with
   `CLP0`: `mirror_cut`), as the PC renderers do. Drawing the mirrored world costs as much as the world, so it is left
   out while its water is not seen (`reflection_unseen`): when no water triangle's box reached the frame for three shown
-  frames, or when the chip says so. For the second the water's batches are drawn again at the scene's end, writing
-  nothing, under GXM's visibility test (index 1 with the depth test, 2 without; the bars beside the picture at index 3
-  prove the chip counted), and the answer is read when the scene is done.
+  frames, or when the chip says so. For the second the water's batches are drawn again, writing nothing, under GXM's
+  visibility test (index 1 with the depth test, 2 without; the bars beside the picture at index 3 prove the chip
+  counted), and the answer is read when the scene is done. They are drawn again before the first draw that writes its
+  depth over whatever is there (the depth cleared before the arm), or at the scene's end, and for the depth test as a
+  copy 48 above the water's surface (the strips are 16 below it). Until 2026-12-21 they were asked at the scene's end,
+  of the cleared depth, at the strips' own Z: the answer was all or none, and the reflection was left out with its
+  water in front of the eye and flickered as the camera moved (the Heart of the Forest's pool, map 14).
 - **Uploads named**: a texture is known by the names of the uploads that own its blocks. An upload of a block the port
   named is that; any other is named by a hash of its bytes, whatever its size (four 32-bit sums side by side: a Vita
   multiplies 32 bits at a time), and a large one's bytes sent again a moment later are kept, not copied. Before this

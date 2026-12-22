@@ -6509,20 +6509,23 @@ private:
         tape_moves_ += !held; // (the arm's moves alone make no picture between: nothing else would move in it)
     }
 
-    // The arm and what it holds (drawn before the eye, camera mode 2) with pictures between: its places in the frame,
-    // and the frame before's. A picture between moves the world's models by the camera half way back to the frame
-    // before's, and these not at all: the arm, the weapon and the drawn arrow kept their place on the screen for the
-    // picture and the frame after it, and moved only every other picture over a world moving with each, a judder while
-    // walking with a weapon swung or a bow drawn. They are drawn half way between their two places instead.
+    // The arm and what it holds (RD_KIND_ARM: placed in the world just before the eye, drawn by the world's camera)
+    // with pictures between: its places before the eye in the frame, and the frame before's. A picture between moves
+    // the world's models by the camera half way back to the frame before's, and the arm with it, so that it kept its
+    // place on the screen for the picture and the frame after it: it moved only every other picture over a world
+    // moving with each, a judder while walking with a weapon swung or a bow drawn. It is drawn half way between its
+    // two places before the eye instead.
     struct ArmPlace {
         uint32_t key[5]; // RdDraw's kind and id, and which of the draws of those it is in the frame
-        float model[2][16];
-        float ws[16]; // its camera's world to screen
+        float model[2][16]; // the part (and its parent's) to the eye: the camera's world to view by the model's
+        float screen[16];   // the camera's view to screen (its world to screen is this by its world to view)
     };
     std::vector<ArmPlace> arm_now_, arm_before_;
 
-    // A draw of camera mode 2 met (sets: 1, or 2 for program 0x280's parent): kept for the next frame; true, `out` the
-    // picture between's vertex matrices, when it was drawn in the frame before too, and elsewhere
+    // A draw of the arm met (sets: 1, or 2 for program 0x280's parent): kept for the next frame; true, `out` the picture
+    // between's vertex matrices: half way between its place before the eye in the frame before and in this one, or where
+    // it is in this one when it was not drawn in the frame before or has not moved (held still before the eye, it is not
+    // to be moved with the world: a bow drawn while walking jumped every other picture)
     bool arm_between(const RdDraw &d, const RdCamera &cam, int sets, float out[2][16]) {
         ArmPlace p;
         p.key[0] = d.kind;
@@ -6533,9 +6536,9 @@ private:
         for (const ArmPlace &a : arm_now_) {
             p.key[4] += memcmp(a.key, p.key, 4 * sizeof(uint32_t)) == 0;
         }
-        memcpy(p.model[0], &d.model[0][0], 64);
-        memcpy(p.model[1], &d.parent[0][0], 64);
-        memcpy(p.ws, &cam.world_screen[0][0], 64);
+        moved(&cam.view[0][0], &d.model[0][0], p.model[0]);
+        moved(&cam.view[0][0], &d.parent[0][0], p.model[1]);
+        memcpy(p.screen, &cam.screen[0][0], sizeof(p.screen));
         if (arm_now_.size() < 256) {
             arm_now_.push_back(p);
         }
@@ -6546,23 +6549,32 @@ private:
             if (memcmp(a.key, p.key, sizeof(p.key)) != 0) {
                 continue;
             }
-            if (memcmp(a.ws, p.ws, 64) != 0 || memcmp(a.model, p.model, 64 * sets) == 0) {
-                return false; // (another view, as the menus' or a wider one: or it has not moved)
+            // (the view half way too: a bow drawn zooms in. Not past a third: another view, as the menus')
+            bool near = true, same = true;
+            float screen[16];
+            for (int i = 0; i < 16 && near; i++) {
+                const float gap = fabsf(a.screen[i] - p.screen[i]);
+                near = gap <= 0.34f * (std::max(fabsf(a.screen[i]), fabsf(p.screen[i])) + 1e-3f) || gap < 1e-4f;
+                same = same && gap <= 1e-3f * (fabsf(p.screen[i]) + 1.0f);
+                screen[i] = 0.5f * (a.screen[i] + p.screen[i]);
+            }
+            if (!near || (same && memcmp(a.model, p.model, 64 * sets) == 0)) {
+                break; // (another view: or it has not moved before the eye)
             }
             for (int k = 0; k < sets; k++) {
                 float m[16];
-                if (model_between(a.model[k], p.model[k], 0.5, m)) {
-                    moved(p.ws, m, out[k]);
-                } else if (k == 0) {
-                    return false;
-                } else {
-                    moved(p.ws, p.model[k], out[k]); // (a parent's slot of no matrix, never read)
+                if (!model_between(a.model[k], p.model[k], 0.5, m)) {
+                    memcpy(m, p.model[k], sizeof(m)); // (a jump: or a parent's slot of no matrix, never read)
                 }
+                moved(same ? p.screen : screen, m, out[k]);
             }
             counts_.between_arm++;
             return true;
         }
-        return false;
+        for (int k = 0; k < sets; k++) {
+            moved(&cam.world_screen[0][0], k ? &d.parent[0][0] : &d.model[0][0], out[k]); // (where it is now)
+        }
+        return true;
     }
     // Draws that are the frame's alone: not kept. The scene's state is no longer what the tape last had, so after
     // them every part of it is set again.
@@ -7610,13 +7622,24 @@ private:
             counts_.held++;
             return;
         }
+        if (!water_batches_.empty() && open_ == prim_setup_.screen && prim_setup_.zwrite &&
+            prim_setup_.zfunc == SCE_GXM_DEPTH_FUNC_ALWAYS) {
+            // (a draw that writes its depth whatever is there, as the depth cleared before the arm is drawn
+            // (GsDraw_ClearDepth): whether the water is seen is asked before it, of the world's depth. Asked at the
+            // scene's end it was asked of the cleared depth, and the answer was all of it or none by the strips' Z
+            // against the clear's: the reflection was left out with its water in front of the eye, or drawn behind
+            // a wall, and flickered between the two as the camera moved)
+            tape_pause(1);
+            vis_draw();
+            tape_resume(1);
+        }
         if (open_ != prim_setup_.screen || !apply(prim_setup_, prim_program_, 0)) {
             return;
         }
         stream(first);
         checked(draw_call(prim_indices_, count),
                 "sceGxmDraw (primitives)");
-        if (water_now_ && open_ < SCREENS && water_batches_.size() < 8) {
+        if (water_now_ && open_ < SCREENS && water_batches_.size() < 64) {
             water_batches_.push_back({first, count, prim_setup_});
         }
         static const uint64_t log_from = getenv("KF4_VITA_GS_LOG") ? strtoull(getenv("KF4_VITA_GS_LOG"), nullptr, 0) : 0;
@@ -7948,7 +7971,7 @@ private:
         // sees is drawn (outside the picture), since the picture between the two frames sees some of it.
         const bool widen = tc && tc->moves && !cams_cut_ && tape_live_;
         float vm_arm[2][16];
-        const bool arm = tc && tc->cam.mode == 2 && arm_between(d, cam, 1, vm_arm) && tape_live_;
+        const bool arm = tc && d.kind == RD_KIND_ARM && arm_between(d, cam, 1, vm_arm) && tape_live_;
         float vm_before[16];
         bool before_made = false;
         auto outside = [&](const float *box, float w) {
@@ -8066,10 +8089,10 @@ private:
                 set(buffer, program.wave, 64, u.wave);
                 set(buffer, program.col, 4, d.colour[0]);
                 set(buffer, program.cut, 4, cut[0]);
-                if (widen) {
-                    tape_move(program, d.camera, s, vm, nullptr, d.program == 0 && (d.flags & RD_DRAW_FAR_Z), mirror);
-                } else if (arm) {
+                if (arm) {
                     tape_move(program, d.camera, s, vm_arm[0], nullptr, false, false, true);
+                } else if (widen) {
+                    tape_move(program, d.camera, s, vm, nullptr, d.program == 0 && (d.flags & RD_DRAW_FAR_Z), mirror);
                 }
                 placed[0] = s.zmax;
                 placed[1] = s.ofx;
@@ -8403,6 +8426,9 @@ private:
         }
         sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_ENABLED);
         sceGxmSetFrontVisibilityTestOp(context_, SCE_GXM_VISIBILITY_TEST_OP_INCREMENT);
+        // (the first against the scene's depth, of a copy of the strips at the water's own surface: they are drawn 16
+        // below it (draw_ripples), and the map draws its surface after them in the same plane, so against that
+        // surface's depth no strip ever showed)
         for (int pass = 0; pass < 2; pass++) {
             sceGxmSetFrontVisibilityTestIndex(context_, pass ? 2 : 1);
             for (const WaterBatch &b : water_batches_) {
@@ -8418,7 +8444,20 @@ private:
                 if (!apply(s, prim_program_, 0)) {
                     continue;
                 }
-                stream(b.first);
+                const uint8_t *first = b.first;
+                if (!pass) {
+                    uint8_t *raised = static_cast<uint8_t *>(take_prims(b.count * PRIM_VERTEX, 4));
+                    if (raised) {
+                        memcpy(raised, b.first, size_t(b.count) * PRIM_VERTEX);
+                        const float up = 2.0f * 64.0f / b.setup.zmax; // (48 above the surface: past the rounding of the two)
+                        for (uint32_t k = 0; k < b.count; k++) {
+                            float *f = reinterpret_cast<float *>(raised + size_t(k) * PRIM_VERTEX);
+                            f[2] += up * f[3];
+                        }
+                        first = raised;
+                    }
+                }
+                stream(first);
                 checked(draw_call(prim_indices_, b.count),
                         "sceGxmDraw (is the water seen?)");
                 vis_[open_].asked = true;
@@ -8450,6 +8489,11 @@ private:
                 continue;
             }
             vis_tested_ = std::max(vis_tested_, v.frame);
+            static const bool log = getenv("KF4_VITA_VIS_LOG") != nullptr;
+            if (log) {
+                fprintf(stderr, "[vita gs] water seen? frame %llu: %u pixels showed, %u in the frame\n", (unsigned long long)v.frame,
+                        passed, in_frame);
+            }
             if (passed && in_frame) {
                 vis_passed_ = std::max(vis_passed_, v.frame);
                 counts_.vis_passed++;
@@ -9255,7 +9299,7 @@ private:
         // (out of view, as draw_native's `outside`: of the frame before's camera's too with pictures between)
         const bool widen = tc && tc->moves && !cams_cut_ && tape_live_;
         float vm_arm[2][16];
-        const bool arm = tc && tc->cam.mode == 2 && arm_between(d, cam, 2, vm_arm) && tape_live_;
+        const bool arm = tc && d.kind == RD_KIND_ARM && arm_between(d, cam, 2, vm_arm) && tape_live_;
         float vm_before[2][16];
         bool before_made = false;
         auto outside = [&](uint32_t sets, const float (*box)[6], float w) {
@@ -9308,10 +9352,10 @@ private:
             set(buffer, program.pp, 32, pp);
             set(buffer, program.pc, 16, pc);
             set(buffer, program.cut, 8, &cut[0][0]);
-            if (widen) {
-                tape_move(program, d.camera, s, vm[0], vm[1], false, mirror);
-            } else if (arm) {
+            if (arm) {
                 tape_move(program, d.camera, s, vm_arm[0], vm_arm[1], false, false, true);
+            } else if (widen) {
+                tape_move(program, d.camera, s, vm[0], vm[1], false, mirror);
             }
             counts_.vertex_uniforms++;
         };

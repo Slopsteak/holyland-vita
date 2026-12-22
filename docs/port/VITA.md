@@ -311,6 +311,16 @@ official game's. The files are the PC's
   ui/menu_screens.c: the menu's last step, as Quit), for the load to go on; it was left on the menu's first page, and
   the load went on only once the player left it.
 - **Each save's picture** is its save point's: see "The save points' pictures".
+- **Suspend** (2026-12-21; `port/platform/suspend.c`, `game/extras.c`, title.c in ui.patch): the System menu's last
+  line. It writes a quick save to `<data folder>/suspend.kf4quick` and asks for an exact state beside it
+  (`suspend.kf4state`), waits until the state is written or refused, and goes to the title, where **RESUME** is the first
+  choice, and the chosen one, while the file is there. RESUME loads it (the state when there is one, else the quick
+  save's image), pauses the game on its first frame (the game's own pause, `GameLoop_UpdatePause`), and removes both
+  files. A Vita has no exact states (game RAM cannot be at a fixed address there, above), so on it the game comes back
+  from the quick save: where the player stood and faced, what they carry, the map's creatures and items alive or taken,
+  but not a creature's place in a fight or the time of an effect. With seven lines the System menu's lines are 45 apart
+  from 72 (the game's five are 50 apart from 80), so the last stays above the hints. `KF4_SUSPEND=1` shows it on a
+  computer.
 
 **The Auto-Upload warning** (`port/platform/vita_dialog.c`): PS Plus's Auto-Upload may send saved data to PlayStation
 Network storage, and this is not an official title. With a PSN account on the Vita, a start shows, before the title, the

@@ -35,6 +35,32 @@ int Quick_SaveSuspend(void); /* game/quicksave.c */
 #define PART_LINE 1 /* SpritePacket.handler_index of a line's sprite (slot: which) */
 #define QUIT_LINE 4
 #define LINE_STEP 49 /* lines of the menus' 448 from Quit to Extras, as the others have */
+/* With seven lines (Extras and Suspend) they are closer, and higher: the game's five from 80 are 50 apart, and the
+   seventh came down onto the hints under them (396). Its title ends at 68. */
+#define TIGHT_TOP 72
+#define TIGHT_STEP 45
+
+static int tight(void) {
+    return Extras_LineCount() >= 7;
+}
+
+/* the game's lines (the page's parts of PART_LINE) moved to their places when the page has seven */
+static void place_lines(SpritePacket *parts, u32 count) {
+    u32 i;
+
+    if (!tight()) {
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        if (parts[i].handler_index == PART_LINE) {
+            TexturedRectDef *rect = (TexturedRectDef *)&parts[i];
+            const int height = (int)rect->second.pos_y - (int)rect->first.pos_y;
+
+            rect->first.pos_y = (TIGHT_TOP + TIGHT_STEP * parts[i].slot) * 8 + 0x790 * 16;
+            rect->second.pos_y = rect->first.pos_y + height;
+        }
+    }
+}
 
 /* the page, in the menus' 640 x 448 (hands_put.c has the GS's) */
 #define PAGE_LEFT 332
@@ -181,8 +207,8 @@ static void draw_line(const SpritePacket *quit, f32 fade, s32 line, s32 own, con
         piece.slot = own;
         rect->first.pos_x = whole->first.pos_x + (int)((f32)width * places[i]);
         rect->second.pos_x = whole->first.pos_x + (int)((f32)width * places[i + 1]);
-        rect->first.pos_y = whole->first.pos_y + LINE_STEP * 8 * down;
-        rect->second.pos_y = whole->second.pos_y + LINE_STEP * 8 * down;
+        rect->first.pos_y = whole->first.pos_y + (tight() ? TIGHT_STEP : LINE_STEP) * 8 * down;
+        rect->second.pos_y = whole->second.pos_y + (tight() ? TIGHT_STEP : LINE_STEP) * 8 * down;
         rect->first_s = whole->first_s + across * pictures[i][0];
         rect->second_s = whole->first_s + across * pictures[i][1];
         if (i > 0) { /* (each call moves the pulse on: once a frame is one line's) */
@@ -196,7 +222,7 @@ static void draw_line(const SpritePacket *quit, f32 fade, s32 line, s32 own, con
     Menu_SetBlendMode(0);
     /* (the painted words' size: their letters are about 13 x 26) */
     MenuPage_GlyphSize(25 * 16, 13 * 16);
-    MenuPage_Text(136 - letters * 25 / 4, (int)((whole->first.pos_y / 16 - 0x790) * 2) + LINE_STEP * down + 11, ink, word);
+    MenuPage_Text(136 - letters * 25 / 4, (int)((whole->first.pos_y / 16 - 0x790) * 2) + (tight() ? TIGHT_STEP : LINE_STEP) * down + 11, ink, word);
     MenuPage_GlyphSize(20 * 16, 11 * 16);
 }
 
@@ -242,6 +268,7 @@ void Extras_Draw(SpritePacket *parts, u32 count, const f32 *alphas, s32 line) {
     if (!port_extras_shown() && !port_suspend_shown()) {
         return;
     }
+    place_lines(parts, count);
     for (i = 0; i < count; i++) {
         if (parts[i].handler_index == PART_LINE && parts[i].slot == QUIT_LINE) {
             if (port_extras_shown()) {

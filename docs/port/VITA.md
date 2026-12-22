@@ -912,6 +912,13 @@ is 0 there, so the game's thread and VIF1 work as at 30).
   (a creature's step, a door) is the newer frame's. The interface, the game's 2D primitives, the effects' own pictures
   and the small buffers the game draws into (the reflection, the textures that scroll) are the newer frame's as they
   are. The pieces the game marks as of one frame only and the questions asked of the chip (the water's) are left out.
+- **The arm and what it holds** (2026-12-21; `arm_between`) are drawn half way between their places before the eye in the
+  two frames: the turn by its quaternion, the place straight, and the view's own projection half way too (a bow drawn
+  zooms in). Moved with the world's camera, as before, they kept their place on the screen for two pictures and jumped
+  every other one while walking with a weapon swung or a bow drawn; a bow held still while walking was 5 pixels off
+  in each picture between. Paired by draw and order in the frame; a draw not in the frame before stays where it is.
+  The arm alone makes no picture between (standing still, it moves at the game's 30). `--stats`: "draws of the arm half
+  way".
 - **Out of view.** A mesh is left out only when it is out of this frame's view and the frame before's.
 - **The screen's turns.** In this mode the renderer does not give the chip's sync objects to its scenes: a game's frame
   begun in a buffer that is still on the screen would wait for it, 9 to 12 ms a vblank when first measured. It counts

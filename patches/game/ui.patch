@@ -2976,7 +2976,7 @@ index 0000000000000000000000000000000000000000..882f07b65bf6bab2936fe88998ef3f83
 +
 +#endif
 diff --git a/src/game/ui/menu_screens.c b/src/game/ui/menu_screens.c
-index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d29f78911 100644
+index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..5ab45f01b7a7ffaa13641199e1d0554439c710f8 100644
 --- a/src/game/ui/menu_screens.c
 +++ b/src/game/ui/menu_screens.c
 @@ -4,6 +4,7 @@
@@ -3809,7 +3809,15 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
  }
  
  /* Makes the main menu the current screen, with its parts faded out. */
-@@ -2992,14 +3033,17 @@ static void Menu_UpdateMain(HandlerContext *context) {
+@@ -2955,6 +2996,7 @@ static void Menu_OpenMain(void) {
+ }
+ 
+ /* The main menu: moves the cursor over its seven lines, draws the parts, and fades out to the chosen screen. */
++void MenuBattery_Draw(const SpritePacket *parts, u32 count, const f32 *alphas); /* PC: game/battery_hud.c */
+ static void Menu_UpdateMain(HandlerContext *context) {
+     u32 i;
+     s32 line_count;
+@@ -2992,17 +3034,21 @@ static void Menu_UpdateMain(HandlerContext *context) {
          }
      }
      main_menu_line = (main_menu_line + 7) % line_count;
@@ -3829,7 +3837,11 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
          }
          Menu_SetBlendMode(0);
      }
-@@ -3036,7 +3080,8 @@ static void Menu_UpdateMain(HandlerContext *context) {
++    MenuBattery_Draw(main_parts, main_part_count, screen_part_alphas); /* PC: a console's battery (game/battery_hud.c) */
+ 
+     switch (main_menu_state) {
+     case 0:
+@@ -3036,7 +3082,8 @@ static void Menu_UpdateMain(HandlerContext *context) {
                              context->active_list = main_menu_line;
                              switch (context->active_list) {
                              case 0:
@@ -3839,7 +3851,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
                                  break;
                              case 1:
                                  ((void (*)(s32))Menu_ChainSpellModels)(0); // match: the callee takes nothing
-@@ -3119,6 +3164,274 @@ static f32 Menu_PulseValue(f32 value, s32 start, s32 target) {
+@@ -3119,6 +3166,274 @@ static f32 Menu_PulseValue(f32 value, s32 start, s32 target) {
      return value;
  }
  
@@ -4114,7 +4126,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
  /* The Use Item screen (main menu line 0): its parts, the turning model, the list of seven and the cursor bar. The
     confirm button uses the item and closes the menu, button 0x8000 opens the key items; fades in and out. */
  static void Menu_UpdateUseItem(HandlerContext *context) {
-@@ -3131,10 +3444,10 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
+@@ -3131,10 +3446,10 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
      MenuItem *bar_item;
      u32 i;
      s32 row;
@@ -4127,7 +4139,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
      u8 kind;
      u32 full_alpha;
  
-@@ -3145,6 +3458,20 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
+@@ -3145,6 +3460,20 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
      corner.raw = 0x0A0F42407C306FE0;
      item = item_list_top[0]; // match: dead (the magic menu, Menu_UpdateCastSpell, takes its first row here); it keeps the address's high part out of a register
      if (item_list_cursor[0] != NULL) {
@@ -4148,7 +4160,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
          Menu_MoveItemListCursor(context, menu_input_enabled == 0);
      }
      if (item_list_cursor[0] != NULL) {
-@@ -3156,9 +3483,9 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
+@@ -3156,9 +3485,9 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
          kind = item_parts[i].handler_index;
          ((void (*)(u8))Menu_SetBlendMode)(item_parts[i].blend_mode); // match: called as if it returned nothing
          if (item_list_cursor[0] != NULL) {
@@ -4160,7 +4172,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
          }
          ((void (*)(u8))Menu_SetBlendMode)(0); // match: called as if it returned nothing
      }
-@@ -3187,6 +3514,9 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
+@@ -3187,6 +3516,9 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
                  break;
              }
          }
@@ -4170,7 +4182,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
      }
      if (item_list_cursor[0] != NULL) {
          sceVu0ViewScreenMatrix(menu_view_screen_matrix, 512.0f, 1.0f, 0.5f, 2048.0f, 2048.0f, 0.0f, 16777215.0f, 1.0f, 65536.0f);
-@@ -3197,9 +3527,9 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
+@@ -3197,9 +3529,9 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
          item = item_list_top[0];
          MenuText_SetColor(menu_draw_color);
          for (row = 0; row < 7; row++, item = item->prev) {
@@ -4182,7 +4194,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
              word.f.mid16 += 0xB0;
              word.f.lo16 = 0x7080;
              if (item_list_page_mark[0]->prev == item) {
-@@ -3215,7 +3545,7 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
+@@ -3215,7 +3547,7 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
          if (entry != 0) {
              text = table + entry;
              MenuText_SetColor(menu_draw_color);
@@ -4191,7 +4203,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
          }
      }
      if ((menu_buttons & PAD_CROSS) && menu_input_enabled != 0 && item_list_cursor[0] != NULL) {
-@@ -3297,12 +3627,18 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
+@@ -3297,12 +3629,18 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
                  memset(screen_part_alphas, 0, 0x400);
                  switch (use_item_state) {
                  case 5:
@@ -4211,7 +4223,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
                      break;
                  case 7:
                      ((s32 (*)(s32))Menu_ResetLoadBuffers)(0); // match: called as if it took a number and returned one
-@@ -3320,7 +3656,7 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
+@@ -3320,7 +3658,7 @@ static void Menu_UpdateUseItem(HandlerContext *context) {
  
  /* The Cast a Spell screen (main menu line 1): its parts, the list of seven spells and the cursor bar, the spell's
     text and model; fades in and out. */
@@ -4220,7 +4232,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
      f32 view[16];
      f32 local[16];
      MenuCursorBar bar;
-@@ -3334,7 +3670,7 @@ static void Menu_UpdateCastSpell(s32 context) {
+@@ -3334,7 +3672,7 @@ static void Menu_UpdateCastSpell(s32 context) {
      s32 row;
      s32 page;
      s32 number;
@@ -4229,7 +4241,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
      s32 entry;
      s32 slot;
      u8 kind;
-@@ -3348,10 +3684,11 @@ static void Menu_UpdateCastSpell(s32 context) {
+@@ -3348,10 +3686,11 @@ static void Menu_UpdateCastSpell(s32 context) {
          return;
      }
      if (cast_spell_state < 2) {
@@ -4242,7 +4254,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
      MenuText_SetPen(word);
      corner.raw = 0x0A0F42407C307000;
      pitch.raw = 0xB00140;
-@@ -3364,7 +3701,7 @@ static void Menu_UpdateCastSpell(s32 context) {
+@@ -3364,7 +3703,7 @@ static void Menu_UpdateCastSpell(s32 context) {
      for (; i < magic_part_count; i++) {
          kind = magic_parts[i].handler_index;
          Menu_SetBlendMode(magic_parts[i].blend_mode);
@@ -4251,7 +4263,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
          ((void (*)(u8))Menu_SetBlendMode)(0); // match: called as if it returned nothing
      }
      for (row = 0; row < 7; row++, item = item->prev) {
-@@ -3386,10 +3723,13 @@ static void Menu_UpdateCastSpell(s32 context) {
+@@ -3386,10 +3725,13 @@ static void Menu_UpdateCastSpell(s32 context) {
              break;
          }
      }
@@ -4266,7 +4278,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
          word.f.mid16 += 0xB0; // match: dead, left over from the item menu (Menu_UpdateUseItem), which sets the row's place here
          word.f.lo16 = 0x7080; // match: dead as well; without the two lines the loop is compiled differently
          if (castable_spell_page_mark[0]->prev == item) {
-@@ -3401,9 +3741,10 @@ static void Menu_UpdateCastSpell(s32 context) {
+@@ -3401,9 +3743,10 @@ static void Menu_UpdateCastSpell(s32 context) {
      slot = selected->item_number + MSG_MAGIC_TEXT_FIRST + 1;
      entry = ((s32 *)table)[slot];
      word.raw = 0x000A875082E07000;
@@ -4278,7 +4290,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
      }
      sceVu0ViewScreenMatrix(menu_view_screen_matrix, 512.0f, 1.0f, 0.5f, 2048.0f, 2048.0f, 0.0f, 16777215.0f, 1.0f, 65536.0f);
      sceVu0TransMatrix(local, view, cast_spell_model_position);
-@@ -3422,7 +3763,7 @@ static void Menu_UpdateCastSpell(s32 context) {
+@@ -3422,7 +3765,7 @@ static void Menu_UpdateCastSpell(s32 context) {
      packet[11] = 0;
      while ((*D2_CHCR & D_CHCR_STR) || (*GIF_STAT & GIF_STAT_APATH));
      *D2_QWC = 3;
@@ -4287,7 +4299,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
      *D2_CHCR = D_CHCR_STR;
      DRAW_NODE_MODEL(&model_load_shown, local, menu_draw_color);
      if ((menu_buttons & PAD_CROSS) && menu_input_enabled != 0) {
-@@ -3574,6 +3915,7 @@ static void Menu_UpdateEquip(void) {
+@@ -3574,6 +3917,7 @@ static void Menu_UpdateEquip(void) {
      {
      void *definition;
      SpritePacket *parts;
@@ -4295,7 +4307,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
      if ((menu_buttons & PAD_UP) && equip_model_shown != 0 && menu_input_enabled != 0 && worn_model_loading == 0) {
          EQUIP_LIST = EQUIP_LIST->next;
          ((void (*)(s32))Menu_ShiftEquipModelsNextList)(0); // match: called with the number alone
-@@ -3602,9 +3944,9 @@ static void Menu_UpdateEquip(void) {
+@@ -3602,9 +3946,9 @@ static void Menu_UpdateEquip(void) {
          kind = equip_parts[i].handler_index;
          SET_BLEND(equip_parts[i].blend_mode);
          if (Menu_IsEquipped(equip_group_shown, CURRENT_ITEM->group, CURRENT_ITEM->item_number)) {
@@ -4307,7 +4319,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
          }
          SET_BLEND(0);
      }
-@@ -3827,7 +4169,7 @@ static void Menu_UpdateEquip(void) {
+@@ -3827,7 +4171,7 @@ static void Menu_UpdateEquip(void) {
                  detail_panel_sound_pending = 0;
                  for (i = 0; i < equip_s_part_count; i++) {
                      SET_BLEND(equip_s_parts[i].blend_mode);
@@ -4316,7 +4328,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
                      SET_BLEND(0);
                  }
                  MenuText_SetColor(panel_text_color);
-@@ -3940,7 +4282,7 @@ static void Menu_UpdateEquip(void) {
+@@ -3940,7 +4284,7 @@ static void Menu_UpdateEquip(void) {
      word.raw = 0x0A0A875084106EF0;
      word.f.mid24 = 0xA8750;
      MenuText_SetPen(word);
@@ -4325,7 +4337,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
      {
          EquipGroupBytes glyphs = equip_group_glyphs;
  
-@@ -3962,12 +4304,13 @@ static void Menu_UpdateEquip(void) {
+@@ -3962,12 +4306,13 @@ static void Menu_UpdateEquip(void) {
          MenuText_SetColor(menu_draw_color);
          ((int (*)(KindObject *))MenuDraw_Word)((KindObject *)&sprite); // match: the result register stays taken
      }
@@ -4340,7 +4352,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
              SET_BLEND(0);
          }
          switch (equip_panel_state) {
-@@ -4020,7 +4363,7 @@ static void Menu_UpdateEquip(void) {
+@@ -4020,7 +4365,7 @@ static void Menu_UpdateEquip(void) {
              }
              MenuText_SetPen(word);
              MenuText_SetColor(panel_text_color);
@@ -4349,7 +4361,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
              word.f.mid16 += 0xD0;
          }
      }
-@@ -4028,7 +4371,9 @@ static void Menu_UpdateEquip(void) {
+@@ -4028,7 +4373,9 @@ static void Menu_UpdateEquip(void) {
          EquipGroupBytes unused_bytes = D_0043FDD0;
          f32 unused_pair[32];
  
@@ -4360,11 +4372,9 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
              Sound_PlayMenu(0);
              if (weapon_defs[player_state.weapon].action_handler_index == 2 && EQUIP_LIST->group == 0
                  && weapon_defs[index].action_handler_index != 2) {
-@@ -4155,16 +4500,18 @@ pool_slots[15].part = NULL;
-     }
+@@ -4156,13 +4503,13 @@ pool_slots[15].part = NULL;
  }
  
-+void StatusBattery_Draw(const SpritePacket *parts, u32 count, f32 alpha); /* PC: game/battery_hud.c */
  /* The Status Viewer screen (main menu line 3): only shows its parts; fades in, and on the cancel button out. */
 -static void Menu_UpdateStatus(void) {
 +void Menu_UpdateStatus(void) {
@@ -4377,10 +4387,7 @@ index 20134d3592c5983cca603bd8a3a3a217a3eff6f5..c1ca3e8fc566393d3cd79324b69aac0d
 +        MenuSprite_Draw((sptr)&status_parts[i], status_parts[i].handler_index + 1000, 0, (int)screen_part_alphas[i]);
          ((void (*)(u8))Menu_SetBlendMode)(0); // match: called as returning nothing, which frees $2 for the loop test
      }
-+    StatusBattery_Draw(status_parts, status_part_count, screen_part_alphas[255]); /* PC: a console's battery (game/battery_hud.c) */
  
-     if ((menu_buttons & PAD_CIRCLE) && menu_input_enabled != 0) {
-         Sound_PlayMenu(2);
 @@ -4331,7 +4678,7 @@ static void Menu_UpdateKeyItems(void) {
      sceVu0ViewScreenMatrix(menu_view_screen_matrix, 512.0f, 1.0f, 0.5f, 2048.0f, 2048.0f, 0.0f, 16777215.0f, 1.0f, 65536.0f);
      for (i = 0; i < keylist_part_count; i++) {

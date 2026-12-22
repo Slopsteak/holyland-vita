@@ -6,6 +6,7 @@
    (twin_stick_held); where an action has one of their usual buttons, they take one no button has, so a button
    never both walks and acts. Run, Quick Turn and Shortcuts 1 to 4 the port does itself. */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "common.h"
@@ -16,6 +17,7 @@
 #include "player/player.h"
 #include "port/console.h"
 #include "port/hands.h"
+#include "port/platform.h"
 #include "port/twin_stick.h"
 #include "console_controls.h"
 #include "shortcuts_hud.h"
@@ -157,12 +159,38 @@ static f32 eased(f32 t) {
     return t * t * (3.0f - 2.0f * t);
 }
 
+/* (KF4_TURN_LOG=1: each quick turn's length and how far it turned, in the log) */
+static void log_turn(int start) {
+    static int pending, frames;
+    static f32 from;
+    static int on = -1;
+
+    if (on < 0) {
+        on = getenv("KF4_TURN_LOG") != NULL;
+    }
+    if (!on) {
+        return;
+    }
+    if (start) {
+        pending = 1;
+        frames = turn_frames;
+        from = player_state.rotation.y;
+    } else if (pending && turn_frame < 0) {
+        f32 turned = fmodf(fabsf(player_state.rotation.y - from), 2.0f * 3.14159265f);
+
+        pending = 0;
+        port_event("quick turn: %d frames%s, turned %.1f degrees", frames, slowed() ? " (slowed)" : "",
+                   turned * 180.0f / 3.14159265f);
+    }
+}
+
 f32 ConsoleControls_TurnStep(void) {
     f32 step;
 
     if (turn_frame >= 0 && on_ladder()) {
         turn_frame = -1;
     }
+    log_turn(turn_frame == 0);
     if (turn_frame < 0) {
         return 0.0f;
     }

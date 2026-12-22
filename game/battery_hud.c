@@ -1,7 +1,6 @@
 /* battery_hud.c: PC-only. A console's LOW BATTERY: while the system says the battery is low and it is not charging
    (port_battery_low), the words at the HUD's top right, red, in the game's font as the shortcuts' "SELECT" */
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "common.h"
@@ -38,19 +37,30 @@ void BatteryHud_Draw(void) {
     Widescreen_Mark(PORT_WIDESCREEN_3D);
 }
 
-/* ---- The status page's "Battery: NN%" ("Charging: NN%" while plugged in): at its bottom right, in the menus' own
-   letters (game/menu_page.c), fading with the page ---- */
-#define BATTERY_RIGHT 618 /* under the page's right panel (its parts end at 625 and 402), level with the hint under */
-#define BATTERY_TOP 404   /* the left one (396 to 428) */
+/* ---- The menu's main page: "Battery: NN%" ("Charging: NN%" while plugged in) at the bottom right of its right half (the
+   player's figures), in the menus' own letters (game/menu_page.c), fading with the page ---- */
+#define BATTERY_RIGHT 612 /* under the right half's frame (300 to 636 across, down to 390; its border's inside edge at 618), */
+#define BATTERY_TOP 400   /* level with the hints under the left half (396 to 428) */
 
-void StatusBattery_Draw(const SpritePacket *parts, u32 count, f32 alpha) {
+void MenuBattery_Draw(const SpritePacket *parts, u32 count, const f32 *alphas) {
     char line[32];
     const int percent = port_battery_percent();
+    float fade = 0.0f;
+    u32 i;
 
-    if (!port_console() || percent < 0 || alpha <= 0.0f) {
+    if (!port_console() || percent < 0) {
+        return;
+    }
+    /* (the page's fade: how far its parts that are not lines are in) */
+    for (i = 0; i < count; i++) {
+        if (parts[i].handler_index != 1 && parts[i].alpha > 0 && alphas[i] / parts[i].alpha > fade) {
+            fade = alphas[i] / parts[i].alpha;
+        }
+    }
+    if (fade <= 0.0f) {
         return;
     }
     snprintf(line, sizeof(line), "%s %d%%", port_battery_plugged() ? "Charging:" : "Battery:", percent);
-    MenuPage_Text(BATTERY_RIGHT - 10 * (int)strlen(line), BATTERY_TOP, MenuPage_Color(0x80, 0x80, 0x80, alpha / 128.0f),
-                  line);
+    MenuPage_Text(BATTERY_RIGHT - 10 * (int)strlen(line), BATTERY_TOP,
+                  MenuPage_Color(0x80, 0x80, 0x80, 128.0f * (fade > 1.0f ? 1.0f : fade)), line);
 }

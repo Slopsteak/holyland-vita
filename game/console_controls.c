@@ -36,6 +36,12 @@ static u16 own_buttons; /* the buttons of the actions the port does */
 static u16 own_pressed;
 static int run_held;
 static int turn_frame = -1; /* the quick turn's frame, -1: none */
+static int turn_frames;     /* its length: TURN_FRAMES, twice that if it began slowed */
+
+/* Slowed (the ailment PlayerState.timed_flags[4]): Player_Move halves every turn, the quick turn's step with it */
+static int slowed(void) {
+    return (u16)player_state.timed_flags[4] != 0;
+}
 
 /* On a ladder (Ladder_Start's status bit 36): the game turns the player to face it and holds the turn there, so
    no quick turn starts or goes on */
@@ -127,6 +133,7 @@ void ConsoleControls_Act(u16 pressed) {
     if ((own & port_action_button(PORT_ACTION_QUICK_TURN)) && turn_frame < 0 && (u16)player_state.timed_flags[1] == 0 &&
         !on_ladder()) {
         turn_frame = 0;
+        turn_frames = slowed() ? TURN_FRAMES * 2 : TURN_FRAMES; /* (slowed: as far, half as fast) */
     }
     /* (and the game's shortcut's) */
     if (game_status.bit6 || game_status.item_use_cooldown > 0 || game_status.bit2 || game_status.bit3 || game_status.bit4 ||
@@ -159,8 +166,11 @@ f32 ConsoleControls_TurnStep(void) {
     if (turn_frame < 0) {
         return 0.0f;
     }
-    step = 3.14159265f * (eased((f32)(turn_frame + 1) / TURN_FRAMES) - eased((f32)turn_frame / TURN_FRAMES));
-    if (++turn_frame >= TURN_FRAMES) {
+    step = 3.14159265f * (eased((f32)(turn_frame + 1) / turn_frames) - eased((f32)turn_frame / turn_frames));
+    if (slowed()) {
+        step *= 2.0f; /* (Player_Move halves it again) */
+    }
+    if (++turn_frame >= turn_frames) {
         turn_frame = -1;
     }
     return step;

@@ -637,6 +637,29 @@ and place 2's 3100, 3300 and 3650 are the same byte for byte with and without it
 
 The timers of `--stats` cost more with more draws handed over: read speeds from runs without it.
 
+### Creatures behind walls (2026-12-21)
+
+In the Underground Jail (map 36) facing a cell's bars, about 230 of the chip's draws a frame: 97 of skinned models (the
+creatures, and objects such as the cells' gates), 48 of shadows, 57 of the world. The chip's visibility test, one count
+for each skinned draw, found two thirds of the skinned draws with no pixel on the screen: creatures in the other cells,
+behind walls. The world's meshes were already left out well by the view's edges; doors and portals would gain little.
+
+- A creature's or a map object's skinned draw drawn whole (`SkinList`) in a screen's scene is drawn under a count of
+  its own (`occl_ask`, from `OCCL_FIRST` of the visibility buffer, which is now 1024 counts a core). Its answer comes a
+  frame or two later (`occl_answer`, from `vis_poll`). A draw known by its identity (kind, `id`, camera, which of the
+  frame's draws of it) that showed nothing twice running is left out, and in its place a box around it (10% larger)
+  is drawn writing nothing, under the same count, to ask again (`occl_box`). Its shadow (the same `id[0]`) is left out
+  while none of the model's draws were seen in the last two answers.
+- Not after the camera jumped (`cams_cut_`), nor with an answer more than 4 frames old, nor when the eye is in the box.
+  What comes out from behind a wall is drawn a frame or two late.
+- `KF4_VITA_OCCLUSION=0` turns it off. `--stats`: "hidden behind walls".
+
+Checked on the owner's Vita: the jail's bars view, a walk along the cells (33 pictures) and a turn at map 63's start
+are the same pixel for pixel with it off and on (but the torches' flames). The bars view: 116k chip draws to 62k,
+6.7 million triangles to 4.3 million. `tools/vita_survey.py --maps 36`, two runs each: two views from 39-45 and 50-54
+pictures a second to 56 and 60; the slowest views stay at 24-30, held by the game's own 13-15 ms and the render
+thread's walk over about 650 skinned models a frame, most of them out of view (14-18 ms), which this does not shorten.
+
 ### Two threads, and a C++ library that saw one (2026-12-13)
 
 GCC's C++ library decides whether a program has threads by whether `pthread_cancel` is linked into it. Nothing here

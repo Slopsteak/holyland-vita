@@ -117,6 +117,7 @@ static const struct {
     [TITLE_WORD_NORMAL_NOTE] = {"The original game.", NULL, 0, 0},
     [TITLE_WORD_SORROW_NOTE] = {"The world has been distorted\nfurther by the darkness.", NULL, 0, 0},
     [TITLE_WORD_PORT] = {"Port by Slopsteak, 2026.", NULL, 0, 0},
+    [TITLE_WORD_RESUME] = {"RESUME", plus_places, 0, 14},
 };
 
 /* The port's line: where its letters are in the North American disc's title/copy.tm2 (512 x 32, two lines of 15 rows): the

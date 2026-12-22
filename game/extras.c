@@ -20,6 +20,7 @@
 #include "ui/menu_point.h"
 #include "port/extras.h"
 #include "port/platform.h"
+#include "port/suspend.h"
 #include "extras.h"
 #include "menu_page.h"
 
@@ -28,6 +29,8 @@ extern u16 menu_buttons;
 extern s8 system_screen_state; /* 0 fading in, 1 shown, 2 and 3 fading out, 4 asking to quit */
 extern f32 pulse_sprite_alpha;
 extern s8 pulse_sprite_falling;
+extern s8 menu_input_enabled;
+int Quick_SaveSuspend(void); /* game/quicksave.c */
 
 #define PART_LINE 1 /* SpritePacket.handler_index of a line's sprite (slot: which) */
 #define QUIT_LINE 4
@@ -79,7 +82,39 @@ static struct {
 /* ---- The buttons ------------------------------------------------------------------------------------------ */
 
 s32 Extras_LineCount(void) {
-    return EXTRAS_LINE + (port_extras_shown() != 0);
+    return EXTRAS_LINE + (port_extras_shown() != 0) + (port_suspend_shown() != 0);
+}
+
+/* ---- Suspend: the line under Extras (port/include/port/suspend.h) ---- */
+static int suspending; /* chosen: waiting for the state (in the state: the game brought back waits here too) */
+
+s32 Extras_SuspendLine(void) {
+    return port_suspend_shown() ? EXTRAS_LINE + (port_extras_shown() != 0) : -1;
+}
+
+void Extras_Suspend(void) {
+    if (!Quick_SaveSuspend()) {
+        Sound_PlayMenu(MENU_SOUND_BACK);
+        return;
+    }
+    suspending = 1;
+    menu_input_enabled = 0;
+}
+
+/* (each frame of the System screen) while Suspend waits: on to the title (as Quit's yes) once the state is written, or,
+   in the game brought back, the menu ended (the screen's state 6) */
+void Extras_SuspendStep(void) {
+    int step;
+
+    if (!suspending) {
+        return;
+    }
+    step = port_suspend_step();
+    if (step == 0) {
+        return;
+    }
+    suspending = 0;
+    system_screen_state = step == 2 ? 6 : 5;
 }
 
 int Extras_Taking(void) {
@@ -122,18 +157,18 @@ u16 Extras_Buttons(u16 buttons) {
 
 /* ---- Drawing ---------------------------------------------------------------------------------------------- */
 
-/* the Extras line: Quit's glow a line further down, and the word */
-static void draw_line(const SpritePacket *quit, f32 fade, s32 line) {
+/* a line of the port's (Extras, Suspend): Quit's glow `own` lines further down (its number on the screen), and the word */
+static void draw_line(const SpritePacket *quit, f32 fade, s32 line, s32 own, const char *word) {
     const TexturedRectDef *whole = (const TexturedRectDef *)quit;
     const f32 pulse = pulse_sprite_alpha;
     const s8 falling = pulse_sprite_falling;
-    const int chosen = line == EXTRAS_LINE;
+    const int chosen = line == own;
+    const int down = own - QUIT_LINE;
     const int width = (int)whole->second.pos_x - (int)whole->first.pos_x;
     const f32 across = whole->second_s - whole->first_s;
     /* where each piece is in the sprite, and what of the picture it shows: parts of its width */
     static const f32 places[4] = {0.0f, 0.25f, 0.75f, 1.0f};
     static const f32 pictures[3][2] = {{0.0f, 0.25f}, {0.24f, 0.25f}, {0.75f, 1.0f}};
-    const char *word = "Extras";
     const int letters = (int)strlen(word);
     ColorBytes ink;
     int i;
@@ -143,11 +178,11 @@ static void draw_line(const SpritePacket *quit, f32 fade, s32 line) {
         SpritePacket piece = *quit;
         TexturedRectDef *rect = (TexturedRectDef *)&piece;
 
-        piece.slot = EXTRAS_LINE;
+        piece.slot = own;
         rect->first.pos_x = whole->first.pos_x + (int)((f32)width * places[i]);
         rect->second.pos_x = whole->first.pos_x + (int)((f32)width * places[i + 1]);
-        rect->first.pos_y = whole->first.pos_y + LINE_STEP * 8;
-        rect->second.pos_y = whole->second.pos_y + LINE_STEP * 8;
+        rect->first.pos_y = whole->first.pos_y + LINE_STEP * 8 * down;
+        rect->second.pos_y = whole->second.pos_y + LINE_STEP * 8 * down;
         rect->first_s = whole->first_s + across * pictures[i][0];
         rect->second_s = whole->first_s + across * pictures[i][1];
         if (i > 0) { /* (each call moves the pulse on: once a frame is one line's) */
@@ -161,7 +196,7 @@ static void draw_line(const SpritePacket *quit, f32 fade, s32 line) {
     Menu_SetBlendMode(0);
     /* (the painted words' size: their letters are about 13 x 26) */
     MenuPage_GlyphSize(25 * 16, 13 * 16);
-    MenuPage_Text(136 - letters * 25 / 4, (int)((whole->first.pos_y / 16 - 0x790) * 2) + LINE_STEP + 11, ink, word);
+    MenuPage_Text(136 - letters * 25 / 4, (int)((whole->first.pos_y / 16 - 0x790) * 2) + LINE_STEP * down + 11, ink, word);
     MenuPage_GlyphSize(20 * 16, 11 * 16);
 }
 
@@ -204,12 +239,17 @@ static void draw_page(void) {
 void Extras_Draw(SpritePacket *parts, u32 count, const f32 *alphas, s32 line) {
     u32 i;
 
-    if (!port_extras_shown()) {
+    if (!port_extras_shown() && !port_suspend_shown()) {
         return;
     }
     for (i = 0; i < count; i++) {
         if (parts[i].handler_index == PART_LINE && parts[i].slot == QUIT_LINE) {
-            draw_line(&parts[i], alphas[i], line);
+            if (port_extras_shown()) {
+                draw_line(&parts[i], alphas[i], line, EXTRAS_LINE, "Extras");
+            }
+            if (port_suspend_shown()) {
+                draw_line(&parts[i], alphas[i], line, Extras_SuspendLine(), "Suspend");
+            }
             break;
         }
     }

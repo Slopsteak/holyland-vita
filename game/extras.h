@@ -18,6 +18,10 @@ u16 Extras_Buttons(u16 buttons);
 int Extras_Taking(void);
 /* Cross on the line */
 void Extras_Open(void);
+/* Suspend's line (-1: none), Cross on it, and each frame of the screen while it waits (port/include/port/suspend.h) */
+s32 Extras_SuspendLine(void);
+void Extras_Suspend(void);
+void Extras_SuspendStep(void);
 /* (after the screen's own lines) the Extras line, drawn as Quit's is (`parts`, at `alphas`), and the page */
 void Extras_Draw(SpritePacket *parts, u32 count, const f32 *alphas, s32 line);
 

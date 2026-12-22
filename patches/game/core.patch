@@ -894,7 +894,7 @@ index a865b608d3deba4297c0ebe4440d53c66f45be2f..45d537fddca1082bf211ca65d5a1e550
  /* the 0x20 bytes in front of a strip's points as the four words PoolPartFile_Expand copies them as */
  typedef union {
 diff --git a/src/game/core/game_loop.c b/src/game/core/game_loop.c
-index 4e157dccb6c9fafec8f4f098024e3983189adf2e..94b0cb6273ec3db4447c8cc6dc39000c8e4891a4 100644
+index 4e157dccb6c9fafec8f4f098024e3983189adf2e..f4797e91219297a25496a8b76bd04e1a8b4bff5c 100644
 --- a/src/game/core/game_loop.c
 +++ b/src/game/core/game_loop.c
 @@ -9,6 +9,9 @@
@@ -1333,7 +1333,21 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..94b0cb6273ec3db4447c8cc6dc39000c
          if (sound_load_queue.map_bank_load_pending == 0) {
              sound_load_queue.pending_map_slot = NULL;
              sound_load_queue.step = 0;
-@@ -1043,6 +1148,7 @@ void GameLoop_UpdatePause(void) {
+@@ -1015,11 +1120,12 @@ void GameLoop_ClearBothBuffers(void) {
+     }
+ }
+ 
++int port_suspend_take_pause(void); /* PC: port/include/port/suspend.h */
+ /* Pause: when the pause button is pressed, holds the game until it is pressed again. */
+ void GameLoop_UpdatePause(void) {
+     PlayTime play_time;
+ 
+-    if (pad_state[1] & pause_button) {
++    if ((pad_state[1] & pause_button) || port_suspend_take_pause()) { /* PC: or a suspended game just brought back */
+         PlayTime_Update();
+         game_status.paused = TRUE;
+         play_time = current_play_time;
+@@ -1043,6 +1149,7 @@ void GameLoop_UpdatePause(void) {
              while (sceGsSyncV(0) != 1) {
              }
              Input_Update();

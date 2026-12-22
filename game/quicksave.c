@@ -44,6 +44,7 @@
 #include "port/mod_api.h"
 #include "port/quicksave.h"
 #include "port/session.h"
+#include "port/suspend.h"
 #include "port/teleport.h"
 #include "port/update_offer.h"
 
@@ -524,11 +525,12 @@ static const char *why_not_now(void) {
     return NULL;
 }
 
-static void quick_save(void) {
+/* (anywhere: the System menu's Suspend, where the player has stopped in a menu, which the checks would refuse) */
+static void quick_save_as(int checked) {
     PortQuickInfo info;
     u8 *kept = malloc(SAVE_IMAGE_SIZE);
     u32 size;
-    const char *why = why_not_now();
+    const char *why = checked ? why_not_now() : NULL;
 
     if (why != NULL || kept == NULL) {
         free(kept);
@@ -545,6 +547,18 @@ static void quick_save(void) {
     port_quick_write(save_image, size + size / 128, &info);
     memcpy(save_image, kept, SAVE_IMAGE_SIZE);
     free(kept);
+}
+
+static void quick_save(void) {
+    quick_save_as(1);
+}
+
+/* The System menu's Suspend (game/extras.c): the quick save written now, then its exact state asked for
+   (port/include/port/suspend.h); 0 when the quick save could not be written */
+int Quick_SaveSuspend(void) {
+    port_quick_request_save_file(port_suspend_quick_path());
+    quick_save_as(0);
+    return port_suspend_begin();
 }
 
 /* Puts a quick save's image where loading a save puts it: 1 when the game's check passes */

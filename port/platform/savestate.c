@@ -737,6 +737,7 @@ typedef struct {
 } Write;
 
 static Write *writing; /* the write under way, or NULL */
+static int last_write_ok = 1; /* (port_state_saving) the last write's outcome, once it was ended */
 /* A written state's memory, kept for the next save: memory fresh from the system is handed over a page
    at a time as it is first written, which made the game wait about 50 ms a save for 77 MB */
 static StateBuffer spare;
@@ -831,6 +832,7 @@ static void finish_write(int until_written) {
         pthread_join(writer, NULL);
 #endif
     }
+    last_write_ok = w->ok;
     if (!w->ok) {
         set_message("cannot write the state to %s", w->path);
     } else {
@@ -844,6 +846,22 @@ static void finish_write(int until_written) {
     }
     keep_spare(&w->buffer);
     free(w);
+}
+
+int port_state_saving(void) {
+    Write *w;
+
+    if (__atomic_load_n(&request, __ATOMIC_ACQUIRE) == REQUEST_SAVE) {
+        return 1;
+    }
+    w = __atomic_load_n(&writing, __ATOMIC_ACQUIRE);
+    if (w != NULL) {
+        if (!__atomic_load_n(&w->done, __ATOMIC_ACQUIRE)) {
+            return 1;
+        }
+        finish_write(1);
+    }
+    return last_write_ok ? 0 : -1;
 }
 
 static void finish_at_exit(void) {
@@ -887,6 +905,7 @@ static int save(int slot, const char *file, const char *copy_path) {
     describe(name, sizeof(name), slot, file);
     if (why != NULL) {
         set_message("%s", why);
+        last_write_ok = 0;
         return 1;
     }
     sceCdSync(0); /* (a read in flight writes to the game's memory: libcdvd.c) */

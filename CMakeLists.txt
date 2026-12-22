@@ -179,6 +179,7 @@ add_library(kf4_port STATIC
     port/platform/quick_history.c
     port/platform/quick_history_rules.c
     port/platform/quicksave.c
+    port/platform/suspend.c
     port/platform/teleport.c
     port/platform/cheats.c
     port/platform/cinematic.c

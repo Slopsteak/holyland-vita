@@ -27,6 +27,9 @@ const char *port_state_file_usable(const char *path, long long *time);
 int port_state_exists(int slot);
 long long port_state_time(int slot);
 
+/* Whether the save asked for is under way: 1 not yet taken, or its file not yet written; 0 written; -1 it could not be */
+int port_state_saving(void);
+
 /* The last thing a request did, for the overlay and the log ("saved to slot 0", or why not). */
 const char *port_state_message(void);
 

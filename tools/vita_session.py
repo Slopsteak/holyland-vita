@@ -3,7 +3,7 @@
 
     VITA_IP=<address> tools/vita_session.py list
     VITA_IP=<address> tools/vita_session.py fetch [SESSION]
-    VITA_IP=<address> tools/vita_session.py run [SESSION] --name BUILD [--keep-app] [--extra "..."]
+    VITA_IP=<address> tools/vita_session.py run [SESSION] --name BUILD [--keep-app] [--live-enemies] [--extra "..."]
     tools/vita_session.py report [SESSION] [NAME [OTHER]]
 
 A session is recorded by the player: the System menu's Extras page, Record Session (docs/port/VITA.md, "A recorded
@@ -103,6 +103,12 @@ def send_short(ip, session, folder, cuts):
             send(ip, path, "%s/%s_short/%s" % (SESSIONS, session, name))
 
 
+# The creatures calm in a replay (--live-enemies: as they were): none notices the player, none is pushed by the player, and
+# the player takes no harm, so that each replay's creatures are where the last one's were and the runs of two builds are
+# compared on the same pictures. (The player is put on the recorded track either way.)
+CALM = ["--invincible", "--enemies-ignore", "--enemies-pass"]
+
+
 def run(args, ip, session, folder):
     cuts = [] if args.whole else idle_cuts(folder)
     vblanks = closed_up(cuts, max(at + count for at, _words, count in pad_lines(folder)))
@@ -112,7 +118,8 @@ def run(args, ip, session, folder):
     where = "ux0:%s/%s%s" % (SESSIONS, session, "_short" if cuts else "")
     cmd = [os.path.join(ROOT, "tools", "vita_run.sh"), "--limit", str(90 + vblanks // 15), "--session", where, "--saves",
            "none", "--no-audio", "--clock", "2026-01-01T12:00:00", "--mods", "ux0:data/holyland/mods", "KF4_DATA_DIR=" + where,
-           "KF4_READ_SETTINGS=1", "KF4_AUDIO_DEVICE_CLOCK=1", "KF4_EXTRAS=record"] + (args.extra.split() if args.extra else [])
+           "KF4_READ_SETTINGS=1", "KF4_AUDIO_DEVICE_CLOCK=1", "KF4_EXTRAS=record"] + ([] if args.live_enemies else CALM) + (
+               args.extra.split() if args.extra else [])
     env = dict(os.environ, VITA_IP=ip, VITA_HUD="0")
     if args.keep_app:
         env["KEEP_APP"] = "1"
@@ -196,6 +203,7 @@ def main():
     parser.add_argument("--keep-app", action="store_true", help="the app already on the Vita")
     parser.add_argument("--whole", action="store_true", help="the stretches with nothing pressed too")
     parser.add_argument("--extra", help="more arguments for the Vita's run")
+    parser.add_argument("--live-enemies", action="store_true", help="the creatures as they were, not calm (CALM)")
     parser.add_argument("--seconds", type=int, default=10, help="a line of the report for each of so many (default 10)")
     args = parser.parse_args()
     ip = os.environ.get("VITA_IP")

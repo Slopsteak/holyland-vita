@@ -173,6 +173,7 @@
        --cinematic-camera  the trailer's cheat on: V or the pad's mute key flies the camera
                          (port/include/port/cinematic.h); a pad script's "event cinematic_camera" presses it
        --enemies-ignore  the trailer's cheat on: enemies never notice the player
+       --enemies-pass    debugging: the player walks through creatures (a recorded session's replays the same)
        --cheats LIST     debugging: once in play, spells, equipment, items and/or magic (comma-separated,
                          or all), as the player menu's Cheats tab does; spells1, spells2 or spells3 for the
                          spells at that level (3 otherwise) (port/include/port/cheats.h)
@@ -355,7 +356,7 @@ static void usage(const char *program) {
             "          [--record-input FILE] [--session FOLDER] [--state-save-at VBLANK[:SLOT|:FILE],...]\n"
             "          [--state-load [VBLANK:]SLOT|FILE] [--quick-save-at VBLANK[:SLOT|:FILE],...]\n"
             "          [--quick-load [VBLANK:]SLOT|FILE,...] [--widescreen[=SHAPE]] [--widescreen-hud-centred] [--fov N]\n"
-            "          [--gs-capture-at VBLANK[:N],...] [--profile-at VBLANK:SECONDS:FILE] [--flash-recorder off|on|SECONDS[,HEIGHT]] [--myus-necklace] [--no-hit-jolt] [--auto-loot-gold] [--extended-stats] [--automap] [--automap-cheats] [--hands] [--show-fps] [--invincible] [--cinematic-camera] [--enemies-ignore] [--cheats LIST] [--fpu-round zero|nearest]\n"
+            "          [--gs-capture-at VBLANK[:N],...] [--profile-at VBLANK:SECONDS:FILE] [--flash-recorder off|on|SECONDS[,HEIGHT]] [--myus-necklace] [--no-hit-jolt] [--auto-loot-gold] [--extended-stats] [--automap] [--automap-cheats] [--hands] [--show-fps] [--invincible] [--cinematic-camera] [--enemies-ignore] [--enemies-pass] [--cheats LIST] [--fpu-round zero|nearest]\n"
             "          [--teleport [VBLANK:]MAP[:PLACE]] [--renderer scene|pc|gs]\n"
             "          [--presenter vulkan|sdl] [--native-scale auto|1-4] [--native-widescreen] [--no-native-widescreen]\n"
             "          [--antialias off|fxaa|smaa|smaa_t2x] [--flicker-filter]\n"
@@ -554,6 +555,10 @@ static void parse_options(int argc, char **argv) {
         }
         if (strcmp(option, "--enemies-ignore") == 0) {
             port_enemies_ignore_set(1);
+            continue;
+        }
+        if (strcmp(option, "--enemies-pass") == 0) {
+            port_enemies_pass_set(1);
             continue;
         }
         if (strcmp(option, "--test-dma-wait") == 0) {

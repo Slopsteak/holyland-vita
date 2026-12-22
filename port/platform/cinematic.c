@@ -5,6 +5,7 @@
 static struct {
     int enabled;
     int enemies_ignore;
+    int enemies_pass;
     int speed;
     float move_smoothing_s;
     float look_smoothing_s;
@@ -12,7 +13,7 @@ static struct {
     int vertical; /* -1, 0, 1 */
     int fast;
     int flying;
-} cine = {0, 0, 600, 0.35f, 0.25f, 0, 0, 0, 0};
+} cine = {0, 0, 0, 600, 0.35f, 0.25f, 0, 0, 0, 0};
 
 static float clamp_seconds(float s) {
     if (!(s >= PORT_CINEMATIC_SMOOTHING_MIN_S)) {
@@ -36,6 +37,14 @@ int port_enemies_ignore(void) {
 
 void port_enemies_ignore_set(int on) {
     cine.enemies_ignore = on != 0;
+}
+
+int port_enemies_pass(void) {
+    return cine.enemies_pass;
+}
+
+void port_enemies_pass_set(int on) {
+    cine.enemies_pass = on != 0;
 }
 
 int port_cinematic_speed(void) {

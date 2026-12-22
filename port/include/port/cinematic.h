@@ -29,6 +29,10 @@ int port_cinematic_enabled(void);
 void port_cinematic_set_enabled(int on); /* off also lands a flight */
 int port_enemies_ignore(void);
 void port_enemies_ignore_set(int on);
+/* --enemies-pass, for tests: the player walks through creatures and they are not pushed by the player (the same
+   path in each replay of a recorded session, tools/vita_session.py) */
+int port_enemies_pass(void);
+void port_enemies_pass_set(int on);
 
 /* The flight's feel (the menu's rows): units a second at full input, and the two lags' time constants */
 #define PORT_CINEMATIC_SPEED_MIN 100

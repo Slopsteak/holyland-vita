@@ -644,20 +644,25 @@ creatures, and objects such as the cells' gates), 48 of shadows, 57 of the world
 for each skinned draw, found two thirds of the skinned draws with no pixel on the screen: creatures in the other cells,
 behind walls. The world's meshes were already left out well by the view's edges; doors and portals would gain little.
 
-- A creature's or a map object's skinned draw drawn whole (`SkinList`) in a screen's scene is drawn under a count of
-  its own (`occl_ask`, from `OCCL_FIRST` of the visibility buffer, which is now 1024 counts a core). Its answer comes a
-  frame or two later (`occl_answer`, from `vis_poll`). A draw known by its identity (kind, `id`, camera, which of the
-  frame's draws of it) that showed nothing twice running is left out, and in its place a box around it (10% larger)
-  is drawn writing nothing, under the same count, to ask again (`occl_box`). Its shadow (the same `id[0]`) is left out
-  while none of the model's draws were seen in the last two answers.
+- Before a creature's or a map object's skinned draw drawn whole (`SkinList`) in a screen's scene, a box around it (10%
+  larger) is drawn writing nothing, under a count of its own (`occl_box`, `occl_ask`, from `OCCL_FIRST` of the
+  visibility buffer, which is now 1024 counts a core). Its answer comes a frame or two later (`occl_answer`, from
+  `vis_poll`). A draw known by its identity (kind, `id`, camera, which of the frame's draws of it) whose box showed
+  nothing twice running is left out. Its shadow (the same `id[0]`) is left out while none of the model's boxes were
+  seen in the last two answers. Not the reflection's draws (the mirror camera's).
 - Not after the camera jumped (`cams_cut_`), nor with an answer more than 4 frames old, nor when the eye is in the box.
   What comes out from behind a wall is drawn a frame or two late.
 - The chip's test is on only around each single draw that asks, in the scene that asked (`occl_before`), and is
-  turned off at every scene's start; the water's two draws the same. A draw's set-up can end the scene (an apply for
-  another buffer, a picture between begun at the screen's turn), and the scenes of the pictures between have no buffer
-  of counts: the first build turned the test on for a whole model, and the chip crashed on the owner's Vita at the
-  Heart of the Forest's water in Sorrow Mode (2026-12-21; not seen again in a survey of the map in Sorrow Mode). A
-  model whose draws fell in two scenes has its answer taken as seen.
+  turned off at every scene's start; the water's two draws the same (a draw's set-up can end the scene, and the
+  scenes of the pictures between have no buffer of counts). A box whose scene ended before it was drawn is taken as
+  seen.
+- **The models' own draws are not counted.** The first builds counted them, and the chip crashed (the Vita needing a
+  restart) within a minute or so at the Heart of the Forest's water, map 14 place 3, in either mode, with the water's
+  own test off as well; never in the jail or at map 63's start. Counting only, nothing left out, crashed too; with the
+  old visibility buffer's size too; with the culling off it ran 6 minutes. A log of the counted draws there: mostly
+  creatures' draws with the alpha test on their colour's alpha, not the texture's (variant 0x51), which the jail has
+  none of. The boxes are drawn as the water's test is, untextured with no alpha test: 400 s there without a crash.
+
 - `KF4_VITA_OCCLUSION=0` turns it off. `--stats`: "hidden behind walls".
 
 Checked on the owner's Vita: the jail's bars view, a walk along the cells (33 pictures) and a turn at map 63's start

@@ -8493,10 +8493,11 @@ private:
     }
 
     // ---- Hidden behind walls (2026-12-21; docs/port/VITA.md, "Creatures behind walls") ----
-    // A creature's or a map object's skinned draw (a cell's gate is one) in a screen's scene is drawn under the chip's
-    // visibility test, a count of its own, and the count says whether any of its pixels passed the depth test. One
-    // found so twice running is left out while that holds, and in its place a box around it is drawn, writing nothing,
-    // to ask again; its shadow is left out with it. The answer comes a frame or two late, so what comes out from
+    // Before a creature's or a map object's skinned draw (a cell's gate is one) in a screen's scene, a box around it is
+    // drawn, writing nothing, under the chip's visibility test with a count of its own: whether any of the box's pixels
+    // passed the depth test. A draw whose box was hidden twice running is left out while that holds, and its shadow with
+    // it. (The models' own draws were counted at first: at the Heart of the Forest the chip crashed counting them, the
+    // Vita needing a restart, and not while counting the boxes, drawn as the water's are, untextured with no alpha test.) The answer comes a frame or two late, so what comes out from
     // behind a wall is drawn a frame late. Not after the camera jumped, and an answer older than OCCL_STALE frames is
     // not used.
     static constexpr uint64_t OCCL_STALE = 4;
@@ -9609,13 +9610,14 @@ private:
                     leave();
                     return;
                 }
-                // (behind walls: occl_ above. Left out when it was hidden and its box is drawn to ask again)
+                // (behind walls: occl_ above. Its box is drawn first, to ask; the model is left out while the box was
+                // hidden. Not the reflection's)
                 OcclDraw occl;
-                if ((d.kind == RD_KIND_ENTITY || d.kind == RD_KIND_MAP_OBJECT) && occl_can()) {
+                if ((d.kind == RD_KIND_ENTITY || d.kind == RD_KIND_MAP_OBJECT) && cam.mode != 1 && !mirror && occl_can()) {
                     occl.want = true;
                     occl.key = occl_key(d);
                     occl.owner = occl_owner(d);
-                    if (occl_hidden(occl.key) && !l.order.empty()) {
+                    if (!l.order.empty()) {
                         const SkinGroup &first = l.groups[l.order[0]];
                         bool changed = l.fogcol && front_.put(gs_reg::fogcol, d.fogcol);
                         changed |= put_ops(first.ops);
@@ -9624,7 +9626,7 @@ private:
                         }
                         Setup made;
                         const Setup &s = setup_of(first.kept, front_.prim_in_effect(), made);
-                        if (s.draw && occl_box(l.box, l.sets, l.w, vm, s, occl)) {
+                        if (s.draw && occl_box(l.box, l.sets, l.w, vm, s, occl) && occl_hidden(occl.key)) {
                             counts_.occl_skipped++;
                             leave();
                             return;
@@ -9680,11 +9682,7 @@ private:
                     }
                     PORT_STAGE(ST_DRAW);
                     stream(l.vertices);
-                    const bool tested = occl_before(occl);
                     checked(draw_call(l.indices + group.first_index, group.index_count), "sceGxmDraw (a part of a skinned model)");
-                    if (tested) {
-                        occl_test_end(occl.index);
-                    }
                     counts_.runs++;
                     counts_.skin_groups++;
                     counts_.skin_batches += group.batches;

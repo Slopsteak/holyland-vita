@@ -193,6 +193,7 @@ static void play_ended(void) {
 
 /* ---- Both ------------------------------------------------------------------------------------- */
 static int placed; /* the game is in play again: the session begins with its next frame */
+static uint32_t last_flush;
 
 void port_session_placed(void) {
     placed = state == LOADING || state == PLAY_LOADING;
@@ -254,6 +255,10 @@ void port_session_frame(int map, float position[3], float rotation[3]) {
         memcpy(w.position, position, sizeof(w.position));
         memcpy(w.rotation, rotation, sizeof(w.rotation));
         fwrite(&w, sizeof(w), 1, track_file);
+        if (now / 60 != last_flush) { /* (a second's worth at most lost to a crash: the replay ends where the track does) */
+            last_flush = now / 60;
+            fflush(track_file);
+        }
         return;
     }
     if (state != PLAYING) {

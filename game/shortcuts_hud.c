@@ -14,6 +14,7 @@
 #include "common.h"
 #include "item/item.h"
 #include "map/map.h"
+#include "player/player.h"
 #include "port/console.h"
 #include "port/hands.h"
 #include "port/hud_fade.h"
@@ -28,6 +29,8 @@
 extern u8 item_counts[ITEM_COUNT];
 extern char game_options[0x10];
 extern MapDrawState map_draw_state;
+extern PlayerState player_state;
+extern PlayerItemDef weapon_defs[];
 void Widescreen_Mark(int what);
 
 #define SLOTS HAND_SLOTS_MAX
@@ -55,11 +58,13 @@ void Widescreen_Mark(int what);
 #define SHEET "menu/menu.tmx" /* its block 12: the sheet of buttons, 128 x 64, cells 23 texels across */
 #define SHEET_BLOCK 12
 #define CELL 23
-#define LABEL_W 36.0f      /* Select's own glyph under its box at its right (a mod's sheet: port_buttons_has_select), its width */
+#define LABEL_W BOX        /* Select's own glyph under its box (a mod's sheet: port_buttons_has_select): as wide as the box, so
+                              under its middle */
 #define LABEL_TOP 6        /* and the rows of its cell it is drawn from (the sheet's L2 cell, a wide label) */
 #define LABEL_BOTTOM 17
 #define LABEL_TALL (LABEL_W * (float)(LABEL_BOTTOM - LABEL_TOP) / (float)CELL)
 #define LABEL_GAP 2.0f     /* between the box and the glyph */
+#define AMMO_GAP 6.0f      /* between the ammo box and the Select box (their outer edges) */
 
 typedef struct {
     int key;
@@ -69,6 +74,7 @@ typedef struct {
 } Picture;
 
 static Picture pictures[SLOTS];
+static Picture ammo_picture; /* the ammo box's (ShortcutsHud_Draw) */
 static unsigned long long used_vblank[SLOTS];
 
 void ShortcutsHud_Used(int slot) {
@@ -86,19 +92,31 @@ static float glow(int slot) {
     return 1.0f - (float)(now - used_vblank[slot]) / PULSE_VBLANKS;
 }
 
+/* The weapon in hand's ammo while it shoots (a bow's arrows, a crossbow's bolts, Widda's Bow's own): its item, 0 none */
+static int ammo_item(void) {
+    const int weapon = player_state.weapon;
+
+    if (weapon <= 0 || weapon >= 70 || weapon_defs[weapon].action_handler_index != 2) {
+        return 0;
+    }
+    return weapon_defs[weapon].ammo_item_index;
+}
+
+static void update_picture(Picture *p, int key) {
+    if (key != p->key) {
+        p->key = key;
+        p->image ^= 1;
+        p->loaded = key != 0 && Hands_ReadPicture(key, p->images[p->image].pixels);
+    }
+}
+
 static void update_pictures(void) {
     int slot;
 
     for (slot = 0; slot < SLOTS; slot++) {
-        Picture *p = &pictures[slot];
-        int key = Hands_HotkeyModelKey(port_hands_state.hands[HAND_HOTKEY].slots[slot]);
-
-        if (key != p->key) {
-            p->key = key;
-            p->image ^= 1;
-            p->loaded = key != 0 && Hands_ReadPicture(key, p->images[p->image].pixels);
-        }
+        update_picture(&pictures[slot], Hands_HotkeyModelKey(port_hands_state.hands[HAND_HOTKEY].slots[slot]));
     }
+    update_picture(&ammo_picture, ammo_item() != 0 ? Hands_HotkeyModelKey(HOTKEY_VALUE(HOTKEY_ITEM, ammo_item())) : 0);
 }
 
 /* ---- The sheet of buttons ---------------------------------------------------------------------------------- */
@@ -412,9 +430,7 @@ static HudBox select_art_box(void) {
                     (SELECT_H - SELECT_Y) * SELECT_TEXEL_Y};
 }
 
-static void draw_select_art(HudPacket *g, float alpha) {
-    const float warm = glow(4);
-
+static void draw_select_art(HudPacket *g, float warm, float alpha) {
     use_art(g, &select_art);
     HudPacket_Texels(g, 0, 0, SELECT_W, SELECT_H, select_art_box(), art_colour(alpha));
     if (warm > 0.0f) {
@@ -438,16 +454,13 @@ static HudBox icon_box(int slot) {
     return (HudBox){5, 5, BOX - 5, BOX - 5};
 }
 
-static void draw_picture(HudPacket *g, int slot, float alpha) {
-    Picture *p = &pictures[slot];
-    HudBox b = icon_box(slot);
-    int bright = 0x78 + (int)(0x30 * glow(slot));
-    int value = port_hands_state.hands[HAND_HOTKEY].slots[slot];
+static void draw_picture_of(HudPacket *g, Picture *p, HudBox b, float warm, int item, float alpha) {
+    int bright = 0x78 + (int)(0x30 * warm);
 
     if (!p->loaded) {
         return;
     }
-    if (HOTKEY_TYPE(value) == HOTKEY_ITEM && item_counts[HOTKEY_NUMBER(value)] == 0) {
+    if (item != 0 && item_counts[item] == 0) {
         alpha *= 0.4f; /* (none left: it comes back when more are found) */
     }
     HudPacket_Image(g, PICTURE_TBP, &p->images[p->image]);
@@ -459,11 +472,17 @@ static void draw_picture(HudPacket *g, int slot, float alpha) {
                      hud_rgba(bright, bright, bright, (int)(0x78 * alpha)));
 }
 
+static void draw_picture(HudPacket *g, int slot, float alpha) {
+    int value = port_hands_state.hands[HAND_HOTKEY].slots[slot];
+
+    draw_picture_of(g, &pictures[slot], icon_box(slot), glow(slot),
+                    HOTKEY_TYPE(value) == HOTKEY_ITEM ? HOTKEY_NUMBER(value) : 0, alpha);
+}
+
 /* the Select box: as an arm's, square */
-static void draw_select_box(HudPacket *g, float hud_scale, float alpha) {
+static void draw_select_box(HudPacket *g, float hud_scale, float warm, float alpha) {
     HudBox b = {0, 0, BOX, BOX};
     const float wide = edge_width(g, hud_scale);
-    float warm = glow(4);
     int a = (int)(0x80 * alpha);
     u64 edge;
 
@@ -520,15 +539,14 @@ static void draw_glyph(HudPacket *g, int slot, float alpha) {
 }
 
 /* (with the font) a count's digits, an arm's in its inner part, the Select box's at its bottom right */
-static void draw_count(HudPacket *g, int slot, float alpha) {
-    int value = port_hands_state.hands[HAND_HOTKEY].slots[slot];
+static void draw_count_of(HudPacket *g, int slot, int item, float alpha) {
     char digits[COUNT_DIGITS + 2];
     float width, x, y;
 
-    if (HOTKEY_TYPE(value) != HOTKEY_ITEM || HOTKEY_NUMBER(value) == 0) {
+    if (item == 0) {
         return;
     }
-    snprintf(digits, sizeof(digits), "%d", item_counts[HOTKEY_NUMBER(value)]);
+    snprintf(digits, sizeof(digits), "%d", item_counts[item]);
     width = hud_text_width(digits, COUNT_SIZE);
     if (slot < 4) {
         arm_point(slot, COUNT_AT, 0, &x, &y);
@@ -539,6 +557,12 @@ static void draw_count(HudPacket *g, int slot, float alpha) {
         y = BOX - 1.0f - HUD_GLYPH_H * COUNT_SIZE;
     }
     HudPacket_Text(g, digits, x, y, COUNT_SIZE, hud_rgba(0x80, 0x80, 0x80, (int)(0x80 * alpha)));
+}
+
+static void draw_count(HudPacket *g, int slot, float alpha) {
+    int value = port_hands_state.hands[HAND_HOTKEY].slots[slot];
+
+    draw_count_of(g, slot, HOTKEY_TYPE(value) == HOTKEY_ITEM ? HOTKEY_NUMBER(value) : 0, alpha);
 }
 
 /* (with the font) the name of a button that has no glyph (Select) by a moved shortcut's box, and "SELECT" over the
@@ -571,6 +595,8 @@ static void draw_names(HudPacket *g, int select_box, float alpha) {
 #define SHEET_QUADWORDS (HUD_QUADWORDS_IMAGE + 2 + 5 * HUD_QUADWORDS_TEXELS)
 #define CLUSTER_QUADWORDS (2 * HUD_QUADWORDS_USE + ART_QUADWORDS + 4 * (ARM_QUADWORDS + PICTURE_QUADWORDS + HUD_QUADWORDS_TEXT(COUNT_DIGITS)) + \
                            SHEET_QUADWORDS + 4 * HUD_QUADWORDS_TEXT(6))
+#define AMMO_QUADWORDS (2 * HUD_QUADWORDS_USE + ART_QUADWORDS + HUD_QUADWORDS_RECT + HUD_QUADWORDS_FRAME + PICTURE_QUADWORDS + \
+                        HUD_QUADWORDS_TEXT(COUNT_DIGITS))
 #define SELECT_QUADWORDS (2 * HUD_QUADWORDS_USE + ART_QUADWORDS + HUD_QUADWORDS_RECT + HUD_QUADWORDS_FRAME + PICTURE_QUADWORDS + SHEET_QUADWORDS + \
                           HUD_QUADWORDS_TEXT(COUNT_DIGITS) + HUD_QUADWORDS_TEXT(6))
 
@@ -586,7 +612,7 @@ void ShortcutsHud_Draw(void) {
         return; /* (with the modern controls off there are no shortcuts but the game's own, which shows nothing) */
     }
     update_pictures();
-    if (!HudPacket_Fits(CLUSTER_QUADWORDS + SELECT_QUADWORDS)) {
+    if (!HudPacket_Fits(CLUSTER_QUADWORDS + SELECT_QUADWORDS + AMMO_QUADWORDS)) {
         return;
     }
     if (sheet_state == 0 && (any_glyph() || port_buttons_has_select())) {
@@ -642,9 +668,9 @@ void ShortcutsHud_Draw(void) {
     }
     HudPacket_Begin(&g, SELECT_QUADWORDS, place);
     if (select_art_state > 0) {
-        draw_select_art(&g, alpha);
+        draw_select_art(&g, glow(4), alpha);
     } else {
-        draw_select_box(&g, scale, alpha);
+        draw_select_box(&g, scale, glow(4), alpha);
     }
     draw_picture(&g, 4, alpha);
     if (glyphs && moved_button(4) != 0) {
@@ -661,5 +687,22 @@ void ShortcutsHud_Draw(void) {
     draw_count(&g, 4, alpha);
     draw_names(&g, 1, alpha);
     HudPacket_End(&g);
+    if (ammo_item() != 0) {
+        /* The ammo box: while the weapon in hand shoots, its ammo and how much is left, in a box as the Select box's to
+           its left, at the same height */
+        HudPlace at = place;
+
+        at.x -= (BOX + 2.0f * select_out() + AMMO_GAP) * scale;
+        HudPacket_Begin(&g, AMMO_QUADWORDS, at);
+        if (select_art_state > 0) {
+            draw_select_art(&g, 0.0f, alpha);
+        } else {
+            draw_select_box(&g, scale, 0.0f, alpha);
+        }
+        draw_picture_of(&g, &ammo_picture, icon_box(4), 0.0f, ammo_item(), alpha);
+        HudPacket_UseFont(&g);
+        draw_count_of(&g, 4, ammo_item(), alpha);
+        HudPacket_End(&g);
+    }
     Widescreen_Mark(PORT_WIDESCREEN_3D);
 }

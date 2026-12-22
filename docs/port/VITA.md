@@ -652,6 +652,12 @@ behind walls. The world's meshes were already left out well by the view's edges;
   while none of the model's draws were seen in the last two answers.
 - Not after the camera jumped (`cams_cut_`), nor with an answer more than 4 frames old, nor when the eye is in the box.
   What comes out from behind a wall is drawn a frame or two late.
+- The chip's test is on only around each single draw that asks, in the scene that asked (`occl_before`), and is
+  turned off at every scene's start; the water's two draws the same. A draw's set-up can end the scene (an apply for
+  another buffer, a picture between begun at the screen's turn), and the scenes of the pictures between have no buffer
+  of counts: the first build turned the test on for a whole model, and the chip crashed on the owner's Vita at the
+  Heart of the Forest's water in Sorrow Mode (2026-12-21; not seen again in a survey of the map in Sorrow Mode). A
+  model whose draws fell in two scenes has its answer taken as seen.
 - `KF4_VITA_OCCLUSION=0` turns it off. `--stats`: "hidden behind walls".
 
 Checked on the owner's Vita: the jail's bars view, a walk along the cells (33 pictures) and a turn at map 63's start

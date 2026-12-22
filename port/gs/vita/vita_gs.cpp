@@ -1969,7 +1969,7 @@ struct Counts {
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
     uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0, heap_resets = 0;
-    uint64_t occl_asked = 0, occl_answers = 0, occl_hidden = 0, occl_skipped = 0, occl_boxes = 0, occl_shadows = 0;
+    uint64_t occl_asked = 0, occl_answers = 0, occl_hidden = 0, occl_skipped = 0, occl_boxes = 0, occl_shadows = 0, occl_spoiled = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t self_products = 0, self_products_none = 0; // (add_primitive: the menus' brightness)
     uint64_t us_scene_gpu = 0, scene_gpu_n = 0; // (KF4_VITA_SCENE_TIME: the chip's time for the screens' scenes)
@@ -2742,9 +2742,10 @@ public:
                 (unsigned long long)c.vis_hidden, (unsigned long long)c.vis_out, (unsigned long long)c.vis_none);
         fprintf(out, "[stats] vita gs hidden behind walls (KF4_VITA_OCCLUSION=0: off): %llu creatures' and objects' draws asked "
                      "after, %llu answers, %llu of them nothing seen; %llu draws left out (%llu boxes drawn to ask again), "
-                     "%llu shadows with them\n",
+                     "%llu shadows with them; %llu drawn partly in another scene (their answers not used)\n",
                 (unsigned long long)c.occl_asked, (unsigned long long)c.occl_answers, (unsigned long long)c.occl_hidden,
-                (unsigned long long)c.occl_skipped, (unsigned long long)c.occl_boxes, (unsigned long long)c.occl_shadows);
+                (unsigned long long)c.occl_skipped, (unsigned long long)c.occl_boxes, (unsigned long long)c.occl_shadows,
+                (unsigned long long)c.occl_spoiled);
         fprintf(out, "[stats] vita gs: %llu frames times a colour read from themselves drawn as a product, %llu left out (the colour 128)\n",
                 (unsigned long long)c.self_products, (unsigned long long)c.self_products_none);
         fprintf(out, "[stats] vita gs buffers read as textures: %llu draws read one, %llu copies of a frame, %llu of them for "
@@ -4869,6 +4870,7 @@ private:
                                  nullptr, nullptr, between_on_ && slot < SCREENS ? nullptr : sc.sync,
                                  surface, sc.depth ? sc.depth : &depth_),
                 "sceGxmBeginScene");
+        sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED); // (occl_test: never left on)
         if (rest) {
             sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
             sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
@@ -6711,6 +6713,7 @@ private:
         checked(sceGxmBeginScene(context_, 0, rest_target_ ? rest_target_ : targets_[sc.size], nullptr, nullptr, nullptr, surface,
                                  &between_depth_),
                 "sceGxmBeginScene (a picture between's rest)");
+        sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
         composite(world_[1], sc, rest_target_ == nullptr && msaa_ != SCE_GXM_MULTISAMPLE_NONE, tape_mirror_);
         sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
@@ -6864,6 +6867,7 @@ private:
         auto timed = [&](uint32_t count, bool corner) {
             sceGxmFinish(context_);
             checked(sceGxmBeginScene(context_, 0, targets_[sc.size], nullptr, nullptr, nullptr, &sc.surface, &between_depth_), "sceGxmBeginScene (profile)");
+        sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED);
             sceGxmSetViewport(context_, sc.vx + sc.vw / 2.0f, sc.vw / 2.0f, float(sc.h) / 2.0f, -(float(sc.h) / 2.0f), 0.5f, 0.5f);
             sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
             if (corner) {
@@ -7123,6 +7127,7 @@ private:
         }
         checked(sceGxmBeginScene(context_, 0, targets_[into->size], nullptr, nullptr, nullptr, &into->surface, &between_depth_),
                 "sceGxmBeginScene (a picture between)");
+        sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED);
         sceGxmSetViewport(context_, into->vx + into->vw / 2.0f, into->vw / 2.0f, float(into->h) / 2.0f, -(float(into->h) / 2.0f), 0.5f, 0.5f);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
         static const bool empty = getenv("KF4_VITA_BETWEEN_EMPTY") != nullptr; // (a test: a scene of nothing)
@@ -8440,13 +8445,14 @@ private:
             water_batches_.clear();
             return;
         }
-        sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_ENABLED);
-        sceGxmSetFrontVisibilityTestOp(context_, SCE_GXM_VISIBILITY_TEST_OP_INCREMENT);
+        // (the test on around each draw only, in this scene: an apply can end it, and a scene with no buffer of counts
+        // must never draw with it on)
+        const int slot = open_;
+        const uint64_t scene = scene_serial_;
         // (the first against the scene's depth, of a copy of the strips at the water's own surface: they are drawn 16
         // below it (draw_ripples), and the map draws its surface after them in the same plane, so against that
         // surface's depth no strip ever showed)
         for (int pass = 0; pass < 2; pass++) {
-            sceGxmSetFrontVisibilityTestIndex(context_, pass ? 2 : 1);
             for (const WaterBatch &b : water_batches_) {
                 Setup s = b.setup;
                 s.variant = 0;
@@ -8457,7 +8463,7 @@ private:
                     s.zfunc = SCE_GXM_DEPTH_FUNC_ALWAYS;
                 }
                 s.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_NONE);
-                if (!apply(s, prim_program_, 0)) {
+                if (!apply(s, prim_program_, 0) || open_ != slot || scene_serial_ != scene || !vis_scene_) {
                     continue;
                 }
                 const uint8_t *first = b.first;
@@ -8474,14 +8480,15 @@ private:
                     }
                 }
                 stream(first);
+                occl_test(pass ? 2 : 1);
                 checked(draw_call(prim_indices_, b.count),
                         "sceGxmDraw (is the water seen?)");
+                occl_test_end(pass ? 2 : 1);
                 vis_[open_].asked = true;
                 vis_[open_].water = true;
+                vis_[open_].frame = counts_.shown;
             }
         }
-        sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED);
-        vis_[open_].frame = counts_.shown;
         water_batches_.clear();
     }
 
@@ -8501,7 +8508,19 @@ private:
     std::unordered_map<uint64_t, uint64_t> occl_owner_tested_, occl_owner_seen_; // (by the model: its shadow's)
     std::unordered_map<uint64_t, uint32_t> occl_count_; // a key's draws so far this frame
     uint64_t occl_count_frame_ = ~uint64_t(0);
-    std::vector<std::pair<uint64_t, uint64_t>> occl_asked_[SCREENS]; // (key, owner) of each count from OCCL_FIRST
+    struct OcclAsked {
+        uint64_t key, owner;
+        bool spoiled; // (some of its draws were in another scene: its answer not used)
+    };
+    std::vector<OcclAsked> occl_asked_[SCREENS]; // each count's from OCCL_FIRST
+    // One draw's question: asked at its first draw in a screen's scene that asks (occl_ask), the test on around each of
+    // its draws in that scene only (a scene can end within a draw: an apply for another buffer, a picture between)
+    struct OcclDraw {
+        bool want = false;
+        uint64_t key = 0, owner = 0;
+        int index = -1, slot = -1;
+        uint64_t scene = 0;
+    };
     const bool occl_on_ = !getenv("KF4_VITA_OCCLUSION") || atoi(getenv("KF4_VITA_OCCLUSION")) != 0;
 
     static uint64_t occl_mix(uint64_t h, uint64_t v) {
@@ -8534,14 +8553,38 @@ private:
     }
     // A count for the draw to come: its number, or -1 (none left, or this scene asks nothing)
     int occl_ask(uint64_t key, uint64_t owner) {
-        if (!vis_scene_ || occl_asked_[open_].size() >= OCCL_MAX) {
+        if (open_ < 0 || open_ >= SCREENS || !vis_scene_ || occl_asked_[open_].size() >= OCCL_MAX) {
             return -1;
         }
-        occl_asked_[open_].push_back({key, owner});
+        occl_asked_[open_].push_back({key, owner, false});
         vis_[open_].asked = true;
         vis_[open_].frame = counts_.shown;
         counts_.occl_asked++;
         return int(OCCL_FIRST + occl_asked_[open_].size() - 1);
+    }
+    // The test on for one of o's draws, in the scene it asked in (asking at its first): false, not on
+    bool occl_before(OcclDraw &o) {
+        if (!o.want) {
+            return false;
+        }
+        if (o.slot == -1) {
+            o.index = occl_ask(o.key, o.owner);
+            o.slot = o.index >= 0 ? open_ : -2;
+            o.scene = scene_serial_;
+        }
+        if (o.index < 0) {
+            return false;
+        }
+        if (open_ != o.slot || scene_serial_ != o.scene || !vis_scene_) {
+            auto &asked = occl_asked_[o.slot];
+            if (size_t(o.index - OCCL_FIRST) < asked.size() && asked[o.index - OCCL_FIRST].key == o.key) {
+                counts_.occl_spoiled += !asked[o.index - OCCL_FIRST].spoiled;
+                asked[o.index - OCCL_FIRST].spoiled = true;
+            }
+            return false;
+        }
+        occl_test(o.index);
+        return true;
     }
     void occl_test(int index) {
         if (index < 0) {
@@ -8559,19 +8602,19 @@ private:
     void occl_answer(int slot, uint64_t frame, const uint32_t *words) {
         const auto &asked = occl_asked_[slot];
         for (size_t i = 0; i < asked.size(); i++) {
-            uint32_t pixels = 0;
+            uint32_t pixels = asked[i].spoiled;
             for (uint32_t at = 0; at < VIS_BYTES / 4; at += VIS_STRIDE / 4) {
                 pixels += words[at + OCCL_FIRST + i];
             }
-            OcclState &st = occl_[asked[i].first];
+            OcclState &st = occl_[asked[i].key];
             if (frame >= st.tested) {
                 st.tested = frame;
                 st.hidden = pixels ? 0 : uint8_t(std::min(255, st.hidden + 1));
             }
-            uint64_t &tested = occl_owner_tested_[asked[i].second];
+            uint64_t &tested = occl_owner_tested_[asked[i].owner];
             tested = std::max(tested, frame);
             if (pixels) {
-                uint64_t &seen = occl_owner_seen_[asked[i].second];
+                uint64_t &seen = occl_owner_seen_[asked[i].owner];
                 seen = std::max(seen, frame);
             }
             counts_.occl_answers++;
@@ -8588,10 +8631,7 @@ private:
     }
     // A box (middle, half size, w) in each of a skinned draw's two spaces, drawn under the count `index` writing
     // nothing, by the set-up s's place: false when it cannot be (a corner at or behind the eye: the eye is in it)
-    bool occl_box(const float (*box)[6], uint8_t sets, float w, const float (*vm)[16], const Setup &s, int index) {
-        if (index < 0) {
-            return false;
-        }
+    bool occl_box(const float (*box)[6], uint8_t sets, float w, const float (*vm)[16], const Setup &s, OcclDraw &o) {
         float corners[2][8][4];
         int boxes = 0;
         for (int set = 0; set < 2; set++) {
@@ -8637,11 +8677,10 @@ private:
         ps.blend = blend_of(SCE_GXM_BLEND_FUNC_NONE, SCE_GXM_BLEND_FACTOR_ONE, SCE_GXM_BLEND_FACTOR_ZERO, SCE_GXM_COLOR_MASK_NONE);
         tape_pause(8);
         bool drawn = false;
-        if (apply(ps, prim_program_, 0)) {
-            occl_test(index);
+        if (apply(ps, prim_program_, 0) && occl_before(o)) {
             stream(v);
             checked(draw_call(prim_indices_, uint32_t(boxes) * 36, false), "sceGxmDraw (a box: is it seen?)");
-            occl_test_end(index);
+            occl_test_end(o.index);
             counts_.occl_boxes++;
             drawn = true;
         }
@@ -9571,11 +9610,12 @@ private:
                     return;
                 }
                 // (behind walls: occl_ above. Left out when it was hidden and its box is drawn to ask again)
-                int occl_index = -1;
+                OcclDraw occl;
                 if ((d.kind == RD_KIND_ENTITY || d.kind == RD_KIND_MAP_OBJECT) && occl_can()) {
-                    const uint64_t key = occl_key(d);
-                    occl_index = occl_ask(key, occl_owner(d));
-                    if (occl_index >= 0 && occl_hidden(key) && !l.order.empty()) {
+                    occl.want = true;
+                    occl.key = occl_key(d);
+                    occl.owner = occl_owner(d);
+                    if (occl_hidden(occl.key) && !l.order.empty()) {
                         const SkinGroup &first = l.groups[l.order[0]];
                         bool changed = l.fogcol && front_.put(gs_reg::fogcol, d.fogcol);
                         changed |= put_ops(first.ops);
@@ -9584,19 +9624,13 @@ private:
                         }
                         Setup made;
                         const Setup &s = setup_of(first.kept, front_.prim_in_effect(), made);
-                        if (s.draw && occl_box(l.box, l.sets, l.w, vm, s, occl_index)) {
+                        if (s.draw && occl_box(l.box, l.sets, l.w, vm, s, occl)) {
                             counts_.occl_skipped++;
                             leave();
                             return;
                         }
                     }
                 }
-                struct OcclEnd {
-                    Renderer *r;
-                    int index;
-                    ~OcclEnd() { r->occl_test_end(index); }
-                } occl_end{this, occl_index};
-                occl_test(occl_index);
                 const VertexProgram *set_for = nullptr;
                 float set_place[7] = {};
                 if (l.order.empty()) { // (its first time: each set-up made to see which are soft)
@@ -9646,7 +9680,11 @@ private:
                     }
                     PORT_STAGE(ST_DRAW);
                     stream(l.vertices);
+                    const bool tested = occl_before(occl);
                     checked(draw_call(l.indices + group.first_index, group.index_count), "sceGxmDraw (a part of a skinned model)");
+                    if (tested) {
+                        occl_test_end(occl.index);
+                    }
                     counts_.runs++;
                     counts_.skin_groups++;
                     counts_.skin_batches += group.batches;

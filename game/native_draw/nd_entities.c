@@ -30,6 +30,7 @@
 #include "libvu0.h"
 #include "port/render.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 void Packet_BeginGsRegisters(void);
@@ -45,6 +46,8 @@ float asinf(float);
 float atan2f(float, float);
 
 extern f32 identity_matrix[16];
+extern f32 world_screen_matrix[16]; /* VU1 0x00: what GsDraw_QueueVu1Matrix sent last */
+extern u32 frame_counter;
 
 /* a part's data blocks at most (ModelPart.data_count's 11 bits), as native_draw.c's */
 #define ND_MAX_MESHES 2048
@@ -256,4 +259,111 @@ int NativeDraw_Skinned(ModelInstance *model, int kind, const void *owner) {
     }
     queue_vu1_state(model, last);
     return 1;
+}
+
+/* ---- Creatures out of view (port/render/render.cpp, "Skinned parts' boxes") --------------------------------------
+   As the renderer's out-of-view test (vita_gs.cpp's view_planes and ViewPlanes::outside) sees them, but before
+   anything is sent: each part's matrices as NativeDraw_Skinned makes them, by world_screen_matrix, and the box of
+   each of its sets outside one of the window's four edges or behind the eye. The boxes are a little larger here (2%
+   and a unit) and so is the window (2 pixels more), for the arithmetic done in another order than the renderer's. */
+static int box_outside(const f32 *vm, const float *window, const float box[6], float w) {
+    float n[5][4];
+    int i;
+    int k;
+
+    for (i = 0; i < 4; i++) {
+        float x = vm[i * 4], y = vm[i * 4 + 1], q = vm[i * 4 + 3];
+
+        n[0][i] = x - (window[0] - 2.0f) * q;
+        n[1][i] = (window[2] + 2.0f) * q - x;
+        n[2][i] = y - (window[1] - 2.0f) * q;
+        n[3][i] = (window[3] + 2.0f) * q - y;
+        n[4][i] = q;
+    }
+    for (k = 0; k < 5; k++) {
+        float d = n[k][0] * box[0] + n[k][1] * box[1] + n[k][2] * box[2] + n[k][3] * w;
+
+        for (i = 0; i < 3; i++) {
+            d += (n[k][i] < 0.0f ? -n[k][i] : n[k][i]) * (box[3 + i] * 1.02f + 1.0f);
+        }
+        if (d < 0.0f) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* each part of the model wholly outside the window seen by world_screen ws */
+static int parts_outside(ModelInstance *model, const f32 *ws, const float *window) {
+    static RdMesh meshes[ND_MAX_MESHES];
+    f32 world[16];
+    f32 vm[16];
+    float box[2][6];
+    float w;
+    ModelPart *part;
+    int drawn = 0;
+    int i;
+
+    part = model->parts;
+    for (i = 0; i < model->part_count; i++, part++) {
+        int parent = MODEL_PART_PARENT_ANY(part);
+        u32 sets;
+        int set;
+
+        if (!part_drawn(part) || part->data_count == 0) {
+            continue; /* (a part with no blocks draws nothing) */
+        }
+        if (!skinned_part_meshes(part, meshes)) {
+            return 0;
+        }
+        sets = rd_skin_box_get(meshes, (u32)part->data_count, box, &w);
+        if (sets == 0 || ((sets & 2) && (parent < 0 || parent >= model->part_count))) {
+            return 0;
+        }
+        for (set = 0; set < 2; set++) {
+            if (!(sets & (1u << set))) {
+                continue;
+            }
+            Matrix_Multiply(world, model->model_matrix, set ? &model->parts[parent] : part);
+            Matrix_Multiply(vm, (void *)ws, world);
+            if (!box_outside(vm, window, box[set], w)) {
+                return 0;
+            }
+        }
+        drawn++;
+    }
+    return drawn != 0;
+}
+
+int NativeDraw_SkinnedOutOfView(ModelInstance *model, int mode) {
+    static int on = -1;
+    static f32 before[16], now[16];
+    static u32 now_frame = 0xFFFFFFFFu;
+    static int have_before = 0;
+    float window[4];
+
+    if (on < 0) {
+        on = getenv("KF4_SKIN_SKIP") ? atoi(getenv("KF4_SKIN_SKIP")) : 2;
+    }
+    if (on == 0 || (mode == 0 && on < 2) || (mode != 0 && mode != 1) || model->parts == NULL || model->part_count == 0 ||
+        !rd_view_window_get((u32)mode, window)) {
+        return 0;
+    }
+    if (mode == 1) {
+        return parts_outside(model, world_screen_matrix, window);
+    }
+    /* the world's camera: this frame's, and the one before's (frame_counter counts the game's frames) */
+    if (frame_counter != now_frame) {
+        have_before = now_frame != 0xFFFFFFFFu && frame_counter == now_frame + 1;
+        memcpy(before, now, sizeof(before));
+        memcpy(now, world_screen_matrix, sizeof(now));
+        now_frame = frame_counter;
+    }
+    if (!parts_outside(model, world_screen_matrix, window)) {
+        return 0;
+    }
+    if (!port_frame_interp()) {
+        return 1;
+    }
+    return have_before && parts_outside(model, before, window);
 }

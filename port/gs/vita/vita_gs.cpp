@@ -1968,7 +1968,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0, heap_resets = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, mirror_draws = 0, mirror_out = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0, heap_resets = 0;
     uint64_t occl_asked = 0, occl_answers = 0, occl_hidden = 0, occl_skipped = 0, occl_boxes = 0, occl_shadows = 0, occl_spoiled = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t self_products = 0, self_products_none = 0; // (add_primitive: the menus' brightness)
@@ -2740,6 +2740,9 @@ public:
                 (unsigned long long)c.passes, (unsigned long long)c.ripples, (unsigned long long)c.gs_strips,
                 (unsigned long long)c.reflection_skipped, (unsigned long long)c.mirror_cuts, (unsigned long long)c.vis_passed,
                 (unsigned long long)c.vis_hidden, (unsigned long long)c.vis_out, (unsigned long long)c.vis_none);
+        fprintf(out, "[stats] vita gs the mirror image (the water's reflection): %llu draws handed over, %llu of them wholly out "
+                     "of view\n",
+                (unsigned long long)c.mirror_draws, (unsigned long long)c.mirror_out);
         fprintf(out, "[stats] vita gs hidden behind walls (KF4_VITA_OCCLUSION=0: off): %llu creatures' and objects' draws asked "
                      "after, %llu answers, %llu of them nothing seen; %llu draws left out (%llu boxes drawn to ask again), "
                      "%llu shadows with them; %llu drawn partly in another scene (their answers not used)\n",
@@ -7859,6 +7862,7 @@ private:
         } release{held};
         const RdDraw &d = *held.draw;
         const RdCamera &cam = *held.camera;
+        counts_.mirror_draws += cam.mode == 1;
         if (d.program == RD_PROGRAM_PREPARE) {
             // (made now, some a frame, rather than all in the frame that sees them. Not when little memory is left:
             // a full one has everything let go and made again)
@@ -8042,6 +8046,7 @@ private:
                 counts_.meshes_culled += list->culled;
                 counts_.meshes_refused += list->refused;
                 counts_.reflection_skipped += unseen ? list->culled : 0;
+                counts_.mirror_out += cam.mode == 1;
                 counts_.lists_culled++;
                 vertex_uniforms_ = false;
                 return;
@@ -8328,6 +8333,23 @@ private:
         pass_skip_ = false;
     }
 
+    // The window a camera of the world (mode 0) or of the mirror image (1) draws the creatures into, for the game's
+    // thread: it leaves out a creature of that camera's wholly out of it before sending it (rd_view_window_get,
+    // NativeDraw_SkinnedOutOfView). Only the creatures' draws say it: other models of mode 0 go elsewhere (the menus')
+    struct Published {
+        uint64_t serial = ~uint64_t(0);
+        uint32_t camera = ~0u;
+    } published_[2];
+    void publish_window(const RdDraw &d, const RdCamera &cam) {
+        if (d.kind != RD_KIND_ENTITY || cam.mode > 1 || (published_[cam.mode].serial == scene_serial_ && published_[cam.mode].camera == d.camera)) {
+            return;
+        }
+        published_[cam.mode] = {scene_serial_, d.camera};
+        float window[4];
+        window_of(front_.registers(), window);
+        rd_view_window_put(cam.mode, window);
+    }
+
     // The mirror image (the reflection of maps 008, 009 and 014, map 041's mirror) cut at its water, as the PC
     // renderers cut it (vu1_record.hpp's vu1_mirror_plane, port_reflection_clip()): the game mirrors the whole scene and
     // cuts nothing, so what is under the water shows over it. cut: for each vertex matrix, the row whose product with
@@ -8376,7 +8398,11 @@ private:
         if (counts_.shown > water_seen_ + 3) {
             return true;
         }
-        // (the chip's word on the frames just drawn: the water was in the frame and every pixel of it behind something)
+        // (the chip's word on the frames just drawn: the water was in the frame and every pixel of it behind something.
+        // Not while blocks of it reach past the GS's range: the chip saw only the triangles drawn)
+        if (counts_.shown <= water_near_ + 3) {
+            return false;
+        }
         if (vis_polled_ != counts_.shown) {
             vis_polled_ = counts_.shown;
             vis_poll();
@@ -8792,13 +8818,23 @@ private:
             ripple_places_.resize(n);
             ripple_adc_.resize(n);
             uint32_t window = 0;
+            bool past = false;
             for (uint32_t v = 0; v < n; v++) {
                 const int32_t *q = &mesh->vertices[size_t(v) * 16];
                 RipplePlace at = ripple_place(k, float(q[0]), float(q[1]), float(q[2]));
                 ripple_places_[v] = at;
-                window |= uint32_t(at.z) > 0xFFFF0u || ((at.x | at.y) & int32_t(0xFFFF0000u)) != 0;
+                const bool out = uint32_t(at.z) > 0xFFFF0u || ((at.x | at.y) & int32_t(0xFFFF0000u)) != 0;
+                past = past || out;
+                window |= out;
                 ripple_adc_[v] = window != 0 || (uint32_t(q[7]) & 0x8000u) != 0;
                 window = (window << 1) & 7;
+            }
+            // (a block in view with points past the GS's range: its triangles there are not drawn, and say nothing of
+            // whether the water is on the screen. Looking down at the water at one's feet every triangle near has such a
+            // point, now and then all of those in the frame: it is taken as seen, by both of water_unseen's rules. Else
+            // the reflection was left out for a few frames and came back from a cleared buffer, the water flickering)
+            if (past) {
+                water_near_ = water_seen_ = counts_.shown;
             }
             front_.write_packed_tag(0x54);
             int32_t was[2][2] = {};
@@ -9229,6 +9265,13 @@ private:
         l.net_count = uint32_t(net.size());
         l.ok = true;
         counts_.mesh_bytes += vertices * SKIN_VERTEX + indices * 2;
+        { // (for the game's thread: creatures wholly out of view are not sent, rd_skin_box_get)
+            std::vector<RdMesh> ids(l.meshes.size());
+            for (size_t i = 0; i < ids.size(); i++) {
+                ids[i] = l.meshes[i]->id;
+            }
+            rd_skin_box_put(ids.data(), uint32_t(ids.size()), l.sets, l.box, l.w);
+        }
     }
 
     // VU1's set-up for a model matrix in plain floats. The vertex matrix: world to screen by the model
@@ -9415,6 +9458,22 @@ private:
         gh = float(std::max(16u, bits(sc, 48, 11) + 1));
     }
 
+    // The window the two contexts draw in (GS pixels, 2 more each way): left, top, right, bottom
+    static void window_of(uint64_t o1, uint64_t o2, const float sizes[4], float out[4]) {
+        const float x1 = float(bits(o1, 0, 16)) / 16.0f, x2 = float(bits(o2, 0, 16)) / 16.0f;
+        const float y1 = float(bits(o1, 32, 16)) / 16.0f, y2 = float(bits(o2, 32, 16)) / 16.0f;
+        out[0] = std::min(x1, x2) - 2.0f;
+        out[1] = std::min(y1, y2) - 2.0f;
+        out[2] = std::max(x1 + sizes[0], x2 + sizes[2]) + 2.0f;
+        out[3] = std::max(y1 + sizes[1], y2 + sizes[3]) + 2.0f;
+    }
+    void window_of(const GsRegisterFile &r, float out[4]) const {
+        float sizes[4];
+        frame_size(r, 0, sizes[0], sizes[1]);
+        frame_size(r, 1, sizes[2], sizes[3]);
+        window_of(r.reg[gs_reg::xyoffset_1], r.reg[gs_reg::xyoffset_2], sizes, out);
+    }
+
     // The view's planes for a vertex matrix vm (ViewPlanes), made again when an XYOFFSET changed: the window is the
     // frame's by either context's XYOFFSET, with two pixels more on each side; the far and near planes are left to the
     // chip. A box wholly outside one of them has no pixel in the frame: each is a straight inequality in the GS's x, y
@@ -9439,10 +9498,9 @@ private:
         v.offsets[0] = o1;
         v.offsets[1] = o2;
         memcpy(v.sizes, sizes, sizeof(sizes));
-        const float x1 = float(bits(o1, 0, 16)) / 16.0f, x2 = float(bits(o2, 0, 16)) / 16.0f;
-        const float y1 = float(bits(o1, 32, 16)) / 16.0f, y2 = float(bits(o2, 32, 16)) / 16.0f;
-        const float left = std::min(x1, x2) - 2.0f, top = std::min(y1, y2) - 2.0f;
-        const float right = std::max(x1 + sizes[0], x2 + sizes[2]) + 2.0f, bottom = std::max(y1 + sizes[1], y2 + sizes[3]) + 2.0f;
+        float edges[4];
+        window_of(o1, o2, sizes, edges);
+        const float left = edges[0], top = edges[1], right = edges[2], bottom = edges[3];
         for (int i = 0; i < 4; i++) {
             float x = vm[i * 4], y = vm[i * 4 + 1], w = vm[i * 4 + 3];
             v.n[0][i] = x - left * w;
@@ -9501,6 +9559,7 @@ private:
         counts_.draws++;
         counts_.skinned++;
         const bool unseen = reflection_unseen();
+        publish_window(d, cam);
         int points = std::max(0, std::min(4, int(int16_t(d.point_count))));
         float vm[2][16], lights[6][4], pp[32], pc[16], sphere[4][4];
         vertex_matrix(cam, &d.model[0][0], vm[0]);
@@ -9607,6 +9666,7 @@ private:
                 if (unseen || outside(l.sets, l.box, l.w)) {
                     counts_.meshes_culled += l.meshes.size();
                     counts_.reflection_skipped += unseen ? l.meshes.size() : 0;
+                    counts_.mirror_out += cam.mode == 1;
                     leave();
                     return;
                 }
@@ -9873,6 +9933,7 @@ private:
     int vis_set_ = -1;
     uint64_t vis_tested_ = 0, vis_passed_ = 0, vis_polled_ = ~0ull;
     uint64_t water_seen_ = 0; // the last frame (of those shown) with some of the reflection's water on the screen
+    uint64_t water_near_ = 0; // the last with a block of it in view and points past the GS's range (draw_ripple)
     const bool skip_reflection_ = !getenv("KF4_VITA_GS_REFLECTION") || atoi(getenv("KF4_VITA_GS_REFLECTION")) == 0;
     Arena hold_; // the vertices of the batches kept (plain memory)
     std::vector<Held> held_;

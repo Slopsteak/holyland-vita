@@ -267,6 +267,18 @@ extern RdStats rd_stats;
    on it keep less (the meshes here, the upload blocks' copies). 0 on other hosts. Read with __atomic_load_n. */
 extern int rd_heap_tight;
 
+/* ---- Creatures out of view left out before they are sent (render.cpp, "Skinned parts' boxes") -------------- */
+/* A Vita's renderer, each skinned part it makes a list of (port/gs/vita/vita_gs.cpp, make_skin_list): the box around
+   the points of each of its two matrices' sets (middle, half size, in that matrix's space; sets: bit 0 the part's,
+   bit 1 the parent's) and their w */
+void rd_skin_box_put(const RdMesh *meshes, uint32_t count, uint32_t sets, const float box[2][6], float w);
+/* The game's thread: those of a part's meshes (as rd_meshes_from_blocks gives them); 0 if not known, else sets */
+uint32_t rd_skin_box_get(const RdMesh *meshes, uint32_t count, float box[2][6], float *w);
+/* The window (GS pixels: left, top, right, bottom) the renderer last drew a camera's draws into, by its mode (0 the
+   world's, 1 the mirror image's), set by it; 0 if none yet */
+void rd_view_window_put(uint32_t mode, const float window[4]);
+int rd_view_window_get(uint32_t mode, float window[4]);
+
 /* KF4_ND_DUMP=FILE (debug only): the core writes what it is handed to FILE (render.cpp, "KF4_ND_DUMP";
    tools/nd_measure.py reads it); rd_dump_note adds a line of the caller's. Both nothing when it is unset. */
 int rd_dump_enabled(void);

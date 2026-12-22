@@ -671,6 +671,45 @@ are the same pixel for pixel with it off and on (but the torches' flames). The b
 pictures a second to 56 and 60; the slowest views stay at 24-30, held by the game's own 13-15 ms and the render
 thread's walk over about 650 skinned models a frame, most of them out of view (14-18 ms), which this does not shorten.
 
+### The water's reflection, and creatures out of view (2026-12-22)
+
+The owner's walk from the Holy Forest's save to the Heart of the Forest (map 13 to 14, a recorded session) fell to about
+24 pictures a second by the water. Without the reflection (`KF4_REFLECTION_SOURCE=always`) the same replay ran 57-60. The
+game draws the whole world a second time for it, through the mirror camera, into a 256 by 256 buffer. Of that second
+world's draws over the walk (269 thousand), 231 thousand were creatures' parts, and 63% of those were wholly out of the
+mirror camera's view: the renderer left them out, but only after the game had sent them, their textures included, and
+the DMA thread had read them. The stage sampler put the reflection at 2.7 ms a vblank on the DMA thread, the most of it
+the textures sent again (0.6) and the skinned models' walk (0.4).
+
+- **Creatures out of view are not sent.** `Entity_DrawAll` (patches/game/entity.patch) asks
+  `NativeDraw_SkinnedOutOfView` (game/native_draw/nd_entities.c) before a creature's draw, for both cameras: the main
+  one and the mirror's. The renderer keeps each skinned list's boxes (`make_skin_list`: `rd_skin_box_put`, keyed by its
+  meshes) and the window each camera drew the creatures into this scene (`publish_window`: `rd_view_window_put`). The
+  game's thread tests every drawn part's box, by the part's matrix and its parent's, against the camera's matrix and
+  that window (2 pixels and 2% more), and leaves the creature out when all are outside. Any part with no box yet, or
+  no window yet, and it is drawn. In the main camera with pictures between it must be outside the frame before's
+  camera too (they move the frame's vertices toward it). `KF4_SKIN_SKIP`: 0 off, 1 the mirror only, 2 both (the
+  default).
+- **The water looked down at.** Looking down at the water at one's feet, every triangle of the water near the eye has a
+  point past the GS's range and is not drawn (as on the PS2), and now and then none of those in the frame is: both of
+  `water_unseen`'s rules then said the water was not seen, and after 3 frames the mirrored world was left out, to come
+  back from a cleared buffer: the water flickered at some angles. A block in view with such points is now taken as seen
+  (`water_near_`) by both rules.
+- Tried and left out: drawing the mirror camera only into the box of the water on the screen (every water block drawn in
+  the last 8 frames, projected and clipped at the eye): correct, but only 1% more of the mirrored world left out at the
+  pond.
+
+Checked on the owner's Vita: with the skip on and off, the pond (10 pictures, 60 a second, with pictures between), the
+jail's walk (11) and a turn at map 13 (7) are the same pixel for pixel. (With the creatures calm, `--enemies-ignore
+--enemies-pass`, two runs of the pond alike differ from each other by specks on its walls, whichever the skip.) Looking down at the pond in steps (160
+pictures), the water is the same as with the reflection never left out (`KF4_VITA_GS_REFLECTION=1`). The walk replayed
+with the creatures calm, skip on against off: 53.0 pictures a second against 51.1 over the whole; at 40 s by the water
+44.8 against 39.0, at 60 s 59.4 against 54.2, at 80 s 31.2 against 28.8.
+
+Other ways to a cheaper reflection, not done: drawing the mirrored world every other game frame and keeping the buffer
+for the next (half its cost, the reflection a frame late); fewer of its kinds (its effects are about a tenth of its
+draws); a smaller buffer (the chip's time is not what holds it: the game's and the DMA thread's are).
+
 ### Two threads, and a C++ library that saw one (2026-12-13)
 
 GCC's C++ library decides whether a program has threads by whether `pthread_cancel` is linked into it. Nothing here

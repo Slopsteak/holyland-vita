@@ -1769,3 +1769,79 @@ extern "C" int rd_replay_record(uint32_t type, const void *data, size_t size) {
     }
     return 1;
 }
+
+// ---- Skinned parts' boxes, for creatures out of view ----------------------------------------------------------------
+// Most of the creatures the game sends are out of the camera's view: of a walk in the Heart of the Forest, 231 thousand
+// of the water reflection's 269 thousand draws were creatures' parts, 63% of them thrown away by the renderer's
+// out-of-view test, after the game had built them and sent each model's textures again. The renderer knows each
+// skinned part's box (its points in its matrices' spaces, which no pose changes); it leaves them here, by the part's
+// meshes, with the window it draws each camera into, and the game's thread asks before a creature is sent
+// (game/native_draw/nd_entities.c, NativeDraw_SkinnedOutOfView).
+namespace {
+struct SkinBox {
+    uint64_t hash = 0;
+    uint32_t count = 0, sets = 0;
+    float box[2][6] = {};
+    float w = 0.0f;
+};
+constexpr uint32_t SKIN_BOXES = 4096; // (a power of two)
+SkinBox skin_boxes[SKIN_BOXES];
+std::mutex skin_boxes_lock;
+std::atomic<uint32_t> window_bits[2][4];
+std::atomic<int> window_known[2];
+
+uint64_t skin_box_hash(const RdMesh *meshes, uint32_t count) {
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ count;
+    for (uint32_t i = 0; i < count; i++) {
+        h = (h ^ meshes[i]) * 0x100000001B3ull;
+        h ^= h >> 29;
+    }
+    return h | 1u;
+}
+} // namespace
+
+extern "C" void rd_skin_box_put(const RdMesh *meshes, uint32_t count, uint32_t sets, const float box[2][6], float w) {
+    const uint64_t h = skin_box_hash(meshes, count);
+    std::lock_guard<std::mutex> lock(skin_boxes_lock);
+    SkinBox &b = skin_boxes[h & (SKIN_BOXES - 1)];
+    b.hash = h;
+    b.count = count;
+    b.sets = sets;
+    memcpy(b.box, box, sizeof(b.box));
+    b.w = w;
+}
+
+extern "C" uint32_t rd_skin_box_get(const RdMesh *meshes, uint32_t count, float box[2][6], float *w) {
+    const uint64_t h = skin_box_hash(meshes, count);
+    std::lock_guard<std::mutex> lock(skin_boxes_lock);
+    const SkinBox &b = skin_boxes[h & (SKIN_BOXES - 1)];
+    if (b.hash != h || b.count != count) {
+        return 0;
+    }
+    memcpy(box, b.box, sizeof(b.box));
+    *w = b.w;
+    return b.sets;
+}
+
+extern "C" void rd_view_window_put(uint32_t mode, const float window[4]) {
+    if (mode > 1) {
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        uint32_t bits;
+        memcpy(&bits, &window[i], 4);
+        window_bits[mode][i].store(bits, std::memory_order_relaxed);
+    }
+    window_known[mode].store(1, std::memory_order_release);
+}
+
+extern "C" int rd_view_window_get(uint32_t mode, float window[4]) {
+    if (mode > 1 || !window_known[mode].load(std::memory_order_acquire)) {
+        return 0;
+    }
+    for (int i = 0; i < 4; i++) {
+        const uint32_t bits = window_bits[mode][i].load(std::memory_order_relaxed);
+        memcpy(&window[i], &bits, 4);
+    }
+    return 1;
+}

@@ -1003,7 +1003,8 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/full_letters_blob.cpp
             -P ${CMAKE_SOURCE_DIR}/cmake/binary_array.cmake
     DEPENDS ${CMAKE_SOURCE_DIR}/port/gs/shared/full_letters.zst ${CMAKE_SOURCE_DIR}/cmake/binary_array.cmake
     COMMENT "The Japanese letters" VERBATIM)
-add_library(kf4_pc_textures STATIC port/gs/shared/pcr_textures.cpp port/gs/shared/finer_pictures.cpp
+add_library(kf4_pc_textures STATIC port/gs/shared/pcr_textures.cpp port/gs/shared/block_owners.cpp
+            port/gs/shared/finer_pictures.cpp
             port/gs/shared/font_sheet.cpp port/gs/shared/full_letters.cpp ${CMAKE_BINARY_DIR}/full_letters_blob.cpp
             port/gs/shared/text_pictures.cpp port/gs/shared/button_pictures.cpp port/gs/shared/mip_chain.cpp)
 target_include_directories(kf4_pc_textures PUBLIC port/gs/shared)
@@ -1016,6 +1017,11 @@ target_link_libraries(pcr_textures_test PRIVATE kf4_pc_textures)
 set_target_properties(pcr_textures_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_compile_options(kf4_pc_textures PRIVATE -Wall -Wextra)
 target_compile_options(pcr_textures_test PRIVATE -Wall -Wextra)
+# (times, not a test: which upload wrote each block last, over uploads sent as map 13 sends them)
+add_executable(block_owners_bench EXCLUDE_FROM_ALL tests/block_owners_bench.cpp)
+target_link_libraries(block_owners_bench PRIVATE kf4_pc_textures kf4_pc_gif)
+set_target_properties(block_owners_bench PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(block_owners_bench PRIVATE -Wall -Wextra)
 add_executable(font_sheet_test tests/font_sheet_test.cpp)
 target_link_libraries(font_sheet_test PRIVATE kf4_pc_textures)
 set_target_properties(font_sheet_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

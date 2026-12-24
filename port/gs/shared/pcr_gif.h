@@ -42,6 +42,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -151,6 +152,8 @@ public:
         (void)block;
         image_upload(transfer, bytes, UploadEnd::complete);
     }
+    // (a known block about to be let go: no upload after this names it, and its bytes are no longer to be had)
+    virtual void known_upload_forgotten(uint32_t block) { (void)block; }
     virtual void local_copy(const TransferRegisters &transfer) = 0;
     virtual void local_to_host(const TransferRegisters &transfer) = 0;
     virtual void native_draw(uint64_t value) = 0;
@@ -203,7 +206,10 @@ public:
 
     // Where the blocks the port's register 0x7A names are (known_uploads.h): the process's own in the renderers; none
     // (the default) drops such writes, counted
-    void use_known_blocks(KnownBlocks *blocks) { known_ = blocks; }
+    void use_known_blocks(KnownBlocks *blocks) {
+        known_ = blocks;
+        named_.fill(Named{});
+    }
     // Writes of 0x7A that named a block not there (none should: kf4-dma adds a block before naming it)
     uint64_t unknown_blocks() const { return unknown_blocks_; }
 
@@ -304,6 +310,13 @@ private:
     uint32_t kicks_ = 0;
     uint32_t native_kick_ = no_kick; // (number_native_kicks)
     KnownBlocks *known_ = nullptr;
+    // (the blocks last named, by their ids' low bits: a frame names the same hundred again, and KnownBlocks' are behind
+    // a lock. One forgotten is dropped here too)
+    struct Named {
+        uint32_t id = 0;
+        std::shared_ptr<const std::vector<uint8_t>> bytes;
+    };
+    std::array<Named, 256> named_;
     uint64_t unknown_blocks_ = 0;
     uint32_t st_src_ = no_kick, rgba_src_ = no_kick, q_src_ = no_kick, rgba_q_src_ = no_kick, uv_src_ = no_kick;
     void (*poll_)() = nullptr;

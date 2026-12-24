@@ -68,6 +68,7 @@ void pcr_known_uploads_print(FILE *out);
 #ifdef __cplusplus
 }
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -113,7 +114,19 @@ struct KnownUploadsCounts {
 // go). Past kept_bytes_cap the least recently named are let go, down to seven eighths of it.
 class KnownUploads {
 public:
-    explicit KnownUploads(KnownBlocks &blocks, size_t kept_bytes_cap = size_t(128) << 20, uint32_t min_qwords = 8);
+    // How the bytes at an address are compared with the block's kept copy
+    enum class Look {
+        whole,       // all of them at each name
+        places,      // a Vita's (same_bytes): a block of 4 KB or more at 16 places, and a part whole, once in 128 names
+        places_apart // ... each place read from the kept copy itself, by memcmp (as until 2026-12-23: a test's)
+    };
+#ifdef __vita__
+    static constexpr Look kLook = Look::places;
+#else
+    static constexpr Look kLook = Look::whole;
+#endif
+    explicit KnownUploads(KnownBlocks &blocks, size_t kept_bytes_cap = size_t(128) << 20, uint32_t min_qwords = 8,
+                          Look look = kLook);
 
     // feed: whole qwords; runs: its IMAGE tags whose data is whole in it, in order. The feed itself when no run was
     // named, else the rewritten feed (held until the next call)
@@ -135,6 +148,8 @@ private:
         uint64_t last_named = 0;
         uint32_t named_times = 0; // (a Vita's: same_bytes)
         uint64_t last_checked = 0;
+        // (same_bytes: the kept copy's bytes at the places looked at, side by side)
+        std::array<uint8_t, 256> places{};
         // (name_data's: the count of the disc's writes when it was last named, when that was, and the part of it
         // compared whole next)
         uint32_t writes_seen = 0;
@@ -150,6 +165,7 @@ private:
     KnownBlocks &blocks_;
     size_t cap_;
     uint32_t min_qwords_;
+    Look look_;
     std::unordered_map<uint64_t, Block> by_place_; // (key: the EE address << 32 | the qwords)
     std::vector<uint32_t> forgets_;                // (let go, not yet written into the feed)
     std::vector<uint8_t> out_;

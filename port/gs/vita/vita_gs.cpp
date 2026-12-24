@@ -56,6 +56,7 @@
 #include "../../render/vu1_record.hpp"
 #include "../../render/pass_draw.hpp"
 #include "../../render/ripple.hpp"
+#include "../shared/block_owners.h"
 #include "../shared/known_uploads.h"
 #include "../shared/gsn_vram.h"
 #include "../shared/pcr_gif.h"
@@ -935,6 +936,9 @@ struct Bound {
     float ox = 0.0f, oy = 0.0f; // where the GS's texel 0, 0 is in them (a buffer the game drew into: Screen)
     bool nearest = false;       // (a buffer the game drew into, read with no filter: add_primitive's `tex`)
     bool soft = false;          // (one of the uploads') some texel's alpha is under 0x80, the GS's 1
+    uint64_t content = 0;       // (by_content_'s key it was last found or made by, 0: none)
+    BlockOwners::Rect *rect = nullptr; // (the blocks it is read from, of this generation of owners_'s rectangles)
+    uint32_t rect_generation = 0;
 };
 
 // The last finds in one of the unordered_maps below, by a few of the key's bits. A find there divides by the count
@@ -960,13 +964,6 @@ template <class Value, size_t N> struct Recent {
     }
 };
 
-// The blocks of the GS's memory a rectangle of pixels is in, and whether it is whole blocks
-struct Blocks {
-    std::vector<uint16_t> at;
-    bool whole = false;
-};
-
-// An upload that still owns blocks (Renderer::uploaded): what the store is given when a texture needs it
 // A copy into the chip's memory, which is not cached: 64 bytes at a time, as a few large writes cost it what as many
 // small ones do (the C library's copy writes words)
 static void copy_to_chip(uint8_t *to, const uint8_t *from, size_t n) {
@@ -983,20 +980,6 @@ static void copy_to_chip(uint8_t *to, const uint8_t *from, size_t n) {
         memcpy(to, from, n);
     }
 }
-
-struct Sent {
-    uint32_t token = 0, live = 0, block = 0xFFFFFFFFu;
-    bool applied = false; // the store has it
-    // (a copy inside the GS's memory, Renderer::local_copy: no bytes; and the entries it reads, which stay for it
-    // though they own no block any more, `held` counting those that wait for this one)
-    bool copy = false;
-    uint32_t held = 0;
-    uint32_t rect = 0; // (an upload over parts of blocks: its place, Renderer::uploaded)
-    std::vector<uint32_t> needs;
-    TransferRegisters t;
-    std::shared_ptr<const std::vector<uint8_t>> bytes; // (until applied)
-    size_t size = 0;
-};
 
 struct Setup {
     bool draw = false;
@@ -2005,10 +1988,10 @@ struct Counts {
     uint64_t scenes = 0, shown = 0, draws = 0, runs = 0, triangles = 0, prim_batches = 0, prims = 0;
     uint64_t meshes = 0, mesh_bytes = 0, meshes_refused = 0, textures = 0, texture_bytes = 0, palettes = 0, resets = 0;
     uint64_t cld[8] = {}, clut_unnamed = 0, uploads_unnamed = 0;
-    uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
+    uint64_t clut_again = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
-    uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, mirror_draws = 0, mirror_out = 0, mirror_made = 0, mirror_kept = 0, mirror_dead = 0, mirror_behind = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0, heap_resets = 0;
+    uint64_t copies = 0, copies_unnamed = 0, copies_same = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, mirror_draws = 0, mirror_out = 0, mirror_made = 0, mirror_kept = 0, mirror_dead = 0, mirror_behind = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0, heap_resets = 0;
     uint64_t occl_asked = 0, occl_answers = 0, occl_hidden = 0, occl_skipped = 0, occl_boxes = 0, occl_shadows = 0, occl_spoiled = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t self_products = 0, self_products_none = 0; // (add_primitive: the menus' brightness)
@@ -2061,10 +2044,7 @@ public:
                 (unsigned long long)t.chunks_kept, double(t.chunk_bytes_kept) / 1048576.0,
                 double(t.decoded_bytes_kept) / 1048576.0, double(meshes_arena_.used + meshes_more_.used) / 1048576.0,
                 double(textures_arena_.used) / 1048576.0);
-        size_t waiting = 0, runs = 0;
-        for (const auto &s : sent_) {
-            waiting += s.second.bytes ? s.second.bytes->size() : 0;
-        }
+        size_t waiting = owners_.bytes_held(), runs = 0;
         for (const auto &g : meshes_) {
             runs += g.second.runs.capacity() * sizeof(Run) + sizeof(GpuMesh);
         }
@@ -2072,9 +2052,9 @@ public:
                 "[vita gs] memory %s: the game's meshes %llu, %.1f MB; the renderer's %u, %.1f MB; uploads %u with %.1f "
                 "MB waiting, %.1f MB of recent ones; bound %u, by content %u, palettes %u, texels %u, rects %u\n",
                 when, (unsigned long long)rd_stats.meshes_held, double(rd_stats.mesh_bytes) / 1048576.0,
-                unsigned(meshes_.size()), double(runs) / 1048576.0, unsigned(sent_.size()), double(waiting) / 1048576.0,
+                unsigned(meshes_.size()), double(runs) / 1048576.0, unsigned(owners_.uploads_held()), double(waiting) / 1048576.0,
                 double(recent_bytes_) / 1048576.0, unsigned(bound_.size()), unsigned(by_content_.size()),
-                unsigned(palettes_.size()), unsigned(texels_.size()), unsigned(rect_blocks_.size()));
+                unsigned(palettes_.size()), unsigned(texels_.size()), unsigned(owners_.rects()));
         pcr_known_uploads_print(stderr);
     }
 
@@ -2571,6 +2551,10 @@ public:
                 }
             }
         }
+        // (a map's places go as its blocks do, while the next one's textures are being made; else only when there are
+        // far more than a map has)
+        owners_.tidy(blocks_forgotten_ ? 512 : 2048);
+        blocks_forgotten_ = false;
         if (bound_.size() > 4096 || by_content_.size() > 8192) { // (the old ones are not asked for again)
             state_changed();
             bound_.clear();
@@ -2831,13 +2815,20 @@ public:
                 (unsigned long long)t.uploads, double(t.upload_bytes) / 1048576.0, (unsigned long long)t.uploads_known,
                 (unsigned long long)c.uploads_same,
                 (unsigned long long)t.resolves, (unsigned long long)t.decodes, (unsigned long long)c.uploads_all,
-                (unsigned long long)c.uploads_same, (unsigned long long)c.uploads_applied, (unsigned long long)c.bind_fast,
+                (unsigned long long)c.uploads_same, (unsigned long long)owners_.counts().uploads_applied, (unsigned long long)c.bind_fast,
                 (unsigned long long)c.bind_misses, (unsigned long long)c.clut_loads, (unsigned long long)c.clut_late,
                 (unsigned long long)c.clut_unnamed, (unsigned long long)c.uploads_unnamed,
                 (unsigned long long)c.uploads_parts, (unsigned long long)c.cld[1],
                 (unsigned long long)c.cld[2], (unsigned long long)c.cld[3], (unsigned long long)c.cld[4],
                 (unsigned long long)c.cld[5], (unsigned long long)c.copies, (unsigned long long)c.copies_same,
-                (unsigned long long)c.copies_unnamed, (unsigned long long)c.copies_applied);
+                (unsigned long long)c.copies_unnamed, (unsigned long long)owners_.counts().copies_applied);
+        const BlockOwners::Counts &o = owners_.counts();
+        fprintf(out, "[stats] vita gs, what the GS's blocks hold (KF4_VITA_BY_PLACE=0: by block): %llu signatures known by the last "
+                     "writes, %llu made from the blocks; %llu writes put into the blocks' tables (%llu blocks), %llu written over "
+                     "before that; %u rectangles; %llu palettes the same as TEX0's before; %llu uploads lost\n",
+                (unsigned long long)o.keys_kept, (unsigned long long)o.keys_new, (unsigned long long)o.settled,
+                (unsigned long long)o.settled_blocks, (unsigned long long)o.never_settled, unsigned(owners_.rects()),
+                (unsigned long long)c.clut_again, (unsigned long long)o.lost);
     }
 
     // ---- GifEvents ------------------------------------------------------------------------------------
@@ -3172,6 +3163,13 @@ public:
             kept = cbp;
         }
         tex0 = (tex0 & ~(uint64_t(7) << 61)) | uint64_t(1) << 61;
+        // (what a load reads of TEX0: PSM for the count of entries, CBP, CPSM, CSM and CSA)
+        const uint64_t reads = tex0 & (uint64_t(0x3F) << 20 | uint64_t(0xFFFFFF) << 37);
+        if (by_place_ && reads == clut_reads_ && texclut == clut_reads_texclut_ && clut_reads_epoch_ == owners_.epoch() &&
+            clut_reads_id_ == clut_id_) {
+            counts_.clut_again++;
+            return; // (the last load's words, and nothing written since: the buffer holds this already)
+        }
         uint64_t sig = 0;
         if (!bits(tex0, 55, 1)) { // (CSM1: 16 by 16 pixels, or 8 by 2)
             bool all = psm == 0x13 || psm == 0x1B;
@@ -3193,8 +3191,11 @@ public:
             feed_parts_[2] += times_every_ ? now_us() - t0 : 0;
             return;
         }
-        // (what a load reads of TEX0: PSM for the count of entries, CBP, CPSM, CSM and CSA)
-        uint64_t id = mix(mix(tex0 & (uint64_t(0x3F) << 20 | uint64_t(0xFFFFFF) << 37), texclut), sig) | 1;
+        uint64_t id = mix(mix(reads, texclut), sig) | 1;
+        clut_reads_ = reads;
+        clut_reads_texclut_ = texclut;
+        clut_reads_epoch_ = owners_.epoch();
+        clut_reads_id_ = id;
         if (id == clut_id_) {
             return; // (the buffer holds this already)
         }
@@ -3355,11 +3356,11 @@ public:
             static int lines;
             if (from && counts_.scenes >= from && lines < 80) {
                 lines++;
-                const Blocks &src = rect_blocks(bits(t.bitbltbuf, 0, 14), bits(t.bitbltbuf, 16, 6), bits(t.bitbltbuf, 24, 6),
+                BlockOwners::Rect &src = rect_blocks(bits(t.bitbltbuf, 0, 14), bits(t.bitbltbuf, 16, 6), bits(t.bitbltbuf, 24, 6),
                                                 bits(t.trxpos, 0, 11), bits(t.trxpos, 16, 11), bits(t.trxreg, 0, 12),
                                                 bits(t.trxreg, 32, 12));
                 uint64_t ssig = signature(src);
-                const Blocks &dst = rect_blocks(bits(t.bitbltbuf, 32, 14), bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6),
+                BlockOwners::Rect &dst = rect_blocks(bits(t.bitbltbuf, 32, 14), bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6),
                                                 bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12),
                                                 bits(t.trxreg, 32, 12));
                 fprintf(stderr, "[vita gs] scene %llu copy: %#x (bw %u, psm %#x) at %u,%u to %#x (bw %u, psm %#x) at %u,%u, %ux%u; "
@@ -3368,7 +3369,7 @@ public:
                         bits(t.bitbltbuf, 24, 6), bits(t.trxpos, 0, 11), bits(t.trxpos, 16, 11), bits(t.bitbltbuf, 32, 14),
                         bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11),
                         bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12), (unsigned long long)ssig,
-                        (unsigned long long)signature(dst), unsigned(unapplied_));
+                        (unsigned long long)signature(dst), owners_.waiting());
             }
         }
         if (log_targets_) {
@@ -3409,11 +3410,10 @@ public:
                     }
                 }
             }
-            const Blocks &dst = rect_blocks(dbp, dbw, bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11),
-                                            bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12));
+            const BlockOwners::Rect &dst = rect_blocks(dbp, dbw, bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11),
+                                                       bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12));
             if (!dst.at.empty()) {
-                auto ends = std::minmax_element(dst.at.begin(), dst.at.end());
-                written_over(*ends.first, *ends.second);
+                written_over(dst.lo, dst.hi);
             }
         }
         local_copied(t);
@@ -3526,245 +3526,62 @@ private:
         prim_state_ = false;
     }
 
-    // The blocks a rectangle of a buffer is in (kept by what asks: the game's uploads and textures are few)
-    const Blocks &rect_blocks(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
-        uint64_t key = mix(mix(uint64_t(bp) | uint64_t(bw) << 14 | uint64_t(psm) << 20, uint64_t(x0) | uint64_t(y0) << 16),
-                           uint64_t(w) | uint64_t(h) << 16);
-        auto found = rect_blocks_.find(key);
-        if (found != rect_blocks_.end()) {
-            return found->second;
-        }
-        if (rect_blocks_.size() >= 4096) {
-            rect_blocks_.clear();
-        }
-        Blocks &blocks = rect_blocks_[key];
-        if (!gsn_psm_valid(psm) || w == 0 || h == 0) {
-            return blocks;
-        }
-        // (a block's pixels in each format)
-        uint32_t cw = psm == 0x14 ? 32 : psm == 0x13 || psm == 0x02 || psm == 0x0A || psm == 0x32 || psm == 0x3A ? 16 : 8;
-        uint32_t ch = psm == 0x13 || psm == 0x14 ? 16 : 8;
-        blocks.whole = x0 % cw == 0 && y0 % ch == 0 && w % cw == 0 && h % ch == 0;
-        for (uint32_t y = y0 & ~(ch - 1); y < y0 + h; y += ch) {
-            for (uint32_t x = x0 & ~(cw - 1); x < x0 + w; x += cw) {
-                blocks.at.push_back(uint16_t(gsn_vram_offset(psm, bp, std::max(bw, 1u), x, y, nullptr) / 256 % GS_BLOCKS));
-            }
-        }
-        return blocks;
+    // The blocks a rectangle of a buffer is in, and what they hold: by the uploads that own them (block_owners.h)
+    BlockOwners::Rect &rect_blocks(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
+        return owners_.rect(bp, bw, psm, x0, y0, w, h);
     }
-
-    // What the blocks hold, by the uploads that own them: 0 when one of them is not known that way
-    // What the blocks hold, by their tokens. A block the store was given with no name (token 0) takes a name of
-    // its own here, which stands for whatever that was until the block is written again: so nothing read twice is
-    // unknown the second time. (Without it every texture and palette of map 9 that the game uploads from memory of
-    // its own, with no known block, was looked up in the store at each use: 17 ms a vblank there.)
-    uint64_t signature(const Blocks &blocks) {
-        uint32_t a = 0x9E3779B9u, b = uint32_t(blocks.at.size());
-        for (uint16_t at : blocks.at) {
-            uint32_t token = token_[at];
-            if (token == 0) {
-                token = token_[at] = 0xC0000000u | (++fresh_serial_ & 0x3FFFFFFFu);
-                counts_.fresh_tokens++;
-            }
-            a = (a ^ token) * 0x85EBCA6Bu;
-            b = (b + token) * 0xC2B2AE35u;
-            b ^= b >> 15;
-        }
-        uint64_t h = uint64_t(a) << 32 | b;
-        return h ? h : 1;
-    }
-
-    // The blocks are another upload's from here on: the uploads that owned them hold one block less each, and one
-    // that holds none is let go (the store never needed it)
-    static uint32_t part_token(uint64_t op, uint32_t old) {
-        return std::max(uint32_t(mix(mix(op, old), 0x2545F491) >> 16), 2u);
-    }
-
-    // (op: a write of a part of each block, which then holds what it held with that done to it; rect: an upload's
-    // place, and what the block held before an upload to that same place is what it held before the first such)
-    void take_blocks(const Blocks &blocks, uint32_t id, uint32_t token, uint64_t op = 0, uint32_t rect = 0) {
-        uint32_t last = 0, taken = 0;
-        Sent *owner = nullptr;
-        for (uint16_t at : blocks.at) {
-            uint32_t old = owner_[at];
-            if (old == id && id != 0) {
-                continue;
-            }
-            if (old != 0) {
-                if (old != last) {
-                    last = old;
-                    owner = &sent_.find(old)->second;
-                }
-                if (--owner->live == 0) {
-                    if (owner->held == 0) {
-                        let_go(old);
-                    }
-                    last = 0;
-                }
-            }
-            owner_[at] = id;
-            if (op) {
-                uint32_t before = token_[at];
-                if (rect && part_[at] == rect) {
-                    before = base_[at];
-                } else if (rect) {
-                    base_[at] = before;
-                }
-                part_[at] = rect;
-                token_[at] = part_token(op, before);
-            } else {
-                part_[at] = 0;
-                token_[at] = token;
-            }
-            taken++;
-        }
-        if (id != 0) {
-            sent_.find(id)->second.live = taken;
-        }
-    }
-
-    // An entry that owns no block and that no copy waits for: gone, and with it its hold on what it read
-    void let_go(uint32_t id) {
-        auto it = sent_.find(id);
-        std::vector<uint32_t> needs = std::move(it->second.needs);
-        unapplied_ -= !it->second.applied;
-        copies_waiting_ -= it->second.copy && !it->second.applied;
-        sent_.erase(it);
-        for (uint32_t n : needs) {
-            auto d = sent_.find(n);
-            if (d != sent_.end() && --d->second.held == 0 && d->second.live == 0) {
-                let_go(n);
-            }
-        }
-    }
+    uint64_t signature(BlockOwners::Rect &r) { return owners_.signature(r); }
 
     // A copy inside the GS's memory. The game scrolls a texture this way (a map's water: the texture sent again, copied
     // whole to a spare place and back in two parts, a pixel further each time), and the store makes a copy as a
-    // read of the source and an upload of the result: 3 ms each on a Vita, 17 ms a scene at map 9. So a copy whose
-    // source's blocks are all known by their tokens is kept as the uploads are: what it writes is named by what it
-    // reads and its registers, and the store is given it, after all that was sent before it, only when a texture not
-    // met before is drawn. Over whole blocks they hold nothing of what they held; over parts of blocks each block's
-    // token is its old one with the copy done to it, so those must be known too.
+    // read of the source and an upload of the result: 3 ms each on a Vita, 17 ms a scene at map 9. So a copy is kept as
+    // the uploads are: what it writes is named by what it reads and its registers, and the store is given it, after all
+    // that was sent before it, only when a texture not met before is drawn.
     void local_copied(const TransferRegisters &t) {
         const uint32_t w = bits(t.trxreg, 0, 12), h = bits(t.trxreg, 32, 12);
-        // (by value: rect_blocks may let the first go when the second is made)
-        const Blocks src = rect_blocks(bits(t.bitbltbuf, 0, 14), bits(t.bitbltbuf, 16, 6), bits(t.bitbltbuf, 24, 6),
-                                       bits(t.trxpos, 0, 11), bits(t.trxpos, 16, 11), w, h);
-        const Blocks dst = rect_blocks(bits(t.bitbltbuf, 32, 14), bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6),
-                                       bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), w, h);
+        BlockOwners::Rect &src = rect_blocks(bits(t.bitbltbuf, 0, 14), bits(t.bitbltbuf, 16, 6), bits(t.bitbltbuf, 24, 6),
+                                             bits(t.trxpos, 0, 11), bits(t.trxpos, 16, 11), w, h);
+        BlockOwners::Rect &dst = rect_blocks(bits(t.bitbltbuf, 32, 14), bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6),
+                                             bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), w, h);
+        const TransferRegs regs = {t.bitbltbuf, t.trxpos, t.trxreg};
         counts_.copies++;
-        uint64_t from = src.at.empty() || dst.at.empty() ? 0 : signature(src);
-        if (from && !dst.whole && !signature(dst)) {
-            from = 0;
-        }
-        if (!from) { // (the store's at once; what it wrote is not known here)
+        const uint64_t name = owners_.copy_name(src, dst, regs);
+        if (!name) { // (the store's at once; what it wrote is not known here)
             counts_.copies_unnamed++;
             state_changed();
             flush_clut();
             flush_uploads();
-            store_.copied({t.bitbltbuf, t.trxpos, t.trxreg});
-            take_blocks(dst, 0, 0);
-            epoch_++;
+            store_.copied(regs);
+            owners_.write_unnamed(dst);
             return;
         }
-        const uint64_t op = mix(mix(mix(from, t.bitbltbuf), t.trxpos), t.trxreg) | uint64_t(1) << 63;
-        const uint32_t token = std::max(uint32_t(op ^ op >> 32), 2u);
-        if (dst.whole) {
-            bool same = true;
-            for (size_t i = 0; i < dst.at.size() && same; i++) {
-                same = token_[dst.at[i]] == token;
-            }
-            if (same) {
-                counts_.copies_same++;
-                return;
-            }
+        if (dst.whole && owners_.holds(dst, name)) {
+            counts_.copies_same++;
+            return;
         }
         state_changed();
-        if (copies_waiting_ >= 256) { // (copies of copies with no end: the store's from here)
+        if (owners_.copies_full()) { // (copies of copies with no end: the store's from here)
             flush_clut();
             flush_uploads();
         }
-        uint32_t id = ++sent_serial_;
-        Sent &sent = sent_[id];
-        sent.token = token;
-        sent.copy = true;
-        sent.t = t;
-        // what it reads that the store has not had: the source's owners and, over parts of blocks, the destination's
-        auto need = [&](const Blocks &blocks) {
-            for (uint16_t at : blocks.at) {
-                uint32_t owner = owner_[at];
-                if (owner == 0 || std::find(sent.needs.begin(), sent.needs.end(), owner) != sent.needs.end()) {
-                    continue;
-                }
-                Sent &read = sent_.find(owner)->second;
-                if (!read.applied) {
-                    read.held++;
-                    sent.needs.push_back(owner);
-                }
-            }
-        };
-        need(src);
-        if (!dst.whole) {
-            need(dst);
-        }
-        unapplied_++;
-        copies_waiting_++;
-        take_blocks(dst, id, token, dst.whole ? 0 : op);
-        epoch_++;
+        owners_.copy(src, dst, regs, name);
     }
 
     // The uploads and copies the store has not had yet, in their order
     void flush_uploads() {
         Stage stage(ST_UPLOADS);
-        if (unapplied_ == 0) {
-            return;
-        }
-        std::vector<uint32_t> copies; // (and uploads over parts of blocks: all that kept others for themselves)
-        for (auto &[id, sent] : sent_) {
-            if (sent.applied) {
-                continue;
-            }
-            TransferRegs regs = {sent.t.bitbltbuf, sent.t.trxpos, sent.t.trxreg};
-            if (!sent.needs.empty()) {
-                copies.push_back(id);
-            }
+        if (owners_.anything_to_flush()) {
+            owners_.settle_all();
             Stage storing(ST_STORE);
-            if (sent.copy) {
-                store_.copied(regs);
-                counts_.copies_applied++;
-            } else {
-                std::span<const uint8_t> bytes(sent.bytes->data(), sent.size);
-                // (a map's packs are sent to the same places in turn, 10 MB a frame into 4: most of what each wrote is
-                // another's by now. But all of one that a copy, or an upload over parts of its blocks, waits for)
-                const BlocksHeld still = {owner_.data(), id};
-                const BlocksHeld *held = sent.held == 0 ? &still : nullptr;
-                if (sent.block == 0xFFFFFFFFu) {
-                    store_.upload(regs, bytes, &sent.bytes, held);
-                } else {
-                    store_.upload_known(regs, bytes, sent.block, &sent.bytes, held);
-                }
-                sent.bytes.reset();
-                counts_.uploads_applied++;
-            }
-            sent.applied = true;
+            owners_.flush();
         }
-        unapplied_ = 0;
-        copies_waiting_ = 0;
-        // (the store has what the copies read: nothing is kept for them)
-        for (uint32_t id : copies) {
-            auto it = sent_.find(id);
-            if (it == sent_.end()) {
-                continue;
-            }
-            std::vector<uint32_t> needs = std::move(it->second.needs);
-            it->second.needs.clear();
-            for (uint32_t n : needs) {
-                auto d = sent_.find(n);
-                if (d != sent_.end() && --d->second.held == 0 && d->second.live == 0) {
-                    let_go(n);
-                }
-            }
-        }
+    }
+
+    // (an upload not settled yet has the block's id only: known_uploads.h, block_owners.h)
+    void known_upload_forgotten(uint32_t) override {
+        Stage stage(ST_UPLOADS);
+        owners_.settle_all();
+        blocks_forgotten_ = true;
     }
 
     // The game sends the textures a frame draws with again each frame, many to the same place in turn: a map's
@@ -3776,8 +3593,8 @@ private:
         Stage stage(ST_UPLOADS);
         uint64_t t0 = clock_us();
         uint32_t dbp = bits(t.bitbltbuf, 32, 14);
-        const Blocks &blocks = rect_blocks(dbp, bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11),
-                                           bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12));
+        BlockOwners::Rect &blocks = rect_blocks(dbp, bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11),
+                                                bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12));
         counts_.uploads_all++;
         if (log_scene_ && counts_.scenes >= log_scene_ && log_lines_ < 400) {
             log_lines_++;
@@ -3803,16 +3620,14 @@ private:
             counts_.frame_uploads++;
         }
         if (!blocks.at.empty()) {
-            auto ends = std::minmax_element(blocks.at.begin(), blocks.at.end());
-            written_over(*ends.first, *ends.second);
+            written_over(blocks.lo, blocks.hi);
         }
         if (frame >= 0 && bits(t.bitbltbuf, 56, 6) == 0 && bits(t.bitbltbuf, 48, 6) == screens_[frame].fbw && !blocks.at.empty()) {
             screens_[frame].live = frame_live; // (as it was: frame_upload asks)
             if (frame_upload(frame, bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12),
                              bytes)) {
                 // (the blocks are no upload's any more: a texture there is the buffer, or the store's old pixels)
-                take_blocks(blocks, 0, 0);
-                epoch_++;
+                owners_.write_unnamed(blocks);
                 counts_.us_uploads += clock_us() - t0;
                 return;
             }
@@ -3824,28 +3639,23 @@ private:
                       bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12),
                       bits(t.trxreg, 32, 12), unsigned(bytes.size()));
         }
-        // (over parts of blocks, a 16-colour palette's 8 by 2 pixels: named when what the blocks hold is known, each
-        // then holding that with this written into it)
         // (an upload of no known block is named by its bytes, whatever its size: a picture of 1 MB takes 2 ms to
         // hash, and the same one sent again is then not sent to the store, which takes far longer)
-        bool named = !blocks.at.empty() && (blocks.whole || signature(blocks) != 0);
-        if (!named) { // (the store's at once; what its blocks hold is not known here)
+        if (blocks.at.empty()) { // (no block: a format or a size the GS does not have, the store's to refuse)
             counts_.uploads_unnamed++;
             if (log_targets_) {
                 note_once(mix(0x0BAD, mix(mix(t.bitbltbuf >> 32, t.trxpos >> 32), t.trxreg)),
-                          "an upload with no name: DBP 0x%x DBW %u PSM 0x%x at %u,%u %ux%u, %u bytes, block %d, %u blocks%s, their "
-                          "signature %s", dbp, bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11),
-                          bits(t.trxpos, 48, 11), bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12), unsigned(bytes.size()), int(block),
-                          unsigned(blocks.at.size()), blocks.whole ? " (whole)" : " (parts)", signature(blocks) ? "known" : "not known");
+                          "an upload with no name: DBP 0x%x DBW %u PSM 0x%x at %u,%u %ux%u, %u bytes, block %d", dbp,
+                          bits(t.bitbltbuf, 48, 6), bits(t.bitbltbuf, 56, 6), bits(t.trxpos, 32, 11), bits(t.trxpos, 48, 11),
+                          bits(t.trxreg, 0, 12), bits(t.trxreg, 32, 12), unsigned(bytes.size()), int(block));
             }
             state_changed();
             flush_clut();
             flush_uploads();
             store_.upload({t.bitbltbuf, t.trxpos, t.trxreg}, bytes);
-            take_blocks(blocks, 0, 0);
-            epoch_++;
+            owners_.write_unnamed(blocks);
             feed_parts_[3] += clock_us() - t0;
-        counts_.us_uploads += clock_us() - t0;
+            counts_.us_uploads += clock_us() - t0;
             return;
         }
         uint64_t h = block;
@@ -3862,41 +3672,25 @@ private:
         }
         const uint64_t bytes_name = h;
         h = mix(mix(mix(h, t.bitbltbuf >> 32), t.trxpos >> 32), t.trxreg);
-        uint32_t token = std::max(uint32_t(h ^ h >> 32), 2u); // (0: not known, 1: never written)
-        const uint64_t op = blocks.whole ? 0 : h | uint64_t(1) << 63;
-        const uint32_t rect = blocks.whole ? 0 : uint32_t(mix(mix(t.bitbltbuf >> 32, t.trxpos >> 32), t.trxreg)) | 1u;
-        bool same = true;
-        for (size_t i = 0; i < blocks.at.size() && same; i++) {
-            uint16_t at = blocks.at[i];
-            same = op ? part_[at] == rect && token_[at] == part_token(op, base_[at]) : token_[at] == token;
-        }
-        if (same) {
+        if (owners_.holds(blocks, h)) {
             counts_.uploads_same++;
             feed_parts_[3] += clock_us() - t0;
-        counts_.us_uploads += clock_us() - t0;
+            counts_.us_uploads += clock_us() - t0;
             return;
         }
         state_changed();
-        uint32_t id = ++sent_serial_;
-        Sent &sent = sent_[id];
-        sent.token = token;
-        sent.block = block;
-        sent.t = t;
-        sent.size = bytes.size();
-        if (block != 0xFFFFFFFFu) {
-            sent.bytes = process_known_blocks().find(block);
-        }
-        if (!sent.bytes || sent.bytes->data() != bytes.data()) {
+        BlockOwners::Bytes kept_bytes; // (a known block's are found by its id when they are needed)
+        if (block == 0xFFFFFFFFu) {
             // (a large picture with these bytes sent a moment ago is kept: the title screen sends two in turn, 1.5 MB
             // each vblank, and a copy of each took as long as the hash)
-            const bool large = block == 0xFFFFFFFFu && bytes.size() >= 16384;
+            const bool large = bytes.size() >= 16384;
             auto kept = large ? recent_.find(bytes_name) : recent_.end();
             if (kept != recent_.end() && kept->second->size() == bytes.size()) {
-                sent.bytes = kept->second;
+                kept_bytes = kept->second;
                 counts_.uploads_kept++;
             } else {
                 const uint64_t from = large ? now_us() : 0;
-                sent.bytes = std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end());
+                kept_bytes = std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end());
                 if (large) {
                     counts_.us_copied += now_us() - from;
                     counts_.bytes_copied += bytes.size();
@@ -3904,43 +3698,13 @@ private:
                         recent_.clear();
                         recent_bytes_ = 0;
                     }
-                    recent_[bytes_name] = sent.bytes;
+                    recent_[bytes_name] = kept_bytes;
                     recent_bytes_ += bytes.size();
                 }
             }
         }
-        if (op) {
-            // what the store must have had first: the blocks' owners, or for one that is an upload to this same place
-            // (all of it written over), what that one waited for
-            sent.rect = rect;
-            auto need = [&](uint32_t owner) {
-                if (std::find(sent.needs.begin(), sent.needs.end(), owner) == sent.needs.end()) {
-                    sent_.find(owner)->second.held++;
-                    sent.needs.push_back(owner);
-                }
-            };
-            for (uint16_t at : blocks.at) {
-                uint32_t owner = owner_[at];
-                if (owner == 0) {
-                    continue;
-                }
-                const Sent &before = sent_.find(owner)->second;
-                if (before.applied) {
-                    continue;
-                }
-                if (part_[at] == rect && before.rect == rect) {
-                    for (uint32_t n : before.needs) {
-                        need(n);
-                    }
-                } else {
-                    need(owner);
-                }
-            }
-            counts_.uploads_parts++;
-        }
-        unapplied_++;
-        take_blocks(blocks, id, token, op, rect);
-        epoch_++;
+        counts_.uploads_parts += !blocks.whole;
+        owners_.upload(blocks, {t.bitbltbuf, t.trxpos, t.trxreg}, h, block, bytes.size(), std::move(kept_bytes));
         feed_parts_[3] += clock_us() - t0;
         counts_.us_uploads += clock_us() - t0;
     }
@@ -5905,25 +5669,38 @@ private:
             bound_recent_.put(key, found);
         }
         Bound &b = *found;
-        if (b.epoch == epoch_) {
+        if (b.epoch == owners_.epoch()) {
             return b.ok ? &b : nullptr;
         }
         // (uploads since: the texture by what its blocks and its palette's hold now)
         PORT_STAGE(ST_BIND_SIG);
         bool indexed_format = indexed_psm(psm);
-        uint64_t sig = !indexed_format || (clut_id_ & 1) ? signature(rect_blocks(bits(tex0, 0, 14), bits(tex0, 14, 6), psm, 0, 0, cols, rows)) : 0;
+        uint64_t sig = 0;
+        if (!indexed_format || (clut_id_ & 1)) {
+            if (!by_place_ || !b.rect || b.rect_generation != owners_.generation()) {
+                b.rect = &rect_blocks(bits(tex0, 0, 14), bits(tex0, 14, 6), psm, 0, 0, cols, rows);
+                b.rect_generation = owners_.generation();
+            }
+            sig = signature(*b.rect);
+        }
         uint64_t content = sig ? mix(key, sig) : 0;
         if (content) {
+            if (by_place_ && b.content == content) { // (its blocks hold what they did: it is as it was left)
+                b.epoch = owners_.epoch();
+                counts_.bind_fast++;
+                return b.ok ? &b : nullptr;
+            }
             auto found = by_content_.find(content);
             if (found != by_content_.end()) {
                 b = found->second;
-                b.epoch = epoch_;
+                b.epoch = owners_.epoch();
                 counts_.bind_fast++;
                 return b.ok ? &b : nullptr;
             }
         }
-        b.epoch = epoch_;
+        b.epoch = owners_.epoch();
         b.ok = false;
+        b.content = 0;
         counts_.bind_misses++;
         if (indexed_format) {
             flush_clut();
@@ -5933,7 +5710,7 @@ private:
             log_lines_++;
             fprintf(stderr, "[vita gs] scene %llu texture: TBP 0x%x TBW %u PSM 0x%x %ux%u CBP 0x%x CSA %u, uploads so far %llu\n",
                     (unsigned long long)counts_.scenes, bits(tex0, 0, 14), bits(tex0, 14, 6), psm, tw, th, bits(tex0, 37, 14),
-                    bits(tex0, 56, 5), (unsigned long long)epoch_);
+                    bits(tex0, 56, 5), (unsigned long long)owners_.epoch());
         }
         TextureRegs regs = {tex0, tex1 & ~uint64_t(7 << 2) /* (no mipmaps yet) */, 0, 0, clamp};
         PORT_STAGE(ST_DECODE);
@@ -5944,6 +5721,7 @@ private:
                 fprintf(stderr, "[vita gs] (not from the uploads: source %d, %s)\n", int(a.source), a.texture ? "a texture" : "no texture");
             }
             if (content) {
+                b.content = content;
                 by_content_[content] = b;
             }
             return nullptr;
@@ -6072,6 +5850,7 @@ private:
         b.sy = float(th) / b.h;
         b.ok = true;
         if (content) {
+            b.content = content;
             by_content_[content] = b;
         }
         return &b;
@@ -6376,7 +6155,7 @@ private:
                 if (const Bound *texture = k->s.texture) {
                     uint32_t down = 0;
                     same = source_surface(bits(regs[7], 0, 14), bits(regs[7], 14, 6), down) < 0 &&
-                           (texture->epoch == epoch_ ? texture->ok : bind(r, c, 0, 0) == texture);
+                           (texture->epoch == owners_.epoch() ? texture->ok : bind(r, c, 0, 0) == texture);
                 }
                 if (same) {
                     if (snapshot_valid_ && snapshot_of_ == screen) {
@@ -10469,23 +10248,21 @@ private:
     std::unordered_map<uint64_t, Texels> texels_;
     std::unordered_map<uint64_t, void *> palettes_;
     std::unordered_map<uint64_t, Bound> bound_;
-    uint64_t epoch_ = 1; // moves with each upload or copy that changes the GS's memory
     bool clut_pending_ = false; // a CLUT load owed (texture_written)
     uint64_t clut_tex0_ = 0, clut_texclut_ = 0, clut_sig_ = 0, clut_id_ = 0, clut_serial_ = 0;
     uint32_t cbp_[2] = {0xFFFFFFFFu, 0xFFFFFFFFu}; // CBP0 and CBP1 (texture_written)
-    std::unordered_map<uint64_t, Blocks> rect_blocks_;
-    std::map<uint32_t, Sent> sent_; // the uploads that own blocks, in their order
-    uint32_t sent_serial_ = 0, unapplied_ = 0, copies_waiting_ = 0, fresh_serial_ = 0;
+    // (texture_written: the last load named, what it read of TEX0 and TEXCLUT, the blocks' epoch then, and its name)
+    uint64_t clut_reads_ = 0, clut_reads_texclut_ = 0, clut_reads_epoch_ = 0, clut_reads_id_ = 0;
+    // Which upload or copy wrote each block of the GS's memory last, and those the store has not been given.
+    // (KF4_VITA_BY_PLACE=0: each upload written into the tables by block, as until 2026-12-23)
+    const bool by_place_ = !(getenv("KF4_VITA_BY_PLACE") && atoi(getenv("KF4_VITA_BY_PLACE")) == 0);
+    BlockOwners owners_{store_, [](uint32_t block) { return process_known_blocks().find(block); }, by_place_};
+    bool blocks_forgotten_ = false; // (since the last frame's end)
     // the bytes of the large uploads of no known block sent last, by their hash (uploaded)
     static constexpr size_t RECENT_BYTES = 4u * 1024u * 1024u;
     std::unordered_map<uint64_t, std::shared_ptr<const std::vector<uint8_t>>> recent_;
     size_t recent_bytes_ = 0;
     std::vector<uint8_t> strip_made_; // (strip_vertices)
-    std::array<uint32_t, GS_BLOCKS> owner_{}; // each block's upload in sent_, 0 none
-    std::array<uint32_t, GS_BLOCKS> token_ = filled_tokens(); // and its token: 0 not known, 1 never written
-    // (the place of the upload that last wrote a part of the block, 0 when none has since a whole write; and the
-    // block's token before the first upload to that place)
-    std::array<uint32_t, GS_BLOCKS> part_{}, base_{};
     std::unordered_map<uint64_t, Bound> by_content_; // textures by what their blocks hold (bind)
     bool reset_wanted_ = false;
     std::vector<std::shared_ptr<const RdMeshData>> fetched_;
@@ -10519,11 +10296,6 @@ private:
     uint8_t feed_longest_copy_[512] = {};
     uint64_t feed_parts_[4] = {}, feed_longest_parts_[4] = {};
     Counts before_;
-    static std::array<uint32_t, GS_BLOCKS> filled_tokens() {
-        std::array<uint32_t, GS_BLOCKS> tokens;
-        tokens.fill(1);
-        return tokens;
-    }
     SceGxmTexture last_texture_;
     bool texture_set_ = false;
     const void *last_stream_ = nullptr;

@@ -1952,6 +1952,43 @@ Three recorded sessions' pictures that stayed for 4 vblanks or more, set beside 
   hints drawn 1024 pixels across, about 50 ms on the DMA thread. **The first frame of the world after a shop** has cost the
   DMA thread 120 ms. Both are the renderer's, and still there.
 
+### An upload sent again, by place (2026-12-23)
+
+Map 13 sends 110 to 120 uploads a game frame, nearly all the frame before's, and the DMA thread took 1.73 ms a vblank
+for them ("uploads and copies"), 0.67 to name them and 0.29 to find their textures again. Few change nothing at all: two
+packs of 458 KB take turns at each of two places, and the models' textures and palettes go over their ends, so 61% of the
+uploads put back what another had written over. The time was the count of blocks. An upload that changes a place wrote each
+of its blocks into three tables of 64 KB, and a texture read there after it went through all of its own again. The player's
+session of 89 s, its uploads and TEX0 writes taken from the same session played on a computer, a game frame:
+
+| | by block | by place |
+|---|---|---|
+| blocks written into the tables | 20,400 | 4 |
+| blocks read for the textures' signatures | 17,700, and the palettes' | those of 0.5 signatures |
+| numbers looked at instead, one a rectangle | | 11 or 12 an upload |
+| the session's uploads, palettes and textures on an M4 Max | 153 ms | 37 ms |
+
+- **Which upload wrote each block last** is `port/gs/shared/block_owners.h` now, out of `vita_gs.cpp`, so that a computer
+  can test it. An upload over whole blocks only leaves its name and its number with its rectangle. The rectangles that
+  share a block are listed once, when each is first met. An upload is already there when its rectangle's last write has its
+  name and none of the list has a higher number; a texture's signature is kept by the last write that covers it (or two
+  that do together: textures lie across the two packs) and those since, in their order.
+- The tables by block are still there, written when something has to look at them: a signature not met, a copy, an upload
+  over parts of blocks, the store given the uploads. A block keeps the write of the highest number, whatever the order
+  they are written in. The names, the tokens and the signatures are the ones there were, so a texture is found or made
+  exactly when it was before.
+- An upload not in the tables yet has its known block's id only, so the front end says when a block is about to be
+  forgotten (`known_upload_forgotten`) and all are written first. `--stats` counts uploads lost, which should be 0.
+- **TEX0's palette**: the same words as the last load's, with nothing uploaded since, end there.
+- **Naming**: what is compared is what was (`KnownUploads::same_bytes`), with fewer waits for memory. The kept copy's 16
+  places are side by side (8 cache lines, not 16 apart), the game's 16 are asked for together, and a small block or a 4 KB
+  part is compared with what comes next asked for ahead. The front end keeps the blocks it named last, in front of
+  `KnownBlocks`' lock.
+- **Tests**: `pcr_textures_test` plays frames of packs, textures, palettes, copies and pictures with no name by place, by
+  block and into a plain GS memory; `known_uploads_test` holds the two ways to look against each other.
+  `block_owners_bench` (built by name, not one of ctest's) tells times for a pattern like map 13's.
+- **Not timed on a Vita yet.** `KF4_VITA_BY_PLACE=0` and `KF4_VITA_NAME_PLACES=0` are the ways before.
+
 ### The times (perf.csv)
 
 While a session is recorded or `KF4_EXTRAS=record` is on, the renderer writes a line for each frame shown into the session's
@@ -2013,6 +2050,8 @@ as `NAME=value` options of `vita_run.sh`:
   - Its cost: a clock read at each of the threads' waits, and one draw call of some thousands of small triangles.
 - `KF4_VITA_GS_KEEP=0`: every run's registers written one by one, its set-up made from them, and a draw's meshes
   fetched and tested one by one ("Set-ups kept").
+- `KF4_VITA_BY_PLACE=0`: each upload written into the tables by block at once, and TEX0's palette looked at each time;
+  `KF4_VITA_NAME_PLACES=0`: an upload's bytes compared with the kept copy where it is ("An upload sent again, by place").
 - `KF4_REGISTER_PACKETS=0` (any host): the game's register packets through VIF1, VU1 and the GIF code by code
   ("Register packets taken whole").
 - `KF4_VITA_WATCH=N[,M]`: from vblank N to M, every picture put on the screen held against the one before: what changed for

@@ -686,16 +686,24 @@ void GifFrontEnd::known_upload(uint64_t value) {
     const uint32_t id = uint32_t(value);
     if (value & PCR_KNOWN_UPLOAD_FORGET) {
         if (known_) {
+            events_.known_upload_forgotten(id);
             known_->forget(id);
+            Named &named = named_[id % named_.size()];
+            if (named.id == id) {
+                named = Named{};
+            }
         }
         return;
     }
-    KnownBlocks::Bytes block = known_ ? known_->find(id) : nullptr;
-    if (!block) {
-        unknown_blocks_++;
-        return;
+    Named &named = named_[id % named_.size()];
+    if (!named.bytes || named.id != id) {
+        named = {id, known_ ? known_->find(id) : nullptr};
+        if (!named.bytes) {
+            unknown_blocks_++;
+            return;
+        }
     }
-    const std::span<const uint8_t> bytes(*block);
+    const std::span<const uint8_t> bytes(*named.bytes);
     if (upload_ && upload_->bytes.empty() && bytes.size() >= upload_->expected_bytes) {
         // the transfer's bytes all at once, the block's first
         const TransferRegisters transfer = upload_->transfer;

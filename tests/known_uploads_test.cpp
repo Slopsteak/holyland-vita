@@ -3,7 +3,9 @@
 // known block's as image_upload_known, the others as image_upload); every block named must be there when met, and
 // every block let go forgotten. Streams of upload packets at a few "EE addresses", their bytes sometimes changed,
 // with small packets, transfers wanting fewer or more bytes than one tag carries, other writes between, and a small
-// cap so blocks are let go; then random ones. Run it under ASan and UBSan.
+// cap so blocks are let go; then random ones. And a Vita's way to look at a large block's bytes (KnownUploads::Look):
+// from the places kept side by side it must say what it says from the kept copy itself, at every send. Run it under
+// ASan and UBSan.
 #include "known_uploads.h"
 #include "pcr_gif.h"
 
@@ -46,8 +48,13 @@ uint64_t fnv(std::span<const uint8_t> bytes) {
 class Recorder : public GifEvents {
 public:
     std::vector<std::string> log;
-    uint64_t known = 0;
+    uint64_t known = 0, forgotten = 0, forgotten_late = 0;
+    const KnownBlocks *blocks = nullptr;
 
+    void known_upload_forgotten(uint32_t block) override { // (told while its bytes are still there)
+        forgotten++;
+        forgotten_late += blocks && !blocks->find(block);
+    }
     void register_written(uint32_t address, uint64_t, uint64_t value) override {
         log.push_back("reg " + hex(address) + " " + hex(value));
     }
@@ -137,6 +144,7 @@ struct Pair {
 
     explicit Pair(size_t cap, uint32_t min_qwords = 2) : uploads(blocks, cap, min_qwords) {
         named.use_known_blocks(&blocks);
+        named_events.blocks = &blocks;
     }
     // A feed read from EE RAM at ee_address
     void feed_from_ee(int path, std::span<const uint8_t> feed, uint32_t ee_address) {
@@ -149,7 +157,10 @@ struct Pair {
         plain.feed(path, feed);
         named.feed(path, feed);
     }
-    bool same() const { return plain_events.log == named_events.log && named.unknown_blocks() == 0; }
+    bool same() const {
+        return plain_events.log == named_events.log && named.unknown_blocks() == 0 && named_events.forgotten_late == 0 &&
+               named_events.forgotten == uploads.counts().forgotten;
+    }
 };
 
 std::vector<uint8_t> pattern(size_t bytes, uint32_t seed) {
@@ -304,6 +315,55 @@ void test_random_streams() {
     }
 }
 
+// A Vita's looks: blocks of a few KB and of many, sent again and again as a map's are, now and then a byte of one
+// written, at a place looked at or not. Feed by feed the same names and the same forgets, the places read side by side
+// or from the kept copy; and a small block's every change is seen at once
+void test_looks() {
+    std::mt19937 rng(99);
+    uint64_t changed = 0, unseen = 0;
+    for (int run = 0; run < 12; run++) {
+        KnownBlocks near_blocks, apart_blocks, whole_blocks;
+        const size_t cap = run % 3 == 0 ? size_t(300) << 10 : size_t(4) << 20;
+        KnownUploads near(near_blocks, cap, 8, KnownUploads::Look::places);
+        KnownUploads apart(apart_blocks, cap, 8, KnownUploads::Look::places_apart);
+        KnownUploads whole(whole_blocks, cap, 8, KnownUploads::Look::whole);
+        std::vector<Packet> packets;
+        for (uint32_t k = 0; k < 12; k++) {
+            const size_t qwords = k < 4 ? 8 + rng() % 247 : k < 6 ? 256 : 257 + rng() % 7000; // (4096 bytes: 256)
+            packets.push_back(upload_packet(bitbltbuf(100 * k, 1, 0), trxreg(32, 8), pattern(qwords * 16, rng())));
+        }
+        const size_t data_at = 16 * 6; // (its tag, four writes, the IMAGE tag)
+        bool ok = true;
+        for (int send = 0; send < 6000 && ok; send++) {
+            const uint32_t k = rng() % packets.size();
+            std::vector<uint8_t> &p = packets[k].bytes;
+            const size_t size = p.size() - data_at;
+            if (rng() % 40 == 0) {
+                const size_t step = (size - 16) / 15;
+                const size_t at = size >= 4096 && rng() % 2 ? (rng() % 16) * step + rng() % 16 : rng() % size;
+                p[data_at + at] ^= uint8_t(1 + rng() % 255);
+            }
+            const std::vector<PcrImageRun> runs = image_runs(p);
+            const std::span<const uint8_t> a = near.rewrite(p, 0x100000 * (k + 1), runs);
+            const std::span<const uint8_t> b = apart.rewrite(p, 0x100000 * (k + 1), runs);
+            ok = std::equal(a.begin(), a.end(), b.begin(), b.end());
+            whole.rewrite(p, 0x100000 * (k + 1), runs);
+            if (size < 4096) { // (named: the bytes there now)
+                uint64_t id = 0;
+                std::memcpy(&id, a.data() + data_at, 8);
+                const KnownBlocks::Bytes kept = near_blocks.find(uint32_t(id));
+                ok = ok && kept && std::equal(kept->begin(), kept->end(), p.begin() + std::ptrdiff_t(data_at), p.end());
+            }
+        }
+        CHECK(ok);
+        CHECK(near.counts().added == apart.counts().added && near.counts().forgotten == apart.counts().forgotten);
+        CHECK(near.counts().kept_bytes == apart.counts().kept_bytes);
+        changed += near.counts().changed;
+        unseen += whole.counts().changed - std::min(whole.counts().changed, near.counts().changed);
+    }
+    CHECK(changed > 500 && unseen > 0); // (both met: changes seen, and the ones a Vita's looks see late)
+}
+
 } // namespace
 
 int main() {
@@ -314,6 +374,7 @@ int main() {
     test_split_feed();
     test_cap();
     test_random_streams();
+    test_looks();
     if (failures) {
         std::printf("known_uploads: %d failed\n", failures);
         return 1;

@@ -7,6 +7,10 @@
 #include <cstdlib>
 #include <cstring>
 
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 __attribute__((weak)) int rd_heap_tight; // (port/include/port/render.h; in port/render/render.cpp too, for what links one)
 
 #ifdef __vita__
@@ -29,6 +33,31 @@ void put_qword(std::vector<uint8_t> &out, uint64_t low, uint64_t high) {
     out.resize(at + 16);
     std::memcpy(out.data() + at, &low, 8);
     std::memcpy(out.data() + at + 8, &high, 8);
+}
+
+// memcmp() == 0, for bytes that are nearly always the same and in neither cache: what comes next asked for ahead, and
+// one answer at the end (a Cortex-A9 waits some 20 cycles to have a NEON register's word)
+bool same_memory(const uint8_t *a, const uint8_t *b, size_t bytes) {
+#if defined(__ARM_NEON)
+    uint8x16_t other = vdupq_n_u8(0);
+    size_t i = 0;
+    for (; i + 32 <= bytes; i += 32) {
+        __builtin_prefetch(a + i + 128);
+        __builtin_prefetch(b + i + 128);
+        other = vorrq_u8(other, veorq_u8(vld1q_u8(a + i), vld1q_u8(b + i)));
+        other = vorrq_u8(other, veorq_u8(vld1q_u8(a + i + 16), vld1q_u8(b + i + 16)));
+    }
+    const uint64x2_t words = vreinterpretq_u64_u8(other);
+    return (vgetq_lane_u64(words, 0) | vgetq_lane_u64(words, 1)) == 0 && std::memcmp(a + i, b + i, bytes - i) == 0;
+#else
+    return std::memcmp(a, b, bytes) == 0;
+#endif
+}
+
+// Where a block of 4 KB or more is looked at (same_bytes): 16 bytes at each of 16 places spread over it
+constexpr size_t PLACES = 16, PLACED = 4096;
+size_t place_step(size_t bytes) {
+    return (bytes - 16) / (PLACES - 1);
 }
 
 } // namespace
@@ -59,8 +88,8 @@ KnownBlocks &process_known_blocks() {
     return blocks;
 }
 
-KnownUploads::KnownUploads(KnownBlocks &blocks, size_t kept_bytes_cap, uint32_t min_qwords)
-    : blocks_(blocks), cap_(kept_bytes_cap), min_qwords_(min_qwords) {}
+KnownUploads::KnownUploads(KnownBlocks &blocks, size_t kept_bytes_cap, uint32_t min_qwords, Look look)
+    : blocks_(blocks), cap_(kept_bytes_cap), min_qwords_(min_qwords), look_(look) {}
 
 std::span<const uint8_t> KnownUploads::rewrite(std::span<const uint8_t> feed, uint32_t ee_address,
                                                std::span<const PcrImageRun> runs, std::span<const uint8_t> image) {
@@ -100,7 +129,9 @@ std::span<const uint8_t> KnownUploads::rewrite(std::span<const uint8_t> feed, ui
 
 // Whether the data is the block's kept copy
 bool KnownUploads::same_bytes(Block &b, std::span<const uint8_t> data) {
-#ifdef __vita__
+    if (look_ == Look::whole) {
+        return std::memcmp(b.bytes->data(), data.data(), data.size()) == 0;
+    }
     // A Vita compares the 10 MB a frame of a full map far too slowly to do it at each send (a third of a frame's
     // time; even a few bytes at 64 places of each block cost a tenth, in cache misses). The game builds its upload
     // packets once, when a texture table is loaded, so there a block is looked at once in 128 names (about a frame
@@ -109,14 +140,23 @@ bool KnownUploads::same_bytes(Block &b, std::span<const uint8_t> data) {
     // together they were all compared whole in one frame: 35 to 55 ms, every two seconds. A change to a texture's pixels
     // is seen up to a frame late where a place has it, some seconds (64 KB: four) where none does.
     // NOT exact, unlike every other host.
-    if (data.size() >= 4096) {
+    //
+    // The places' bytes are a cache line each, in the game's memory and in the kept copy: 32 misses one after another.
+    // So the kept copy's are kept side by side as well, and the game's are all asked for before the first is read.
+    const bool apart = look_ == Look::places_apart;
+    if (data.size() >= PLACED) {
         if (serial_ - b.last_checked < 128) {
             return true;
         }
         b.last_checked = serial_;
-        const size_t step = (data.size() - 16) / 15;
-        for (size_t i = 0; i < 16; i++) {
-            if (std::memcmp(b.bytes->data() + i * step, data.data() + i * step, 16) != 0) {
+        const size_t step = place_step(data.size());
+        if (!apart) {
+            for (size_t i = 0; i < PLACES; i++) {
+                __builtin_prefetch(data.data() + i * step);
+            }
+        }
+        for (size_t i = 0; i < PLACES; i++) {
+            if (std::memcmp(apart ? b.bytes->data() + i * step : b.places.data() + i * 16, data.data() + i * step, 16) != 0) {
                 return false;
             }
         }
@@ -125,10 +165,11 @@ bool KnownUploads::same_bytes(Block &b, std::span<const uint8_t> data) {
         }
         const size_t from = b.next_part < data.size() ? b.next_part : 0, part = std::min<size_t>(4096, data.size() - from);
         b.next_part = from + part;
-        return std::memcmp(b.bytes->data() + from, data.data() + from, part) == 0;
+        return apart ? std::memcmp(b.bytes->data() + from, data.data() + from, part) == 0
+                     : same_memory(b.bytes->data() + from, data.data() + from, part);
     }
-#endif
-    return std::memcmp(b.bytes->data(), data.data(), data.size()) == 0;
+    return apart ? std::memcmp(b.bytes->data(), data.data(), data.size()) == 0
+                 : same_memory(b.bytes->data(), data.data(), data.size());
 }
 
 #ifdef __vita__
@@ -186,6 +227,11 @@ uint32_t KnownUploads::add(uint64_t key, std::span<const uint8_t> data) {
     b.id = next_id_++;
     b.bytes = std::make_shared<const std::vector<uint8_t>>(data.begin(), data.end());
     b.last_named = serial_;
+    if (look_ == Look::places && data.size() >= PLACED) {
+        for (size_t i = 0; i < PLACES; i++) {
+            std::memcpy(b.places.data() + i * 16, data.data() + i * place_step(data.size()), 16);
+        }
+    }
     // (added before any feed names it: the renderer's thread finds it as it meets the name)
     blocks_.add(b.id, b.bytes);
     counts_.added++;
@@ -269,7 +315,11 @@ pcr::KnownUploads &process_known_uploads() {
 #ifdef __vita__
     // (a Vita's heap is 100 MB for everything: the copies kept of the game's upload blocks stay small. A map's are 2
     // to 4 MB; the textures' store shares them.)
-    static pcr::KnownUploads uploads(pcr::process_known_blocks(), size_t(20) << 20);
+    // (KF4_VITA_NAME_PLACES=0: each place read from the kept copy itself: the same looks, more of them in no cache)
+    using Look = pcr::KnownUploads::Look;
+    static const char *places = getenv("KF4_VITA_NAME_PLACES");
+    static pcr::KnownUploads uploads(pcr::process_known_blocks(), size_t(20) << 20, 8,
+                                     places && atoi(places) == 0 ? Look::places_apart : Look::places);
 #else
     static pcr::KnownUploads uploads(pcr::process_known_blocks());
 #endif

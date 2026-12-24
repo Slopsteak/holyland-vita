@@ -11,6 +11,9 @@
 
 #include "libvu0.h"
 #include "port/vu_float.h"
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 
 #ifdef KF4_VU_FLOAT_CHECK /* (port/vu_float.h) */
 #include "port/host.h"
@@ -29,70 +32,50 @@ typedef float Vec[4];
 typedef float Mat[4][4];
 
 void sceVu0AddVector(void *dst, void *a, void *b) {
-    float *d = dst, *x = a, *y = b;
-    int i;
-
-    for (i = 0; i < 4; i++) { /* vadd.xyzw */
-        d[i] = Vu_FAdd(x[i], y[i]);
-    }
+    Vu_FAddLanes4(dst, a, b); /* vadd.xyzw */
 }
 
 void sceVu0SubVector(void *dst, void *a, void *b) {
-    float *d = dst, *x = a, *y = b;
-    int i;
-
-    for (i = 0; i < 4; i++) { /* vsub.xyzw */
-        d[i] = Vu_FSub(x[i], y[i]);
-    }
+    Vu_FSubLanes4(dst, a, b); /* vsub.xyzw */
 }
 
 void sceVu0MulVector(void *dst, void *a, void *b) {
-    float *d = dst, *x = a, *y = b;
-    int i;
-
-    for (i = 0; i < 4; i++) { /* vmul.xyzw */
-        d[i] = Vu_FMul(x[i], y[i]);
-    }
+    Vu_FMulLanes4(dst, a, b); /* vmul.xyzw */
 }
 
 void sceVu0ScaleVector(void *dst, void *src, float scale) {
-    float *d = dst, *s = src;
-    int i;
-
-    for (i = 0; i < 4; i++) { /* vmulx.xyzw */
-        d[i] = Vu_FMul(s[i], scale);
-    }
+    Vu_FMulByLanes4(dst, src, scale); /* vmulx.xyzw */
 }
 
 void sceVu0ScaleVectorXYZ(void *dst, void *src, float scale) {
     float *d = dst, *s = src;
     float w = s[3];
 
-    d[0] = Vu_FMul(s[0], scale); /* vmulx.xyz */
-    d[1] = Vu_FMul(s[1], scale);
-    d[2] = Vu_FMul(s[2], scale);
+    Vu_FMulByLanes3(d, s, scale); /* vmulx.xyz */
     d[3] = w;
 }
 
 /* vdiv Q, vf0w, q, then vmulq: one division, then the products */
 void sceVu0DivVector(void *dst, void *src, float q) {
-    float *d = dst, *s = src;
-    float inverse = Vu_FDiv(1.0f, q);
-    int i;
-
-    for (i = 0; i < 4; i++) {
-        d[i] = Vu_FMul(s[i], inverse);
-    }
+    Vu_FMulByLanes4(dst, src, Vu_FDiv(1.0f, q));
 }
 
 void sceVu0DivVectorXYZ(void *dst, void *src, float q) {
     float *d = dst, *s = src;
-    float inverse = Vu_FDiv(1.0f, q);
     float w = s[3];
 
-    d[0] = Vu_FMul(s[0], inverse);
-    d[1] = Vu_FMul(s[1], inverse);
-    d[2] = Vu_FMul(s[2], inverse);
+    if (vu_float_bits(q) == 0x3F800000u) { /* by 1.0, most models' scale: the value itself, or a zero for a denormal */
+        uint32_t bits[3];
+        int i;
+
+        memcpy(bits, s, sizeof(bits));
+        for (i = 0; i < 3; i++) {
+            bits[i] = (bits[i] & 0x7F800000u) != 0 ? bits[i] : bits[i] & VU_FLOAT_SIGN;
+        }
+        memcpy(d, bits, sizeof(bits));
+    } else {
+        Vu_FMulByLanes3(d, s, Vu_FDiv(1.0f, q));
+    }
     d[3] = w;
 }
 
@@ -102,42 +85,25 @@ void sceVu0CopyVector(void *dst, void *src) {
 
 /* vmul.xyz, vaddy.x, vaddz.x: (x*x' + y*y') + z*z' */
 float sceVu0InnerProduct(void *a, void *b) {
-    float *x = a, *y = b;
-    float sum = Vu_FAdd(Vu_FMul(x[0], y[0]), Vu_FMul(x[1], y[1]));
-
-    return Vu_FAdd(sum, Vu_FMul(x[2], y[2]));
+    return Vu_FDot3(a, b);
 }
 
 /* vopmula.xyz ACC, a, b; vopmsub.xyz r, b, a: ACC.x = a.y*b.z, r.x = ACC.x - b.y*a.z, and so round;
    vsub.w r, r, r: w is +0 */
 void sceVu0OuterProduct(void *dst, void *a, void *b) {
-    float *x = a, *y = b;
-    Vec acc, r;
+    float *d = dst;
 
-    acc[0] = Vu_FMul(x[1], y[2]);
-    acc[1] = Vu_FMul(x[2], y[0]);
-    acc[2] = Vu_FMul(x[0], y[1]);
-    r[0] = Vu_FSub(acc[0], Vu_FMul(y[1], x[2]));
-    r[1] = Vu_FSub(acc[1], Vu_FMul(y[2], x[0]));
-    r[2] = Vu_FSub(acc[2], Vu_FMul(y[0], x[1]));
-    r[3] = 0.0f;
-    memcpy(dst, r, sizeof(r));
+    Vu_FCross3(d, a, b);
+    d[3] = 0.0f;
 }
 
 /* vmul.xyz, vaddy.x, vaddz.x: the squared length; vsqrt Q (of its |x|); vaddq.x from vf0.x; vdiv Q,
    vf0w by that; vsub.xyzw r = vf0 - vf0 (all +0); vmulq.xyz r = src * Q: w is +0 */
 void sceVu0Normalize(void *dst, void *src) {
-    float *s = src;
-    float sum = Vu_FAdd(Vu_FMul(s[0], s[0]), Vu_FMul(s[1], s[1]));
-    float length = Vu_FAdd(0.0f, Vu_FSqrt(Vu_FAdd(sum, Vu_FMul(s[2], s[2]))));
-    float scale = Vu_FDiv(1.0f, length);
-    Vec r;
+    float *d = dst;
 
-    r[0] = Vu_FMul(s[0], scale);
-    r[1] = Vu_FMul(s[1], scale);
-    r[2] = Vu_FMul(s[2], scale);
-    r[3] = 0.0f;
-    memcpy(dst, r, sizeof(r));
+    Vu_FNormalize3(d, src);
+    d[3] = 0.0f;
 }
 
 /* vmulax, vmadday, vmaddaz, vmaddw (xyzw): ACC = m0*x, ACC += m1*y, ACC += m2*z, r = ACC + m3*w, each
@@ -297,6 +263,53 @@ static void rotate_any(void *dst, void *src, int axis, float c, float s) {
     sceVu0MulMatrix(dst, rot, src);
 }
 
+/* A turn by an angle of zero, most of the game's: its cosine is 1 and its sine +0 (ecossin_any's), so for the matrices
+   `rotate` takes each value is itself times 1, plus zeros of which the last is +0: itself, or +0 for a zero or a denormal.
+   0 when src is not such a matrix (below). */
+static int turn_by_zero(void *dst, const void *src) {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const uint32x4_t exponent = vdupq_n_u32(0x7F800000u);
+    static const uint32_t unit[4] = {0, 0, 0, 0x3F800000u};
+    const uint32_t *from = src;
+    uint32_t *to = dst;
+    uint32x4_t r0 = vld1q_u32(from), r1 = vld1q_u32(from + 4), r2 = vld1q_u32(from + 8);
+    uint32x4_t last = veorq_u32(vld1q_u32(from + 12), vld1q_u32(unit));
+    uint32x4_t size = vmaxq_u32(vmaxq_u32(vshlq_n_u32(r0, 1), vshlq_n_u32(r1, 1)), vshlq_n_u32(r2, 1));
+    uint32x2_t wrong;
+
+    /* bits that must not be there: of the last row's difference from (0, 0, 0, 1), of the last column, of a size of 2^62
+       or more */
+    last = vorrq_u32(last, vsetq_lane_u32(0, vcgeq_u32(size, vdupq_n_u32(0xBD000000u)), 3));
+    wrong = vorr_u32(vget_low_u32(last), vget_high_u32(last));
+    wrong = vorr_u32(wrong, vdup_lane_u32(vget_high_u32(vorrq_u32(vorrq_u32(r0, r1), r2)), 1));
+    wrong = vpmax_u32(wrong, wrong);
+    if (vget_lane_u32(wrong, 0) != 0) {
+        return 0;
+    }
+    vst1q_u32(to, vandq_u32(r0, vtstq_u32(r0, exponent)));
+    vst1q_u32(to + 4, vandq_u32(r1, vtstq_u32(r1, exponent)));
+    vst1q_u32(to + 8, vandq_u32(r2, vtstq_u32(r2, exponent)));
+    vst1q_u32(to + 12, vld1q_u32(unit));
+    return 1;
+#else
+    uint32_t bits[16];
+    int i;
+
+    memcpy(bits, src, sizeof(bits));
+    if ((bits[3] | bits[7] | bits[11] | bits[12] | bits[13] | bits[14]) != 0 || bits[15] != 0x3F800000u) {
+        return 0;
+    }
+    for (i = 0; i < 11; i++) {
+        if (bits[i] << 1 >= 0xBD000000u) {
+            return 0;
+        }
+        bits[i] = (bits[i] & 0x7F800000u) != 0 ? bits[i] : 0;
+    }
+    memcpy(dst, bits, sizeof(bits));
+    return 1;
+#endif
+}
+
 /* rotate_any, without the products by the rotation matrix's zeros and ones when src has the last column and row of a
    matrix that only turns and scales (0, 0, 0, 1), as a model part's has until its offset is put in. Exact: those
    products are zeros, which change a sum only in the sign of a zero, and the last of them is +0 (the last column's),
@@ -309,6 +322,9 @@ static void rotate(void *dst, void *src, int axis, float angle) {
     float c, s, minus_s;
     int a = axis == 2 ? 0 : axis + 1, b = axis == 0 ? 2 : axis - 1, i;
 
+    if ((vu_float_bits(angle) << 1) == 0 && turn_by_zero(dst, src)) {
+        return;
+    }
     ecossin(angle, &c, &s);
     memcpy(bits, src, sizeof(bits));
     for (i = 0; i < 11; i++) {
@@ -355,9 +371,7 @@ void sceVu0TransMatrix(void *dst, void *src, void *translation) {
     float *t = translation;
     Vec row;
 
-    row[0] = Vu_FAdd(s[3][0], t[0]);
-    row[1] = Vu_FAdd(s[3][1], t[1]);
-    row[2] = Vu_FAdd(s[3][2], t[2]);
+    Vu_FAddLanes3(row, s[3], t);
     row[3] = s[3][3];
     if (dst != src) {
         memmove(d, s, 3 * sizeof(Vec));

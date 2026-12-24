@@ -467,4 +467,291 @@ static inline void Vu_FTransformRows(float *out, float *acc, const float *m, con
     }
 }
 
+/* ---- Several operations looked at together --------------------------------------------------------
+   On 32-bit ARM each Vu_F* looks at its result, and the look moves it to the integer side (above, "Operations whose
+   operands ..."). These work out a whole vector, or a whole small sum, by the float unit and then look at everything
+   they worked out at once: NEON's integer maximum and one move. When any of it is suspect nothing of it is kept, and it
+   is done again an operation at a time. So the bits are the single operations' whatever the operands are; elsewhere
+   they are the single operations. Lanes3 leaves the fourth of out alone, and reads no fourth. */
+#if VU_FLOAT_HOST && !defined(KF4_VU_FLOAT_CHECK)
+#define VU_FLOAT_TOGETHER 1
+#define VU_FLOAT_LOOKS_WELL(largest) __builtin_expect((largest) < 0xFEFFFFFEu, 1)
+/* the largest of the lanes of q0 (all four, or the first three) without their signs, by way of q2 */
+#define VU_FLOAT_LARGEST4 "vshl.i32 q2, q0, #1\n\tvpmax.u32 d4, d4, d5\n\tvpmax.u32 d4, d4, d4\n\tvmov.32 %[largest], d4[0]"
+#define VU_FLOAT_LARGEST3 \
+    "vshl.i32 q2, q0, #1\n\tvpmax.u32 d4, d4, d4\n\tvdup.32 d5, d5[0]\n\tvmax.u32 d4, d4, d5\n\tvmov.32 %[largest], d4[0]"
+/* ... and of q0 to q3 (which it changes) */
+#define VU_FLOAT_LARGEST16                                                                                             \
+    "vshl.i32 q0, q0, #1\n\tvshl.i32 q1, q1, #1\n\tvshl.i32 q2, q2, #1\n\tvshl.i32 q3, q3, #1\n\t"                     \
+    "vmax.u32 q0, q0, q1\n\tvmax.u32 q2, q2, q3\n\tvmax.u32 q0, q0, q2\n\tvpmax.u32 d0, d0, d1\n\t"                    \
+    "vpmax.u32 d0, d0, d0\n\tvmov.32 %[largest], d0[0]"
+typedef float VuFloatLanes __attribute__((vector_size(16)));
+#else
+#define VU_FLOAT_TOGETHER 0
+#endif
+
+/* out = a op b, lane by lane; out may be either */
+#if VU_FLOAT_TOGETHER
+#define VU_FLOAT_LANES(name, op, one)                                                                                  \
+    static inline void name##Lanes4(float *out, const float *a, const float *b) {                                      \
+        register VuFloatLanes r __asm__("q0");                                                                         \
+        uint32_t largest;                                                                                              \
+        int i;                                                                                                         \
+        __asm__("vldmia %[a], {s0-s3}\n\tvldmia %[b], {s4-s7}\n\t" op " s0, s0, s4\n\t" op " s1, s1, s5\n\t" op        \
+                " s2, s2, s6\n\t" op " s3, s3, s7\n\t" VU_FLOAT_LARGEST4                                               \
+                : "=w"(r), [largest] "=r"(largest)                                                                     \
+                : [a] "r"(a), [b] "r"(b), "m"(*(const float(*)[4])a), "m"(*(const float(*)[4])b)                       \
+                : "d2", "d3", "d4", "d5");                                                                             \
+        if (VU_FLOAT_LOOKS_WELL(largest)) {                                                                            \
+            __asm__("vstmia %[out], {s0-s3}" : "=m"(*(float(*)[4])out) : [out] "r"(out), "w"(r));                      \
+            return;                                                                                                    \
+        }                                                                                                              \
+        for (i = 0; i < 4; i++) {                                                                                      \
+            out[i] = one(a[i], b[i]);                                                                                  \
+        }                                                                                                              \
+    }                                                                                                                  \
+    static inline void name##Lanes3(float *out, const float *a, const float *b) {                                      \
+        register VuFloatLanes r __asm__("q0");                                                                         \
+        uint32_t largest;                                                                                              \
+        int i;                                                                                                         \
+        __asm__("vldmia %[a], {s0-s2}\n\tvldmia %[b], {s4-s6}\n\t" op " s0, s0, s4\n\t" op " s1, s1, s5\n\t" op        \
+                " s2, s2, s6\n\t" VU_FLOAT_LARGEST3                                                                    \
+                : "=w"(r), [largest] "=r"(largest)                                                                     \
+                : [a] "r"(a), [b] "r"(b), "m"(*(const float(*)[3])a), "m"(*(const float(*)[3])b)                       \
+                : "d2", "d3", "d4", "d5");                                                                             \
+        if (VU_FLOAT_LOOKS_WELL(largest)) {                                                                            \
+            __asm__("vstmia %[out], {s0-s2}" : "=m"(*(float(*)[3])out) : [out] "r"(out), "w"(r));                      \
+            return;                                                                                                    \
+        }                                                                                                              \
+        for (i = 0; i < 3; i++) {                                                                                      \
+            out[i] = one(a[i], b[i]);                                                                                  \
+        }                                                                                                              \
+    }
+#else
+#define VU_FLOAT_LANES(name, op, one)                                                                                  \
+    static inline void name##Lanes4(float *out, const float *a, const float *b) {                                      \
+        int i;                                                                                                         \
+        for (i = 0; i < 4; i++) {                                                                                      \
+            out[i] = one(a[i], b[i]);                                                                                  \
+        }                                                                                                              \
+    }                                                                                                                  \
+    static inline void name##Lanes3(float *out, const float *a, const float *b) {                                      \
+        int i;                                                                                                         \
+        for (i = 0; i < 3; i++) {                                                                                      \
+            out[i] = one(a[i], b[i]);                                                                                  \
+        }                                                                                                              \
+    }
+#endif
+VU_FLOAT_LANES(Vu_FAdd, "vadd.f32", Vu_FAdd)
+VU_FLOAT_LANES(Vu_FSub, "vsub.f32", Vu_FSub)
+VU_FLOAT_LANES(Vu_FMul, "vmul.f32", Vu_FMul)
+
+/* out = a * t, lane by lane; out may be a */
+static inline void Vu_FMulByLanes4(float *out, const float *a, float t) {
+    int i;
+
+#if VU_FLOAT_TOGETHER
+    register VuFloatLanes r __asm__("q0");
+    register float by __asm__("s4") = t;
+    uint32_t largest;
+
+    __asm__("vldmia %[a], {s0-s3}\n\tvmul.f32 s0, s0, s4\n\tvmul.f32 s1, s1, s4\n\tvmul.f32 s2, s2, s4\n\t"
+            "vmul.f32 s3, s3, s4\n\t" VU_FLOAT_LARGEST4
+            : "=w"(r), [largest] "=r"(largest), "+t"(by)
+            : [a] "r"(a), "m"(*(const float(*)[4])a)
+            : "d4", "d5");
+    if (VU_FLOAT_LOOKS_WELL(largest)) {
+        __asm__("vstmia %[out], {s0-s3}" : "=m"(*(float(*)[4])out) : [out] "r"(out), "w"(r));
+        return;
+    }
+#endif
+    for (i = 0; i < 4; i++) {
+        out[i] = Vu_FMul(a[i], t);
+    }
+}
+
+static inline void Vu_FMulByLanes3(float *out, const float *a, float t) {
+    int i;
+
+#if VU_FLOAT_TOGETHER
+    register VuFloatLanes r __asm__("q0");
+    register float by __asm__("s4") = t;
+    uint32_t largest;
+
+    __asm__("vldmia %[a], {s0-s2}\n\tvmul.f32 s0, s0, s4\n\tvmul.f32 s1, s1, s4\n\tvmul.f32 s2, s2, s4\n\t" VU_FLOAT_LARGEST3
+            : "=w"(r), [largest] "=r"(largest), "+t"(by)
+            : [a] "r"(a), "m"(*(const float(*)[3])a)
+            : "d4", "d5");
+    if (VU_FLOAT_LOOKS_WELL(largest)) {
+        __asm__("vstmia %[out], {s0-s2}" : "=m"(*(float(*)[3])out) : [out] "r"(out), "w"(r));
+        return;
+    }
+#endif
+    for (i = 0; i < 3; i++) {
+        out[i] = Vu_FMul(a[i], t);
+    }
+}
+
+/* (a.x * b.x + a.y * b.y) + a.z * b.z */
+static inline float Vu_FDot3(const float *a, const float *b) {
+#if VU_FLOAT_TOGETHER
+    register float r __asm__("s0");
+    uint32_t largest;
+
+    __asm__("vldmia %[a], {s0-s2}\n\tvldmia %[b], {s4-s6}\n\t"
+            "vmul.f32 s8, s0, s4\n\tvmul.f32 s9, s1, s5\n\tvmul.f32 s10, s2, s6\n\t"
+            "vadd.f32 s11, s8, s9\n\tvadd.f32 s0, s11, s10\n\tvmov.f32 s1, s0\n\t"
+            "vshl.i32 q2, q2, #1\n\tvshl.i32 d2, d0, #1\n\tvmax.u32 d4, d4, d5\n\tvmax.u32 d4, d4, d2\n\t"
+            "vpmax.u32 d4, d4, d4\n\tvmov.32 %[largest], d4[0]"
+            : "=t"(r), [largest] "=r"(largest)
+            : [a] "r"(a), [b] "r"(b), "m"(*(const float(*)[3])a), "m"(*(const float(*)[3])b)
+            : "s1", "d1", "d2", "d3", "d4", "d5");
+    if (VU_FLOAT_LOOKS_WELL(largest)) {
+        return r;
+    }
+#endif
+    return Vu_FAdd(Vu_FAdd(Vu_FMul(a[0], b[0]), Vu_FMul(a[1], b[1])), Vu_FMul(a[2], b[2]));
+}
+
+/* the distance between a and b, their y left out: 0 + sqrt((a.x - b.x)^2 + (a.z - b.z)^2) */
+static inline float Vu_FDistanceXZ(const float *a, const float *b) {
+    float x, z;
+#if VU_FLOAT_TOGETHER
+    register float r __asm__("s0");
+    uint32_t largest;
+
+    __asm__("vldr s0, [%[a]]\n\tvldr s1, [%[b]]\n\tvldr s2, [%[a], #8]\n\tvldr s3, [%[b], #8]\n\t"
+            "vsub.f32 s4, s0, s1\n\tvsub.f32 s5, s2, s3\n\tvmul.f32 s6, s4, s4\n\tvmul.f32 s7, s5, s5\n\t"
+            "vadd.f32 s8, s6, s7\n\tvsqrt.f32 s0, s8\n\tvmov.f32 s9, s8\n\t"
+            "vshl.i32 q1, q1, #1\n\tvshl.i32 d4, d4, #1\n\tvmax.u32 d2, d2, d3\n\tvmax.u32 d2, d2, d4\n\t"
+            "vpmax.u32 d2, d2, d2\n\tvmov.32 %[largest], d2[0]" /* (the root of what is not suspect is not) */
+            : "=t"(r), [largest] "=r"(largest)
+            : [a] "r"(a), [b] "r"(b), "m"(*(const float(*)[3])a), "m"(*(const float(*)[3])b)
+            : "s1", "d1", "d2", "d3", "d4");
+    if (VU_FLOAT_LOOKS_WELL(largest)) {
+        return r;
+    }
+#endif
+    x = Vu_FSub(a[0], b[0]);
+    z = Vu_FSub(a[2], b[2]);
+    return Vu_FAdd(0.0f, Vu_FSqrt(Vu_FAdd(Vu_FMul(x, x), Vu_FMul(z, z))));
+}
+
+/* a's x, y and z by 1 / (0 + sqrt((x * x + y * y) + z * z)); out may be a */
+static inline void Vu_FNormalize3(float *out, const float *a) {
+    float scale;
+#if VU_FLOAT_TOGETHER
+    uint32_t largest;
+    register VuFloatLanes r __asm__("q3");
+
+    /* (a length of zero: the division's infinity is suspect. The sum of squares has no sign to take off, and the root
+       added to zero is itself) */
+    __asm__("vldmia %[a], {s0-s2}\n\tvmov.f32 s3, #1.0\n\t"
+            "vmul.f32 s4, s0, s0\n\tvmul.f32 s5, s1, s1\n\tvmul.f32 s6, s2, s2\n\t"
+            "vadd.f32 s7, s4, s5\n\tvadd.f32 s8, s7, s6\n\tvsqrt.f32 s9, s8\n\tvdiv.f32 s10, s3, s9\n\t"
+            "vmul.f32 s12, s0, s10\n\tvmul.f32 s13, s1, s10\n\tvmul.f32 s14, s2, s10\n\t"
+            "vmov.f32 s11, s10\n\tvmov.f32 s15, s14\n\t"
+            "vshl.i32 q0, q3, #1\n\tvshl.i32 q1, q1, #1\n\tvshl.i32 q2, q2, #1\n\t"
+            "vmax.u32 q0, q0, q1\n\tvmax.u32 q0, q0, q2\n\tvpmax.u32 d0, d0, d1\n\tvpmax.u32 d0, d0, d0\n\t"
+            "vmov.32 %[largest], d0[0]"
+            : "=w"(r), [largest] "=r"(largest)
+            : [a] "r"(a), "m"(*(const float(*)[3])a)
+            : "d0", "d1", "d2", "d3", "d4", "d5");
+    if (VU_FLOAT_LOOKS_WELL(largest)) {
+        __asm__("vstmia %[out], {s12-s14}" : "=m"(*(float(*)[3])out) : [out] "r"(out), "w"(r));
+        return;
+    }
+#endif
+    scale = Vu_FDiv(1.0f, Vu_FAdd(0.0f, Vu_FSqrt(Vu_FDot3(a, a))));
+    out[0] = Vu_FMul(a[0], scale);
+    out[1] = Vu_FMul(a[1], scale);
+    out[2] = Vu_FMul(a[2], scale);
+}
+
+/* Collision_CapsuleTriangle's scaling of a normal (vmul.xyz, vaddx.xyz, vaddy.xyz, vrsqrt, vmulq.xyz): n by
+   1 / sqrt((z * z + x * x) + (y * y + x * x)) */
+static inline void Vu_FCapsuleNormal3(float *n) {
+    float xx, q;
+#if VU_FLOAT_TOGETHER
+    uint32_t largest;
+    register VuFloatLanes r __asm__("q3");
+
+    __asm__("vldmia %[n], {s0-s2}\n\tvmov.f32 s3, #1.0\n\t"
+            "vmul.f32 s4, s0, s0\n\tvmul.f32 s5, s1, s1\n\tvmul.f32 s6, s2, s2\n\t"
+            "vadd.f32 s7, s5, s4\n\tvadd.f32 s8, s6, s4\n\tvadd.f32 s9, s8, s7\n\t"
+            "vsqrt.f32 s10, s9\n\tvdiv.f32 s11, s3, s10\n\t"
+            "vmul.f32 s12, s0, s11\n\tvmul.f32 s13, s1, s11\n\tvmul.f32 s14, s2, s11\n\tvmov.f32 s15, s14\n\t"
+            "vshl.i32 q0, q3, #1\n\tvshl.i32 q1, q1, #1\n\tvshl.i32 q2, q2, #1\n\t"
+            "vmax.u32 q0, q0, q1\n\tvmax.u32 q0, q0, q2\n\tvpmax.u32 d0, d0, d1\n\tvpmax.u32 d0, d0, d0\n\t"
+            "vmov.32 %[largest], d0[0]"
+            : "=w"(r), [largest] "=r"(largest)
+            : [n] "r"(n), "m"(*(const float(*)[3])n)
+            : "d0", "d1", "d2", "d3", "d4", "d5");
+    if (VU_FLOAT_LOOKS_WELL(largest)) {
+        __asm__("vstmia %[n], {s12-s14}" : "=m"(*(float(*)[3])n) : [n] "r"(n), "w"(r));
+        return;
+    }
+#endif
+    xx = Vu_FMul(n[0], n[0]);
+    q = Vu_FRsqrt(1.0f, Vu_FAdd(Vu_FAdd(Vu_FMul(n[2], n[2]), xx), Vu_FAdd(Vu_FMul(n[1], n[1]), xx)));
+    n[0] = Vu_FMul(n[0], q);
+    n[1] = Vu_FMul(n[1], q);
+    n[2] = Vu_FMul(n[2], q);
+}
+
+/* a x b, each lane the difference of two products; out may be either */
+static inline void Vu_FCross3(float *out, const float *a, const float *b) {
+    float x, y, z;
+#if VU_FLOAT_TOGETHER
+    uint32_t largest;
+
+    __asm__("vldmia %[a], {s0-s2}\n\tvldmia %[b], {s3-s5}\n\t"
+            "vmul.f32 s6, s1, s5\n\tvmul.f32 s7, s2, s3\n\tvmul.f32 s8, s0, s4\n\t"
+            "vmul.f32 s9, s4, s2\n\tvmul.f32 s10, s5, s0\n\tvmul.f32 s11, s3, s1\n\t"
+            "vsub.f32 %[x], s6, s9\n\tvsub.f32 %[y], s7, s10\n\tvsub.f32 %[z], s8, s11\n\t"
+            "vmov.f32 s0, %[x]\n\tvmov.f32 s1, %[y]\n\tvmov.f32 s4, %[z]\n\tvmov.f32 s5, s4\n\t"
+            "vshl.i32 d0, d0, #1\n\tvshl.i32 d2, d2, #1\n\tvshl.i32 d3, d3, #1\n\tvshl.i32 q2, q2, #1\n\t"
+            "vmax.u32 d0, d0, d2\n\tvmax.u32 d3, d3, d4\n\tvmax.u32 d0, d0, d5\n\tvmax.u32 d0, d0, d3\n\t"
+            "vpmax.u32 d0, d0, d0\n\tvmov.32 %[largest], d0[0]"
+            : [x] "=&t"(x), [y] "=&t"(y), [z] "=&t"(z), [largest] "=r"(largest)
+            : [a] "r"(a), [b] "r"(b), "m"(*(const float(*)[3])a), "m"(*(const float(*)[3])b)
+            : "d0", "d1", "d2", "d3", "d4", "d5");
+    if (!VU_FLOAT_LOOKS_WELL(largest))
+#endif
+    {
+        x = Vu_FSub(Vu_FMul(a[1], b[2]), Vu_FMul(b[1], a[2]));
+        y = Vu_FSub(Vu_FMul(a[2], b[0]), Vu_FMul(b[2], a[0]));
+        z = Vu_FSub(Vu_FMul(a[0], b[1]), Vu_FMul(b[0], a[1]));
+    }
+    out[0] = x;
+    out[1] = y;
+    out[2] = z;
+}
+
+/* A triangle's two edges from its corner b (a - b and c - b) and their cross product: three lanes each, and none of the
+   three outputs over a corner */
+static inline void Vu_FTriangleEdges(float *edge_a, float *edge_c, float *normal, const float *a, const float *b,
+                                     const float *c) {
+#if VU_FLOAT_TOGETHER
+    uint32_t largest;
+
+    __asm__("vldmia %[a], {s0-s2}\n\tvldmia %[b], {s3-s5}\n\tvldmia %[c], {s6-s8}\n\t"
+            "vsub.f32 s0, s0, s3\n\tvsub.f32 s1, s1, s4\n\tvsub.f32 s2, s2, s5\n\t"
+            "vsub.f32 s6, s6, s3\n\tvsub.f32 s7, s7, s4\n\tvsub.f32 s8, s8, s5\n\t"
+            "vmul.f32 s9, s1, s8\n\tvmul.f32 s10, s2, s6\n\tvmul.f32 s11, s0, s7\n\t"
+            "vmul.f32 s12, s7, s2\n\tvmul.f32 s13, s8, s0\n\tvmul.f32 s14, s6, s1\n\t"
+            "vsub.f32 s3, s9, s12\n\tvsub.f32 s4, s10, s13\n\tvsub.f32 s5, s11, s14\n\tvmov.f32 s15, s14\n\t"
+            "vstmia %[edge_a], {s0-s2}\n\tvstmia %[edge_c], {s6-s8}\n\tvstmia %[normal], {s3-s5}\n\t" VU_FLOAT_LARGEST16
+            : [largest] "=&r"(largest)
+            : [a] "r"(a), [b] "r"(b), [c] "r"(c), [edge_a] "r"(edge_a), [edge_c] "r"(edge_c), [normal] "r"(normal)
+            : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "memory"); /* (six "m" operands: too many registers) */
+    if (VU_FLOAT_LOOKS_WELL(largest)) {
+        return;
+    }
+#endif
+    Vu_FSubLanes3(edge_a, a, b);
+    Vu_FSubLanes3(edge_c, c, b);
+    Vu_FCross3(normal, edge_a, edge_c);
+}
+
 #endif

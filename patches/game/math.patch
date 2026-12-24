@@ -63,10 +63,10 @@ index 8e32a4a39a2cb79ce7211af882d6e12e70b14f33..2a971d9fa0e2c2fef7e44185d4732ce5
      Vector_Subtract(offset, point, origin);
      return atan2f(offset[1], sqrtf(offset[0] * offset[0] + offset[2] * offset[2]));
 diff --git a/src/game/math/vu0.c b/src/game/math/vu0.c
-index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..13158de6fa8428b6731f7f4fea5c0340362f8368 100644
+index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..46f5a5b196c913c2eb626a03989a3a837783f607 100644
 --- a/src/game/math/vu0.c
 +++ b/src/game/math/vu0.c
-@@ -6,502 +6,351 @@
+@@ -6,502 +6,352 @@
  
  /* Copies one 16-byte vector (the same code as libvu0's sceVu0CopyVector). */
  void Vector_Copy(void *dst, void *src) {
@@ -767,15 +767,16 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..13158de6fa8428b6731f7f4fea5c0340
 -        "vmaddw.xyz $vf16, $vf4, $vf16w\n"
 -        "sqc2 $vf16, 0x0(%0)\n"
 -        : : "r"(dst), "r"(vector0), "r"(vector1), "r"(vector2), "r"(vector3), "r"(weights) : "memory");
++    float acc[4], sum[4];
++
 +    Vu_Lqc2(16, weights);
 +    Vu_Lqc2(1, vector0);
 +    Vu_Lqc2(2, vector1);
 +    Vu_Lqc2(3, vector2);
 +    Vu_Lqc2(4, vector3);
-+    Vu_MulA(VU_XYZ, 1, VF(16)[0]);
-+    Vu_MaddA(VU_XYZ, 2, VF(16)[1]);
-+    Vu_MaddA(VU_XYZ, 3, VF(16)[2]);
-+    Vu_Madd(VU_XYZ, 16, 4, VF(16)[3]);
++    Vu_FTransform(sum, acc, VF(1), VF(16)); /* PC: vmulax, vmadday, vmaddaz, vmaddw, of which xyz is kept */
++    memcpy(ee_vu0.acc, acc, 12);
++    memcpy(VF(16), sum, 12);
 +    Vu_Sqc2(dst, 16);
  }
  
@@ -805,10 +806,10 @@ index a6feffd7fbb0f42c1de1dabf06beddf3c70243d8..13158de6fa8428b6731f7f4fea5c0340
 +    Vu_Sqc2(dst, 16);
  }
 diff --git a/src/game/math/vu0.h b/src/game/math/vu0.h
-index 8db4d3b35f0afca78ec4cc0751972bd62faf39d9..5eb973285107011da74845e33f1c6e8b056c0351 100755
+index 8db4d3b35f0afca78ec4cc0751972bd62faf39d9..f213515f60fbeda2c8c4c8e1694de106ac5a8c0c 100755
 --- a/src/game/math/vu0.h
 +++ b/src/game/math/vu0.h
-@@ -90,4 +90,114 @@ void Vector_WeightedSum4(void *dst, void *vector0, void *vector1, void *vector2,
+@@ -90,4 +90,146 @@ void Vector_WeightedSum4(void *dst, void *vector0, void *vector1, void *vector2,
  /* dst = src scaled to length 1 (x, y, z). */
  void Vector_Normalize(void *dst, void *src);
  
@@ -860,16 +861,40 @@ index 8db4d3b35f0afca78ec4cc0751972bd62faf39d9..5eb973285107011da74845e33f1c6e8b
 +/* vmul(bc/q): fd = fs * t */
 +static inline void Vu_MulBc(int mask, int fd, int fs, float t) {
 +    int i;
++    if (mask == VU_XYZW) {
++        Vu_FMulByLanes4(ee_vu0.vf[fd], ee_vu0.vf[fs], t);
++        return;
++    }
++    if (mask == VU_XYZ) {
++        Vu_FMulByLanes3(ee_vu0.vf[fd], ee_vu0.vf[fs], t);
++        return;
++    }
 +    for (i = 0; i < 4; i++) if (mask & (1 << i)) ee_vu0.vf[fd][i] = Vu_FMul(ee_vu0.vf[fs][i], t);
 +}
 +/* vmul: fd = fs * ft, by component */
 +static inline void Vu_Mul(int mask, int fd, int fs, int ft) {
 +    int i;
++    if (mask == VU_XYZW) {
++        Vu_FMulLanes4(ee_vu0.vf[fd], ee_vu0.vf[fs], ee_vu0.vf[ft]);
++        return;
++    }
++    if (mask == VU_XYZ) {
++        Vu_FMulLanes3(ee_vu0.vf[fd], ee_vu0.vf[fs], ee_vu0.vf[ft]);
++        return;
++    }
 +    for (i = 0; i < 4; i++) if (mask & (1 << i)) ee_vu0.vf[fd][i] = Vu_FMul(ee_vu0.vf[fs][i], ee_vu0.vf[ft][i]);
 +}
 +/* vadd: fd = fs + ft, by component */
 +static inline void Vu_Add(int mask, int fd, int fs, int ft) {
 +    int i;
++    if (mask == VU_XYZW) {
++        Vu_FAddLanes4(ee_vu0.vf[fd], ee_vu0.vf[fs], ee_vu0.vf[ft]);
++        return;
++    }
++    if (mask == VU_XYZ) {
++        Vu_FAddLanes3(ee_vu0.vf[fd], ee_vu0.vf[fs], ee_vu0.vf[ft]);
++        return;
++    }
 +    for (i = 0; i < 4; i++) if (mask & (1 << i)) ee_vu0.vf[fd][i] = Vu_FAdd(ee_vu0.vf[fs][i], ee_vu0.vf[ft][i]);
 +}
 +/* vadd(bc): fd = fs + t */
@@ -880,6 +905,14 @@ index 8db4d3b35f0afca78ec4cc0751972bd62faf39d9..5eb973285107011da74845e33f1c6e8b
 +/* vsub: fd = fs - ft, by component */
 +static inline void Vu_Sub(int mask, int fd, int fs, int ft) {
 +    int i;
++    if (mask == VU_XYZW) {
++        Vu_FSubLanes4(ee_vu0.vf[fd], ee_vu0.vf[fs], ee_vu0.vf[ft]);
++        return;
++    }
++    if (mask == VU_XYZ) {
++        Vu_FSubLanes3(ee_vu0.vf[fd], ee_vu0.vf[fs], ee_vu0.vf[ft]);
++        return;
++    }
 +    for (i = 0; i < 4; i++) if (mask & (1 << i)) ee_vu0.vf[fd][i] = Vu_FSub(ee_vu0.vf[fs][i], ee_vu0.vf[ft][i]);
 +}
 +/* vmax(bc): fd = max(fs, t), compared as the VU does (sign and magnitude) */

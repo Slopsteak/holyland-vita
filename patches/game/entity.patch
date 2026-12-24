@@ -1507,7 +1507,7 @@ index b9b00213c82ca0a5d4136fba07f8d6f2c7d2f594..fdd5984549a892739062522e1221fc78
          return FALSE;
      }
 diff --git a/src/game/entity/entity_collision.c b/src/game/entity/entity_collision.c
-index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61226bb0d2 100644
+index 844612f8499f68ec1f052a2e71d11b62e655762c..92ed8322109b5b7e282962e9447e035879085498 100644
 --- a/src/game/entity/entity_collision.c
 +++ b/src/game/entity/entity_collision.c
 @@ -5,12 +5,15 @@
@@ -1548,7 +1548,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                                entity->collision_radius, entity->collision_height);                 \
      if (COLLISION_RESULT->hit != 0) {                                                              \
          ENTITY_FLAG_BITS(entity)->bit45 = TRUE;                                                    \
-@@ -52,22 +55,20 @@ extern ModelInstanceBlock *map_slot_record_models[];
+@@ -52,22 +55,17 @@ extern ModelInstanceBlock *map_slot_record_models[];
          position[2] = COLLISION_RESULT->point[2] + offset[2];                                      \
      }
  
@@ -1573,18 +1573,15 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
 +    do {                                                                                           \
 +        f32 *from_ = (f32 *)(from);                                                                \
 +        f32 *to_ = (f32 *)(to);                                                                    \
-+        s32 lane_;                                                                                 \
-+        for (lane_ = 0; lane_ < 4; lane_++) {                                                      \
-+            start[lane_] = from_[lane_];                                                           \
-+            end[lane_] = to_[lane_];                                                               \
-+            edge[lane_] = Vu_FSub(from_[lane_], to_[lane_]);                                       \
-+            flat[lane_] = edge[lane_];                                                             \
-+        }                                                                                          \
++        memcpy(start, from_, 16);                                                                  \
++        memcpy(end, to_, 16);                                                                      \
++        Vu_FSubLanes4(edge, start, end);                                                           \
++        memcpy(flat, edge, 16);                                                                    \
 +    } while (0)
  
  /* records a hit at `from`. The result is written through constant addresses (*&), not through
     a shared base register. */
-@@ -98,6 +99,81 @@ static inline s32 map_object_count(s32 map) {
+@@ -98,6 +96,57 @@ static inline s32 map_object_count(s32 map) {
  
  #define PUSH_CENTRE(amount)                                                                     centre[0] = COLLISION_RESULT->point[0] + COLLISION_RESULT->normal[0] * (amount);            centre[2] = COLLISION_RESULT->point[2] + COLLISION_RESULT->normal[2] * (amount)
  
@@ -1592,32 +1589,14 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
 +   a vsub.xyz result, say) kept what the VU0 register last held, and some blocks stored that too; those
 +   lanes are left as they are here. */
 +
-+/* x + y + z of a vector the way VU0 sums it: vaddy.x, then vaddz.x */
-+static inline f32 vu0_sum_xyz(const f32 *v) {
-+    f32 sum = Vu_FAdd(v[0], v[1]);
-+
-+    return Vu_FAdd(sum, v[2]);
-+}
-+
 +/* vopmula.xyz ACC, a, b then vopmsub.xyz out, b, a: the cross product a x b */
 +static inline void vu0_cross(f32 *out, const f32 *a, const f32 *b) {
-+    f32 x = Vu_FSub(Vu_FMul(a[1], b[2]), Vu_FMul(b[1], a[2]));
-+    f32 y = Vu_FSub(Vu_FMul(a[2], b[0]), Vu_FMul(b[2], a[0]));
-+    f32 z = Vu_FSub(Vu_FMul(a[0], b[1]), Vu_FMul(b[0], a[1]));
-+
-+    out[0] = x;
-+    out[1] = y;
-+    out[2] = z;
++    Vu_FCross3(out, a, b);
 +}
 +
-+/* vmul.xyz then the sum: the dot product of the x, y and z of a and b */
++/* vmul.xyz, vaddy.x, vaddz.x: the dot product of the x, y and z of a and b */
 +static inline f32 vu0_dot_xyz(const f32 *a, const f32 *b) {
-+    f32 product[3];
-+
-+    product[0] = Vu_FMul(a[0], b[0]);
-+    product[1] = Vu_FMul(a[1], b[1]);
-+    product[2] = Vu_FMul(a[2], b[2]);
-+    return vu0_sum_xyz(product);
++    return Vu_FDot3(a, b);
 +}
 +
 +/* the length of the x, y and z of v as VU0 takes it: the dot product, vsqrt Q, vaddq.x from vf0 */
@@ -1627,18 +1606,12 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
 +
 +/* v's x, y and z scaled to unit length: the length, then vdiv Q, vf0w, length and vmulq.xyz */
 +static inline void vu0_normalize_xyz(f32 *out, const f32 *v) {
-+    f32 scale = Vu_FDiv(1.0f, vu0_length_xyz(v));
-+
-+    out[0] = Vu_FMul(v[0], scale);
-+    out[1] = Vu_FMul(v[1], scale);
-+    out[2] = Vu_FMul(v[2], scale);
++    Vu_FNormalize3(out, v);
 +}
 +
 +/* vsub.xyz: out = a - b on x, y and z */
 +static inline void vu0_sub_xyz(f32 *out, const f32 *a, const f32 *b) {
-+    out[0] = Vu_FSub(a[0], b[0]);
-+    out[1] = Vu_FSub(a[1], b[1]);
-+    out[2] = Vu_FSub(a[2], b[2]);
++    Vu_FSubLanes3(out, a, b);
 +}
 +
 +/* the three cross products of the corners seen from `point` and their dot products in turn: all three of
@@ -1666,7 +1639,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
  static void EntityCollision_CylinderCylinder(f32 *position, f32 *other, f32 radius, f32 height, f32 other_radius, f32 other_height);
  static void EntityCollision_CylinderSphere(f32 *position, f32 *other, f32 radius, f32 height, f32 other_radius);
  static void EntityCollision_SphereCylinder(f32 *position, f32 *other, f32 radius, f32 other_radius, f32 other_height);
-@@ -127,7 +203,8 @@ void EntityCollision_PushApart(Entity *entity) {
+@@ -127,7 +176,8 @@ void EntityCollision_PushApart(Entity *entity) {
  
      type_id = entity->spawn_info->type_id;
      if (!(type_id >= 0x14 && type_id <= 0x16) && (u16)type_id != 0x2D && (u16)type_id != 0x63 && (u16)type_id != 0x97
@@ -1676,7 +1649,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
          if (ENTITY_PARAMS_IS_SPHERE(entity->params)) {
              EntityCollision_SphereCylinder(entity->model->position, player_state.position, entity->radius, 100.0f, 230.0f);
          } else {
-@@ -230,7 +307,7 @@ static void EntityCollision_CylinderCylinder(f32 *position, f32 *other, f32 radi
+@@ -230,7 +280,7 @@ static void EntityCollision_CylinderCylinder(f32 *position, f32 *other, f32 radi
      below = ABS(below);
      above = top - other[1];
      above = ABS(above);
@@ -1685,7 +1658,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
      if (below <= above && below <= depth) {
          result->normal[0] = result->normal[1] = result->normal[2] = 0.0f;
          result->hit = 2;
-@@ -275,7 +352,7 @@ static void EntityCollision_CylinderSphere(f32 *position, f32 *other, f32 radius
+@@ -275,7 +325,7 @@ static void EntityCollision_CylinderSphere(f32 *position, f32 *other, f32 radius
          return;
      }
      result->hit = 1;
@@ -1694,7 +1667,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
      if ((position[1] - height <= other[1] && other[1] <= position[1]) || distance <= radius) {
          below = position[1] - (other[1] - other_radius);
          below = ABS(below);
-@@ -309,7 +386,7 @@ static void EntityCollision_CylinderSphere(f32 *position, f32 *other, f32 radius
+@@ -309,7 +359,7 @@ static void EntityCollision_CylinderSphere(f32 *position, f32 *other, f32 radius
              nearest[1] -= height;
          }
          Vector_Subtract(delta, nearest, other);
@@ -1703,7 +1676,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
          if (other_radius <= distance) {
              result->hit = 0;
              return;
-@@ -351,7 +428,7 @@ static void EntityCollision_SphereCylinder(f32 *position, f32 *other, f32 radius
+@@ -351,7 +401,7 @@ static void EntityCollision_SphereCylinder(f32 *position, f32 *other, f32 radius
          return;
      }
      result->hit = 1;
@@ -1712,7 +1685,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
      if ((other[1] - other_height <= position[1] && position[1] <= other[1]) || distance <= other_radius) {
          below = (position[1] + radius) - (other[1] - other_height);
          below = ABS(below);
-@@ -494,13 +571,13 @@ s32 EntityCollision_WalkAgainstMesh(Entity *entity, ModelInstance *model, f32 *p
+@@ -494,13 +544,13 @@ s32 EntityCollision_WalkAgainstMesh(Entity *entity, ModelInstance *model, f32 *p
      period = 30;
      mesh = (CollisionMesh *)model->strips;
      if (frame_counter % period == entity->spawn_index % 10U) {
@@ -1728,7 +1701,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                  if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] <= entity->model->position[1]
                      && entity->model->position[1] - entity->collision_height <= COLLISION_RESULT->point[1]) {
                      EntityCollision_ApplySurfaceEffect(entity, point->material_first, point->material_second, point->material_third);
-@@ -513,7 +590,7 @@ s32 EntityCollision_WalkAgainstMesh(Entity *entity, ModelInstance *model, f32 *p
+@@ -513,7 +563,7 @@ s32 EntityCollision_WalkAgainstMesh(Entity *entity, ModelInstance *model, f32 *p
      }
  walls:
      if (!((s32)(entity->flags >> 23) & 1)) {
@@ -1737,7 +1710,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
          i = mesh->wall_strip_count;
          while (--i != -1) {
              point = strip->points;
-@@ -526,7 +603,7 @@ walls:
+@@ -526,7 +576,7 @@ walls:
          }
      }
      if (!((s32)(entity->flags >> 24) & 1)) {
@@ -1746,7 +1719,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
          i = mesh->second_wall_strip_count;
          while (--i != -1) {
              point = strip->points;
-@@ -539,7 +616,7 @@ walls:
+@@ -539,7 +589,7 @@ walls:
          }
      }
      if (entity->spawn_info->type_id != 0x12) {
@@ -1755,7 +1728,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
          i = mesh->barrier_strip_count;
          while (--i != -1) {
              point = strip->points;
-@@ -547,7 +624,7 @@ walls:
+@@ -547,7 +597,7 @@ walls:
              if (Collision_GetBarrierLevel(point->material_first, point->material_second, point->material_third) >= entity->spawn_info->barrier_level) {
                  if (Collision_IsBarrierFloor(point->material_first, point->material_second, point->material_third)) {
                      do {
@@ -1764,7 +1737,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                          if (COLLISION_RESULT->hit != 0
                              && entity->model->position[1] - entity->params->floor_probe_depth <= COLLISION_RESULT->point[1]
                              && COLLISION_RESULT->point[1] <= *floor_y) {
-@@ -569,13 +646,13 @@ walls:
+@@ -569,13 +619,13 @@ walls:
          }
      }
      if (!(entity->flags & ENTITY_FLAG_SKIP_FLOOR_MASK)) {
@@ -1780,7 +1753,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                  if (COLLISION_RESULT->hit != 0
                      && entity->model->position[1] - entity->params->floor_probe_depth <= COLLISION_RESULT->point[1]
                      && COLLISION_RESULT->point[1] <= *floor_y) {
-@@ -628,7 +705,7 @@ void EntityCollision_WalkAgainstMap(Entity *entity) {
+@@ -628,7 +678,7 @@ void EntityCollision_WalkAgainstMap(Entity *entity) {
                  if (record->collision_mesh_index == 0xFFFF) {
                      continue;
                  }
@@ -1789,7 +1762,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                      continue;
                  }
                  if (record->lowest[0] - entity->collision_radius > entity->model->position[0]) {
-@@ -649,7 +726,7 @@ void EntityCollision_WalkAgainstMap(Entity *entity) {
+@@ -649,7 +699,7 @@ void EntityCollision_WalkAgainstMap(Entity *entity) {
                  if (record->highest[2] + entity->collision_radius < entity->model->position[2]) {
                      continue;
                  }
@@ -1798,7 +1771,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                      entity->map_record = record;
                      hit_floor = TRUE;
                  }
-@@ -745,42 +822,33 @@ void EntityCollision_CapsuleTriangle(f32 *corner_a, f32 *corner_b, f32 *corner_c
+@@ -745,42 +795,33 @@ void EntityCollision_CapsuleTriangle(f32 *corner_a, f32 *corner_b, f32 *corner_c
  
      COLLISION_RESULT->hit = 0;
      result_normal = COLLISION_RESULT->normal;
@@ -1868,7 +1841,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
  
      nearest_sq = radius * radius;
      ratio = -normal[1];
-@@ -958,13 +1026,13 @@ s32 EntityCollision_SphereAgainstMesh(Entity *entity, ModelInstance *model, f32
+@@ -958,13 +999,13 @@ s32 EntityCollision_SphereAgainstMesh(Entity *entity, ModelInstance *model, f32
      Collision_TransformMeshPoints(model);
      mesh = (CollisionMesh *)model->strips;
      if (!((s32)(entity->flags >> 23) & 1)) {
@@ -1884,7 +1857,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                  if (COLLISION_RESULT->hit != 0) {
                      entity->flags |= ENTITY_FLAG_WALL_PUSH;
                      Vector_Subtract(offset, position, COLLISION_RESULT);
-@@ -979,13 +1047,13 @@ s32 EntityCollision_SphereAgainstMesh(Entity *entity, ModelInstance *model, f32
+@@ -979,13 +1020,13 @@ s32 EntityCollision_SphereAgainstMesh(Entity *entity, ModelInstance *model, f32
          }
      }
      if (!((s32)(entity->flags >> 24) & 1)) {
@@ -1900,7 +1873,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                  if (COLLISION_RESULT->hit != 0) {
                      entity->flags |= ENTITY_FLAG_WALL_PUSH;
                      Vector_Subtract(offset, position, COLLISION_RESULT);
-@@ -999,14 +1067,14 @@ s32 EntityCollision_SphereAgainstMesh(Entity *entity, ModelInstance *model, f32
+@@ -999,14 +1040,14 @@ s32 EntityCollision_SphereAgainstMesh(Entity *entity, ModelInstance *model, f32
              strip = (CollisionStrip *)(point + 2);
          }
      }
@@ -1917,7 +1890,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                  if (COLLISION_RESULT->hit != 0) {
                      entity->flags |= ENTITY_FLAG_WALL_PUSH;
                      Vector_Subtract(offset, position, COLLISION_RESULT);
-@@ -1023,13 +1091,13 @@ s32 EntityCollision_SphereAgainstMesh(Entity *entity, ModelInstance *model, f32
+@@ -1023,13 +1064,13 @@ s32 EntityCollision_SphereAgainstMesh(Entity *entity, ModelInstance *model, f32
          }
      }
      if (!(entity->flags & ENTITY_FLAG_SKIP_FLOOR_MASK)) {
@@ -1933,7 +1906,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                  if (COLLISION_RESULT->hit != 0) {
                      hit_floor = TRUE;
                      entity->flags |= ENTITY_FLAG_ON_FLOOR;
-@@ -1079,7 +1147,7 @@ void EntityCollision_SphereAgainstMap(Entity *entity) {
+@@ -1079,7 +1120,7 @@ void EntityCollision_SphereAgainstMap(Entity *entity) {
                  if (record->collision_mesh_index == 0xFFFF) {
                      continue;
                  }
@@ -1942,7 +1915,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                      continue;
                  }
                  if (record->lowest[0] - entity->collision_radius > entity->model->position[0]) {
-@@ -1100,7 +1168,7 @@ void EntityCollision_SphereAgainstMap(Entity *entity) {
+@@ -1100,7 +1141,7 @@ void EntityCollision_SphereAgainstMap(Entity *entity) {
                  if (record->highest[2] + entity->collision_radius < entity->model->position[2]) {
                      continue;
                  }
@@ -1951,7 +1924,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                      entity->map_record = record;
                      hit_floor = TRUE;
                  }
-@@ -1149,72 +1217,28 @@ void EntityCollision_SphereAgainstMap(Entity *entity) {
+@@ -1149,72 +1190,28 @@ void EntityCollision_SphereAgainstMap(Entity *entity) {
     `centre` than `radius`. */
  static void EntityCollision_SphereSegment(void *start, void *end, void *centre, f32 radius) {
      f32 direction[4];
@@ -2038,7 +2011,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
  
              COLLISION_RESULT->hit = 1;
          }
-@@ -1224,43 +1248,20 @@ static void EntityCollision_SphereSegment(void *start, void *end, void *centre,
+@@ -1224,43 +1221,20 @@ static void EntityCollision_SphereSegment(void *start, void *end, void *centre,
  /* Tests a sphere against a point: a hit when `point` is closer to `centre` than `radius`. */
  static void EntityCollision_SpherePoint(void *point, void *centre, f32 radius) {
      CollisionResult *result;
@@ -2092,7 +2065,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
  
          COLLISION_RESULT->hit = 1;
      }
-@@ -1276,40 +1277,26 @@ static void EntityCollision_SphereTriangle(void *corner_a, void *corner_b, void
+@@ -1276,40 +1250,26 @@ static void EntityCollision_SphereTriangle(void *corner_a, void *corner_b, void
  
      result->hit = 0;
      normal = COLLISION_RESULT->normal;
@@ -2153,7 +2126,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
  
      result->distance = distance;
      if (radius <= distance) {
-@@ -1318,38 +1305,7 @@ static void EntityCollision_SphereTriangle(void *corner_a, void *corner_b, void
+@@ -1318,38 +1278,7 @@ static void EntityCollision_SphereTriangle(void *corner_a, void *corner_b, void
      if (distance <= -radius) {
          return;
      }
@@ -2193,7 +2166,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
  
      if ((0.0f <= side_a && 0.0f <= side_b && 0.0f <= side_c) || (side_a < 0.0f && side_b < 0.0f && side_c < 0.0f)) {
          COLLISION_RESULT->hit = 1;
-@@ -1390,56 +1346,27 @@ static void EntityCollision_RayTriangle(void *corner_a, void *corner_b, void *co
+@@ -1390,56 +1319,27 @@ static void EntityCollision_RayTriangle(void *corner_a, void *corner_b, void *co
  
      result->hit = 0;
      normal = COLLISION_RESULT->normal;
@@ -2267,7 +2240,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
  
      if (length < distance) {
          return;
-@@ -1450,38 +1377,7 @@ static void EntityCollision_RayTriangle(void *corner_a, void *corner_b, void *co
+@@ -1450,38 +1350,7 @@ static void EntityCollision_RayTriangle(void *corner_a, void *corner_b, void *co
      COLLISION_RESULT->distance = distance;
      Vector_Scale(offset, direction, distance);
      Vector_Add(COLLISION_RESULT, offset, origin);
@@ -2307,7 +2280,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
  
      if ((0.0f <= side_a && 0.0f <= side_b && 0.0f <= side_c) || (side_a < 0.0f && side_b < 0.0f && side_c < 0.0f)) {
          COLLISION_RESULT->hit = 1;
-@@ -1966,13 +1862,13 @@ static void EntityCollision_MoveOnMesh(CollisionOwner *owner, f32 *centre, f32 s
+@@ -1966,13 +1835,13 @@ static void EntityCollision_MoveOnMesh(CollisionOwner *owner, f32 *centre, f32 s
      floor_y = 3.4028235e38f; // match: FLT_MAX as a literal (the compiler keeps it in .sdata, at 0x446840)
      normal_sum[0] = normal_sum[1] = normal_sum[2] = normal_sum[3] = 0.0f;
      Vector_Copy(position, centre);
@@ -2323,7 +2296,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              if (COLLISION_RESULT->hit != 0) {
                  if (centre[1] - step <= COLLISION_RESULT->point[1] && COLLISION_RESULT->point[1] <= centre[1] + 10.0f
                      && COLLISION_RESULT->point[1] < floor_y) {
-@@ -1988,13 +1884,13 @@ static void EntityCollision_MoveOnMesh(CollisionOwner *owner, f32 *centre, f32 s
+@@ -1988,13 +1857,13 @@ static void EntityCollision_MoveOnMesh(CollisionOwner *owner, f32 *centre, f32 s
          position[1] = floor_y;
      }
      position[1] -= 0.1f;
@@ -2339,7 +2312,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              if (COLLISION_RESULT->hit != 0) {
                  hit_wall = 1;
                  offset[0] = position[0] - COLLISION_RESULT->point[0];
-@@ -2269,13 +2165,13 @@ static void EntityCollision_SphereMesh(CollisionOwner *owner, void *centre, f32
+@@ -2269,13 +2138,13 @@ static void EntityCollision_SphereMesh(CollisionOwner *owner, void *centre, f32
      mesh = (CollisionMesh *)owner->model->strips;
      normal_sum[0] = normal_sum[1] = normal_sum[2] = normal_sum[3] = 0.0f;
      Vector_Copy(position, centre);
@@ -2355,7 +2328,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              if (COLLISION_RESULT->hit != 0) {
                  hit_floor = TRUE;
                  Vector_Subtract(offset, position, COLLISION_RESULT);
-@@ -2288,13 +2184,13 @@ static void EntityCollision_SphereMesh(CollisionOwner *owner, void *centre, f32
+@@ -2288,13 +2157,13 @@ static void EntityCollision_SphereMesh(CollisionOwner *owner, void *centre, f32
          } while (--j != 0);
          strip = (CollisionStrip *)(point + 2);
      }
@@ -2371,7 +2344,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              if (COLLISION_RESULT->hit != 0) {
                  hit_unk18 = TRUE;
                  Vector_Subtract(offset, position, COLLISION_RESULT);
-@@ -2307,13 +2203,13 @@ static void EntityCollision_SphereMesh(CollisionOwner *owner, void *centre, f32
+@@ -2307,13 +2176,13 @@ static void EntityCollision_SphereMesh(CollisionOwner *owner, void *centre, f32
          } while (--j != 0);
          strip = (CollisionStrip *)(point + 2);
      }
@@ -2387,7 +2360,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              if (COLLISION_RESULT->hit != 0) {
                  hit_unk20 = TRUE;
                  Vector_Subtract(offset, position, COLLISION_RESULT);
-@@ -2359,20 +2255,20 @@ f32 EntityCollision_DistanceToPropFloor(void *prop_arg, void *position_arg) {
+@@ -2359,20 +2228,20 @@ f32 EntityCollision_DistanceToPropFloor(void *prop_arg, void *position_arg) {
      s32 j;
  
      result = lowest = 3.4028235e38f;
@@ -2413,7 +2386,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              if (COLLISION_RESULT->hit != 0) {
                  f32 y = COLLISION_RESULT->point[1];
  
-@@ -2393,9 +2289,8 @@ f32 EntityCollision_DistanceToPropFloor(void *prop_arg, void *position_arg) {
+@@ -2393,9 +2262,8 @@ f32 EntityCollision_DistanceToPropFloor(void *prop_arg, void *position_arg) {
  
  /* Finds the nearest triangle of the prop's mesh a ray hits. Returns which of the four strip lists it is in
     (1-4, 0: none), leaves the distance in the result and copies the point to `out_point`. */
@@ -2424,7 +2397,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
      CollisionMesh *mesh;
      CollisionStrip *strip;
      CollisionStripPoint *point;
-@@ -2404,21 +2299,21 @@ s32 EntityCollision_RayProp(void *prop_arg, f32 *origin, f32 *direction, f32 len
+@@ -2404,21 +2272,21 @@ s32 EntityCollision_RayProp(void *prop_arg, f32 *origin, f32 *direction, f32 len
      s32 i;
      s32 j;
  
@@ -2451,7 +2424,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < nearest) {
                  nearest = COLLISION_RESULT->distance;
                  kind = 1;
-@@ -2430,13 +2325,13 @@ s32 EntityCollision_RayProp(void *prop_arg, f32 *origin, f32 *direction, f32 len
+@@ -2430,13 +2298,13 @@ s32 EntityCollision_RayProp(void *prop_arg, f32 *origin, f32 *direction, f32 len
          } while (--j != 0);
          strip = (CollisionStrip *)(point + 2);
      }
@@ -2467,7 +2440,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < nearest) {
                  nearest = COLLISION_RESULT->distance;
                  kind = 2;
-@@ -2448,13 +2343,13 @@ s32 EntityCollision_RayProp(void *prop_arg, f32 *origin, f32 *direction, f32 len
+@@ -2448,13 +2316,13 @@ s32 EntityCollision_RayProp(void *prop_arg, f32 *origin, f32 *direction, f32 len
          } while (--j != 0);
          strip = (CollisionStrip *)(point + 2);
      }
@@ -2483,7 +2456,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < nearest) {
                  nearest = COLLISION_RESULT->distance;
                  kind = 3;
-@@ -2466,13 +2361,13 @@ s32 EntityCollision_RayProp(void *prop_arg, f32 *origin, f32 *direction, f32 len
+@@ -2466,13 +2334,13 @@ s32 EntityCollision_RayProp(void *prop_arg, f32 *origin, f32 *direction, f32 len
          } while (--j != 0);
          strip = (CollisionStrip *)(point + 2);
      }
@@ -2499,7 +2472,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < nearest) {
                  nearest = COLLISION_RESULT->distance;
                  kind = 4;
-@@ -2541,7 +2436,7 @@ s32 EntityCollision_RayProps(f32 *origin, f32 *direction, void *out_point, f32 l
+@@ -2541,7 +2409,7 @@ s32 EntityCollision_RayProps(f32 *origin, f32 *direction, void *out_point, f32 l
                  if (record->collision_mesh_index == 0xFFFF) {
                      continue;
                  }
@@ -2508,7 +2481,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                      continue;
                  }
                  if (highest[0] < record->lowest[0] || record->highest[0] < lowest[0]) {
-@@ -2553,7 +2448,7 @@ s32 EntityCollision_RayProps(f32 *origin, f32 *direction, void *out_point, f32 l
+@@ -2553,7 +2421,7 @@ s32 EntityCollision_RayProps(f32 *origin, f32 *direction, void *out_point, f32 l
                  if (highest[2] < record->lowest[2] || record->highest[2] < lowest[2]) {
                      continue;
                  }
@@ -2517,7 +2490,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                  // match: retail never lowers `nearest`, so every hit passes and the last one wins
                  if (kind != 0 && COLLISION_RESULT->distance < nearest) {
                      result = kind;
-@@ -2613,15 +2508,15 @@ s32 EntityCollision_RayHitsPropWall(f32 *origin, f32 *direction, f32 length, f32
+@@ -2613,15 +2481,15 @@ s32 EntityCollision_RayHitsPropWall(f32 *origin, f32 *direction, f32 length, f32
                      continue;
                  }
                  // match: called as void, or the model pointer does not take $2
@@ -2537,7 +2510,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
                          if (COLLISION_RESULT->hit != 0) {
                              return TRUE;
                          }
-@@ -2636,10 +2531,7 @@ s32 EntityCollision_RayHitsPropWall(f32 *origin, f32 *direction, f32 length, f32
+@@ -2636,10 +2504,7 @@ s32 EntityCollision_RayHitsPropWall(f32 *origin, f32 *direction, f32 length, f32
  }
  
  /* Whether `point` lies within `radius` of the segment start..end (FALSE beyond its ends). */
@@ -2549,7 +2522,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
      f32 along[4];
      f32 to_point[4];
      f32 nearest[4];
-@@ -2688,7 +2580,7 @@ f32 EntityCollision_DistanceToGround(f32 *point) {
+@@ -2688,7 +2553,7 @@ f32 EntityCollision_DistanceToGround(f32 *point) {
          if (slot->loaded != 0) {
              record = (MapRecord *)slot->records;
              record_count = slot->header->record_count;
@@ -2558,7 +2531,7 @@ index 844612f8499f68ec1f052a2e71d11b62e655762c..cf598deef429594c49c42cfa1c011c61
              for (i = 0; i < record_count; i++, model++, record++) {
                  if (record->collision_mesh_index == 0xFFFF) {
                      continue;
-@@ -2701,12 +2593,12 @@ f32 EntityCollision_DistanceToGround(f32 *point) {
+@@ -2701,12 +2566,12 @@ f32 EntityCollision_DistanceToGround(f32 *point) {
                  ((void (*)(void *))Collision_TransformMeshPoints)(model);
                  mesh = (CollisionMesh *)model->model.strips;
                  strips_left = mesh->water_strip_count;
@@ -2803,7 +2776,7 @@ index 1554dc342028144d35028aae701e57224835b396..94b50a47f7d00c296438ead48daf7be5
  
  #endif
 diff --git a/src/game/entity/entity_math.c b/src/game/entity/entity_math.c
-index 3f851ecb58af1f09bc639884ed2b7699938a1ef7..f9c5d8b5f360b456601ca521ea49e61163741010 100644
+index 3f851ecb58af1f09bc639884ed2b7699938a1ef7..a00fd17ee5f66f4d008810d53112f7bfa7244a17 100644
 --- a/src/game/entity/entity_math.c
 +++ b/src/game/entity/entity_math.c
 @@ -1,6 +1,7 @@
@@ -2814,7 +2787,7 @@ index 3f851ecb58af1f09bc639884ed2b7699938a1ef7..f9c5d8b5f360b456601ca521ea49e611
  
  float atan2f(float, float);
  float sinf(float);
-@@ -29,37 +30,45 @@ s32 EntityMath_SubtractClamped(s32 value, s32 amount, s32 low, s32 high) {
+@@ -29,56 +30,44 @@ s32 EntityMath_SubtractClamped(s32 value, s32 amount, s32 low, s32 high) {
  
  /* dst = a * (1 - t) + b * t across the xyz lanes, on the VU0. */
  void EntityMath_LerpVector(void *dst, void *src_a, void *src_b, float ratio) {
@@ -2858,8 +2831,8 @@ index 3f851ecb58af1f09bc639884ed2b7699938a1ef7..f9c5d8b5f360b456601ca521ea49e611
  
  /* The distance between two points. */
  f32 EntityMath_Distance(f32 *point_a, f32 *point_b) {
-     float result[4];
- 
+-    float result[4];
+-
 -    __asm__ volatile(
 -        "lqc2 $vf16, 0(%0)\n"
 -        "lqc2 $vf17, 0(%1)\n"
@@ -2872,23 +2845,18 @@ index 3f851ecb58af1f09bc639884ed2b7699938a1ef7..f9c5d8b5f360b456601ca521ea49e611
 -        "vaddq.x $vf16, $vf0, Q\n"
 -        "sqc2 $vf16, 0(%2)\n"
 -        : : "r"(point_a), "r"(point_b), "r"(result) : "memory");
+-    return result[0];
++    float offset[3];
++
 +    /* vsub.xyz, vmul.xyz, vaddy.x, vaddz.x, vsqrt, vaddq.x (vf0.x + Q) */
-+    result[0] = Vu_FSub(point_a[0], point_b[0]);
-+    result[1] = Vu_FSub(point_a[1], point_b[1]);
-+    result[2] = Vu_FSub(point_a[2], point_b[2]);
-+    result[0] = Vu_FMul(result[0], result[0]);
-+    result[1] = Vu_FMul(result[1], result[1]);
-+    result[2] = Vu_FMul(result[2], result[2]);
-+    result[0] = Vu_FAdd(result[0], result[1]);
-+    result[0] = Vu_FAdd(result[0], result[2]);
-+    result[0] = Vu_FAdd(0.0f, Vu_FSqrt(result[0]));
-     return result[0];
++    Vu_FSubLanes3(offset, point_a, point_b);
++    return Vu_FAdd(0.0f, Vu_FSqrt(Vu_FDot3(offset, offset)));
  }
  
-@@ -67,17 +76,13 @@ f32 EntityMath_Distance(f32 *point_a, f32 *point_b) {
+ /* The distance between two points, height left out. */
  float EntityMath_DistanceXZ(float *point_a, float *point_b) {
-     float result[4];
- 
+-    float result[4];
+-
 -    __asm__ volatile(
 -        "lqc2 $vf16, 0(%0)\n"
 -        "lqc2 $vf17, 0(%1)\n"
@@ -2900,16 +2868,12 @@ index 3f851ecb58af1f09bc639884ed2b7699938a1ef7..f9c5d8b5f360b456601ca521ea49e611
 -        "vaddq.x $vf16, $vf0, Q\n"
 -        "sqc2 $vf16, 0(%2)\n"
 -        : : "r"(point_a), "r"(point_b), "r"(result) : "memory");
+-    return result[0];
 +    /* vsub.xyz, vmul.xz, vaddz.x, vsqrt, vaddq.x (vf0.x + Q) */
-+    result[0] = Vu_FSub(point_a[0], point_b[0]);
-+    result[2] = Vu_FSub(point_a[2], point_b[2]);
-+    result[0] = Vu_FMul(result[0], result[0]);
-+    result[2] = Vu_FMul(result[2], result[2]);
-+    result[0] = Vu_FAdd(result[0], result[2]);
-+    result[0] = Vu_FAdd(0.0f, Vu_FSqrt(result[0]));
-     return result[0];
++    return Vu_FDistanceXZ(point_a, point_b);
  }
  
+ /* Wraps an angle in radians into -pi..pi. */
 diff --git a/src/game/entity/entity_pool.c b/src/game/entity/entity_pool.c
 index 8c6974599c0c75327af9d17de26e6b132c7a4a8a..d48bfcfe82edcc79c4e9484d54be8fb7e347a2ed 100644
 --- a/src/game/entity/entity_pool.c

@@ -1,5 +1,5 @@
 diff --git a/src/game/collision/collision.c b/src/game/collision/collision.c
-index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e3aebbccc 100644
+index 3ff37e8f458c785217c37780db3d99d329cda113..0c7d79a7b9b030f798de02305121fbfd375a5a75 100644
 --- a/src/game/collision/collision.c
 +++ b/src/game/collision/collision.c
 @@ -72,7 +72,7 @@ static void Collision_PointCapsule(f32 *point, f32 *base, f32 *axis, f32 reach_s
@@ -38,7 +38,7 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e
      sceVu0Normalize(normal, normal);
      distance = normal[0] * corner_a[0] + normal[1] * corner_a[1] + normal[2] * corner_a[2];
      distance += -normal[0] * point[0] - normal[1] * point[1] - normal[2] * point[2];
-@@ -141,18 +123,10 @@ void Collision_PointTriangle(f32 *corner_a, f32 *corner_b, f32 *corner_c, f32 *p
+@@ -141,18 +123,8 @@ void Collision_PointTriangle(f32 *corner_a, f32 *corner_b, f32 *corner_c, f32 *p
      Vector_Subtract(foot, point, foot);
      Vector_Subtract(from_b, foot, corner_b);
      COLLISION_RESULT->distance = distance;
@@ -55,13 +55,11 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e
 -        :
 -        : "r"(normal));
 +    /* vmul.xyz: the normal's components squared (its w is kept) */
-+    normal[0] = Vu_FMul(normal[0], normal[0]);
-+    normal[1] = Vu_FMul(normal[1], normal[1]);
-+    normal[2] = Vu_FMul(normal[2], normal[2]);
++    Vu_FMulLanes3(normal, normal, normal);
      if (normal[0] > normal[1]) {
          if (normal[2] < normal[0]) {
              denominator = edge_c[2] * edge_a[1] - edge_c[1] * edge_a[2];
-@@ -208,32 +182,31 @@ void Collision_CapsuleTriangle(f32 *corner_a, f32 *corner_b, f32 *corner_c, f32
+@@ -208,32 +180,17 @@ void Collision_CapsuleTriangle(f32 *corner_a, f32 *corner_b, f32 *corner_c, f32
  
      COLLISION_RESULT->hit = 0;
      result_normal = COLLISION_RESULT->normal;
@@ -96,21 +94,7 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e
 +        /* vmul.xyz vf17 = n * n; vaddx.xyz vf17 += vf17.x; vaddy.xyz vf17 += vf17.y; vrsqrt Q = 1 / sqrt(vf17.z);
 +           vmulq.xyz n *= Q. vf17.z ends as (z + x) + (y + x), twice x: retail scales the normal by that, not
 +           to unit length. The normal (w from corner_a) goes to both normal and the result's normal. */
-+        f32 squared[3];
-+        f32 summed[3];
-+        f32 q;
-+
-+        squared[0] = Vu_FMul(normal[0], normal[0]);
-+        squared[1] = Vu_FMul(normal[1], normal[1]);
-+        squared[2] = Vu_FMul(normal[2], normal[2]);
-+        summed[0] = Vu_FAdd(squared[0], squared[0]);
-+        summed[1] = Vu_FAdd(squared[1], squared[0]);
-+        summed[2] = Vu_FAdd(squared[2], squared[0]);
-+        summed[2] = Vu_FAdd(summed[2], summed[1]);
-+        q = Vu_FRsqrt(1.0f, summed[2]);
-+        normal[0] = Vu_FMul(normal[0], q);
-+        normal[1] = Vu_FMul(normal[1], q);
-+        normal[2] = Vu_FMul(normal[2], q);
++        Vu_FCapsuleNormal3(normal);
 +        result_normal[0] = normal[0];
 +        result_normal[1] = normal[1];
 +        result_normal[2] = normal[2];
@@ -119,7 +103,7 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e
  
      radius_squared = radius * radius;
      middle[0] = centre[0];
-@@ -394,25 +367,7 @@ void Collision_RayTriangle(f32 *corner_a, f32 *corner_b, f32 *corner_c, f32 *ori
+@@ -394,25 +351,7 @@ void Collision_RayTriangle(f32 *corner_a, f32 *corner_b, f32 *corner_c, f32 *ori
      f32 weight_c;
  
      COLLISION_RESULT->hit = 0;
@@ -146,7 +130,7 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e
      denominator = normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2];
      if (-0.00001f < denominator && denominator < 0.00001f) {
          return;
-@@ -430,20 +385,13 @@ void Collision_RayTriangle(f32 *corner_a, f32 *corner_b, f32 *corner_c, f32 *ori
+@@ -430,20 +369,9 @@ void Collision_RayTriangle(f32 *corner_a, f32 *corner_b, f32 *corner_c, f32 *ori
      foot[1] = origin[1] + direction[1] * denominator;
      foot[2] = origin[2] + direction[2] * denominator;
      COLLISION_RESULT->distance = denominator;
@@ -165,16 +149,12 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e
 -        :
 -        : "r"(normal), "r"(foot), "r"(corner_b), "r"(from_b));
 +    /* vmul.xyz: the normal's components squared (its w is kept); vsub.xyz: from_b = foot - corner_b */
-+    normal[0] = Vu_FMul(normal[0], normal[0]);
-+    normal[1] = Vu_FMul(normal[1], normal[1]);
-+    normal[2] = Vu_FMul(normal[2], normal[2]);
-+    from_b[0] = Vu_FSub(foot[0], corner_b[0]);
-+    from_b[1] = Vu_FSub(foot[1], corner_b[1]);
-+    from_b[2] = Vu_FSub(foot[2], corner_b[2]);
++    Vu_FMulLanes3(normal, normal, normal);
++    Vu_FSubLanes3(from_b, foot, corner_b);
      if (normal[0] > normal[1]) {
          if (normal[2] < normal[0]) {
              denominator = edge_c[2] * edge_a[1] - edge_c[1] * edge_a[2];
-@@ -492,25 +440,7 @@ static void Collision_MoveTrianglePlane(f32 *corner_a, f32 *corner_b, f32 *corne
+@@ -492,25 +420,7 @@ static void Collision_MoveTrianglePlane(f32 *corner_a, f32 *corner_b, f32 *corne
      f32 facing;
  
      COLLISION_RESULT->hit = 0;
@@ -201,7 +181,7 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e
      // match: the two edges are worked out again (the first one reversed), over what the VU0 code stored
      Vector_Subtract(edge_a, corner_b, corner_a);
      Vector_Subtract(edge_c, corner_c, corner_b);
-@@ -555,46 +485,15 @@ static void Collision_DropOntoTriangle(f32 *corner_a, f32 *corner_b, f32 *corner
+@@ -555,46 +465,15 @@ static void Collision_DropOntoTriangle(f32 *corner_a, f32 *corner_b, f32 *corner
      f32 weight_c;
  
      COLLISION_RESULT->hit = 0;
@@ -253,7 +233,7 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e
      denominator = (from_b[0] + from_b[1] + from_b[2]) / denominator;
      if (denominator < D_00446FC4[0]) {
          return;
-@@ -686,7 +585,7 @@ void Collision_CylinderCylinder(f32 *base, f32 radius, f32 height, f32 *other_ba
+@@ -686,7 +565,7 @@ void Collision_CylinderCylinder(f32 *base, f32 radius, f32 height, f32 *other_ba
  /* Tests a point against an upright cylinder: its base at `origin`, its radius squared and its height.
     Nothing calls it. */
  static void Collision_PointCylinder(f32 *point, f32 *origin, f32 radius_squared, f32 height) {
@@ -262,7 +242,7 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e
  
      if (point[1] > origin[1]) {
          return;
-@@ -1169,7 +1068,7 @@ void Collision_CylinderEdgeExtended(Vector4 *start, Vector4 *end, f32 height, Ve
+@@ -1169,7 +1048,7 @@ void Collision_CylinderEdgeExtended(Vector4 *start, Vector4 *end, f32 height, Ve
      along = to_x * edge_x + to_z * edge_z;
      along /= edge_x * edge_x + edge_z * edge_z;
      margin = -reach / sqrtf(edge_x * edge_x + edge_z * edge_z);
@@ -272,7 +252,7 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..97b8264cf403643dbb13032a6f2a5b6e
          return;
      }
 diff --git a/src/game/collision/collision.h b/src/game/collision/collision.h
-index 44c06a84fefb615410f42dccd55917452a577331..fdd4ee4713ea0bd17bae93924a045e82120f06d9 100644
+index 44c06a84fefb615410f42dccd55917452a577331..e0182277b1882e2deeeb9fa3b1f1ffe73414d49d 100644
 --- a/src/game/collision/collision.h
 +++ b/src/game/collision/collision.h
 @@ -4,6 +4,7 @@
@@ -415,7 +395,7 @@ index 44c06a84fefb615410f42dccd55917452a577331..fdd4ee4713ea0bd17bae93924a045e82
  
  /* which of a mesh's strip lists (CollisionMeshLists) a hit is tested against: local tables
     that Attack_TestMapModel, Attack_TestMapModelFloors and Attack_TestMapModelWalls copy whole from read-only data */
-@@ -161,4 +184,28 @@ void Collision_BallSwing(void *ball_centre, void *swing_origin, f32 radius, f32
+@@ -161,4 +184,16 @@ void Collision_BallSwing(void *ball_centre, void *swing_origin, f32 radius, f32
  void Collision_BallSwingPitch(void *ball_centre, void *swing_origin, f32 radius, f32 range, f32 lowest, f32 highest,
                                f32 half_angle, f32 facing, f32 half_pitch, f32 pitch);
  
@@ -425,21 +405,9 @@ index 44c06a84fefb615410f42dccd55917452a577331..fdd4ee4713ea0bd17bae93924a045e82
 +   vf19 and vf20 held before, which nothing reads, so they are left as they are. */
 +static inline void Collision_TriangleEdges(f32 *corner_a, f32 *corner_b, f32 *corner_c, f32 *edge_a, f32 *edge_c,
 +                                           f32 *normal) {
-+    f32 acc[3];
 +    f32 w = corner_a[3];
 +
-+    edge_a[0] = Vu_FSub(corner_a[0], corner_b[0]);
-+    edge_a[1] = Vu_FSub(corner_a[1], corner_b[1]);
-+    edge_a[2] = Vu_FSub(corner_a[2], corner_b[2]);
-+    edge_c[0] = Vu_FSub(corner_c[0], corner_b[0]);
-+    edge_c[1] = Vu_FSub(corner_c[1], corner_b[1]);
-+    edge_c[2] = Vu_FSub(corner_c[2], corner_b[2]);
-+    acc[0] = Vu_FMul(edge_a[1], edge_c[2]);
-+    acc[1] = Vu_FMul(edge_a[2], edge_c[0]);
-+    acc[2] = Vu_FMul(edge_a[0], edge_c[1]);
-+    normal[0] = Vu_FSub(acc[0], Vu_FMul(edge_c[1], edge_a[2]));
-+    normal[1] = Vu_FSub(acc[1], Vu_FMul(edge_c[2], edge_a[0]));
-+    normal[2] = Vu_FSub(acc[2], Vu_FMul(edge_c[0], edge_a[1]));
++    Vu_FTriangleEdges(edge_a, edge_c, normal, corner_a, corner_b, corner_c);
 +    normal[3] = w;
 +}
 +

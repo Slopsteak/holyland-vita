@@ -991,6 +991,46 @@ fetched 0.8, and twenty smaller ones. Not done on the game's thread: the sum's 1
 writers said what they wrote (`Model_SetTexture`, `Model_SetPrimBits`, `Model_SetAlphaBlend`, `Model_SetVertexColour`,
 `Model_SetBlockGsWords`, `Model_SetUvsFromScreen`: in `patches32/`).
 
+### What the game's thread touches, and its turns by nothing (2026-12-23)
+
+In the recorded sessions the game's own code is 8.5 ms a vblank in full places, 17 of a game frame's 33. Which code was
+worked out on a computer, from two of those sessions replayed by the 32-bit ARM build under qemu (native draws and the
+near cut as on the Vita): every block of instructions counted and put through a model of the Cortex-A9's timing, and
+every read and write put through a model of its caches (32 KB, and 1 MB of the second). These rank; they are not times
+on a Vita. Of the 17 ms, about 6 are instructions and most of the rest is waiting for memory (the lines: 26 frames over
+the whole session; the instructions: 4 at its start):
+
+| a game frame of the session at maps 13 and 14 | before | after |
+| --- | --- | --- |
+| lines fetched from memory (32 bytes) | 78,100 | 26,800 |
+| of these, by clearing the packet buffer | 41,000 | 3,600 |
+| instructions, the sound's left out | 6.0 ms | 4.4 ms |
+
+- **The packet buffer's clear.** `Packet_SwapBuffers` cleared 1.25 MB each game frame, of which the last use had
+  written some 130 KB. That emptied the second cache, so the game then fetched everything it touches again. It clears
+  what was written now (`Packet_ClearBuffer`); an overflow or the menus, which borrow the area (`Packet_AreaTaken`),
+  clear it whole. `KF4_PACKET_CHECK=1` looks at the whole buffer after each clear and ends the program at a word that
+  is not zero.
+- **VU1's memory after a native draw.** Each model drawn natively still sent VU1 what the game's near cut reads there.
+  The Vita's renderer cuts at the near plane itself, so nothing read it (`NativeDraw_Vu1Unread`): 300 packets of some
+  450 bytes a frame, that the DMA thread unpacked too. `KF4_ND_VU1_STATE=1` sends them.
+- **Turns by an angle of zero** are 1,800 of a frame's 2,100 (`sceVu0RotMatrixX` and the others). Their sine and cosine
+  and the products give the matrix back, with its zeros and denormals as +0: `turn_by_zero` does that. A division by a
+  scale of 1.0 likewise.
+- **One look at several results.** Each `Vu_F*` looks at its result, and each look moves it from the float unit to the
+  integer side. The vector operations, the cross products and the triangle's edges in the collision code work
+  everything out and look once (`Vu_F*Lanes*`, `Vu_FTriangleEdges` ...); when any of it is suspect it is done again an
+  operation at a time. A ray against a triangle went from 325 cycles to 193.
+- **The draw lists** (40 KB of buckets for some hundred models) have a bit for each bucket in use.
+
+The bits are the same: `vu_float_test` and `libvu0_test` hold every one of these against single operations, edge values
+included. Save states of the old and the new ARM build (`--state-save-at`), 19 pairs from both sessions, hold the same
+game memory, VU0 and variables, but for the host's own addresses, the draw lists' empty buckets, and, with the Vita's
+paths, the packets and VU1's memory. How much of this shows on a Vita is not measured yet.
+
+Left: `rd_draw` writes a record of 624 bytes for each of 370 draws into a ring of 8 frames, always out of the cache
+(9,300 lines a frame: the largest single thing now); the register packets (2,900 registers a frame in 760 lists, 0.6 ms).
+
 ### Pictures between the game's frames (2026-12-14)
 
 The game makes 30 frames a second. With `--frame-rate 60` (a line of `args.txt`) the Vita shows a picture between each
@@ -2109,6 +2149,8 @@ as `NAME=value` options of `vita_run.sh`:
 - `KF4_VITA_GS_LOG=N`, `KF4_VITA_GS_LOG2=N`, `KF4_VITA_GS_LOG_COPIES=N`: from scene N, the primitives' batches; the
   uploads and the textures the store was asked for; the copies inside the GS's memory.
 - `KF4_ND_LISTS=0`: every block of a model part looked up at every call (the parts' lists off).
+- `KF4_PACKET_CHECK=1` (any host): the packet buffer looked at whole after each clear. `KF4_ND_VU1_STATE=1`: native
+  draws send VU1 what the near cut reads ("What the game's thread touches").
 - `KF4_VITA_GS_CULL=0`: meshes out of view drawn too ("Out of view").
 - `KF4_VITA_GS_LOG_TARGETS=1`: once each, the frames shown, the buffers drawn into, the large uploads and textures, the
   uploads and palettes with no name, a picture into a frame not taken.

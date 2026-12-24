@@ -226,6 +226,9 @@ public:
     // TEX0 written: its CLD's load of the CLUT buffer (TEXCLUT for CSM2). nullopt when CLD loads nothing;
     // else where the entries came from (those not FromUploads are marked in the mirror)
     std::optional<TextureSource> load_clut(uint64_t tex0, uint64_t texclut);
+    // The same load in CSM1 of a TEX0 whose CLD loads whatever was loaded before (1), when the caller read the pixels
+    // the palette is in itself (straight_texels.h): 16 by 16 of them, or 8 by 2, in rows, as CPSM has them
+    void load_clut_pixels(uint64_t tex0, const std::array<uint32_t, 256> &pixels);
     // The colours a texture with this TEX0 sees, from the mirror
     ClutColours clut_colours(uint64_t tex0, uint64_t texa) const;
 

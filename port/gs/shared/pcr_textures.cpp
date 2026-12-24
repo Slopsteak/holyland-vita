@@ -224,8 +224,17 @@ VramRect clut_rect(uint64_t tex0, uint64_t texclut) {
     return {cbp, field(texclut, 0, 6), gpsm, field(texclut, 6, 6) * 16, field(texclut, 12, 10), eight ? 256u : 16u, 1};
 }
 
-// The entries a CLUT load reads from a VRAM, as its format has them (CSM1: entries 8-15 and 16-23 of each
-// 32 swapped)
+// The entries of a CSM1 palette's pixels, in rows (16 x 16 or 8 x 2): 8-15 and 16-23 of each 32 swapped
+std::array<uint32_t, 256> csm1_entries(const std::array<uint32_t, 256> &grid, bool eight) {
+    std::array<uint32_t, 256> values{};
+    uint32_t entries = eight ? 256 : 16;
+    for (uint32_t i = 0; i < entries; i++) {
+        values[i] = grid[eight ? ((i & 0xE7) | ((i & 0x08) << 1) | ((i & 0x10) >> 1)) : i];
+    }
+    return values;
+}
+
+// The entries a CLUT load reads from a VRAM, as its format has them
 std::array<uint32_t, 256> read_clut_entries(const uint8_t *vram, uint64_t tex0, uint64_t texclut) {
     std::array<uint32_t, 256> values{};
     VramRect r = clut_rect(tex0, texclut);
@@ -238,11 +247,7 @@ std::array<uint32_t, 256> read_clut_entries(const uint8_t *vram, uint64_t tex0, 
     for (uint32_t y = 0; y < r.height_px; y++) {
         gsn_vram_read_row(vram, r.psm, r.bp, 1, 0, y, r.width_px, grid.data() + y * r.width_px);
     }
-    uint32_t entries = eight ? 256 : 16;
-    for (uint32_t i = 0; i < entries; i++) {
-        values[i] = grid[eight ? ((i & 0xE7) | ((i & 0x08) << 1) | ((i & 0x10) >> 1)) : i];
-    }
-    return values;
+    return csm1_entries(grid, eight);
 }
 
 // Where entry i of a load lands in the CLUT buffer's 512 halfwords: CT32's low half here, high half 256 on
@@ -531,6 +536,7 @@ struct TextureStore::State {
     void note_reads(const std::vector<PageBlocks> &read) const;
     void note_write(uint32_t block);
     void set_mirror(uint32_t at, uint16_t value, bool unloaded);
+    void set_entries(uint64_t tex0, const std::array<uint32_t, 256> *values);
     void lose_entry(uint64_t id, std::vector<uint64_t> &now_unowned);
     void mark_unowned(uint64_t id);
     void mark_owned(Chunk &c);
@@ -834,6 +840,21 @@ void TextureStore::State::set_mirror(uint32_t at, uint16_t value, bool unloaded)
     clut_version += clut[at] != value || clut_unloaded[at] != unloaded;
     clut[at] = value;
     clut_unloaded[at] = unloaded;
+}
+
+// A load's entries into the mirror (null: not the uploads', marked so)
+void TextureStore::State::set_entries(uint64_t tex0, const std::array<uint32_t, 256> *values) {
+    note_write(kClutBlock);
+    bool ct32 = field(tex0, 51, 4) == 0;
+    uint32_t entries = has_256_entries(field(tex0, 20, 6)) ? 256 : 16;
+    changed(kClutPage);
+    for (uint32_t i = 0; i < entries; i++) {
+        uint32_t at = clut_halfword(tex0, i);
+        set_mirror(at, values ? uint16_t((*values)[i]) : clut[at], !values);
+        if (ct32) {
+            set_mirror(at + 256, values ? uint16_t((*values)[i] >> 16) : clut[at + 256], !values);
+        }
+    }
 }
 
 void TextureStore::State::lose_entry(uint64_t id, std::vector<uint64_t> &now_unowned) {
@@ -1495,18 +1516,15 @@ std::optional<TextureSource> TextureStore::load_clut(uint64_t tex0, uint64_t tex
     } else {
         s.note_read(kClutBlock); // (the entries not loaded keep the mirror's)
     }
-    s.note_write(kClutBlock);
-    bool ct32 = field(tex0, 51, 4) == 0;
-    uint32_t entries = has_256_entries(psm) ? 256 : 16;
-    s.changed(kClutPage);
-    for (uint32_t i = 0; i < entries; i++) {
-        uint32_t at = clut_halfword(tex0, i);
-        s.set_mirror(at, from_uploads ? uint16_t(values[i]) : s.clut[at], !from_uploads);
-        if (ct32) {
-            s.set_mirror(at + 256, from_uploads ? uint16_t(values[i] >> 16) : s.clut[at + 256], !from_uploads);
-        }
-    }
+    s.set_entries(tex0, from_uploads ? &values : nullptr);
     return owners.source;
+}
+
+void TextureStore::load_clut_pixels(uint64_t tex0, const std::array<uint32_t, 256> &pixels) {
+    State &s = *state_;
+    s.counts.clut_loads++;
+    const std::array<uint32_t, 256> values = csm1_entries(pixels, has_256_entries(field(tex0, 20, 6)));
+    s.set_entries(tex0, &values);
 }
 
 ClutColours TextureStore::clut_colours(uint64_t tex0, uint64_t texa) const {

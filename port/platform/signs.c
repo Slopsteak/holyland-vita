@@ -369,6 +369,8 @@ void port_buttons_start(void) {
 
         if (path != NULL) {
             button_pictures[k].path = strdup(path);
+        } else {
+            button_pictures[k].tried = 1; /* (none: nothing to look for) */
         }
     }
     thread = sceKernelCreateThread("kf4-buttons", buttons_thread, 0xB0, 0x8000, 0, SCE_KERNEL_CPU_MASK_USER_2, NULL);
@@ -401,18 +403,65 @@ int port_buttons_has_select(void) {
     return has;
 }
 
-int port_buttons_finer(const void *texels, uint32_t unit, uint32_t width, uint32_t height, const uint32_t **rgba,
-                       uint32_t *scale) {
-    uint64_t h = 0xcbf29ce484222325ull;
-    size_t i, k;
-    int found = 0;
+/* Which of the pictures is of that size (their count: none) */
+#define BUTTON_PICTURES (sizeof(button_pictures) / sizeof(button_pictures[0]))
+static size_t button_picture_of(uint32_t width, uint32_t height) {
+    size_t k;
 
-    for (k = 0; k < sizeof(button_pictures) / sizeof(button_pictures[0]); k++) {
+    for (k = 0; k < BUTTON_PICTURES; k++) {
         if (button_pictures[k].width == width && button_pictures[k].height == height) {
             break;
         }
     }
-    if (k == sizeof(button_pictures) / sizeof(button_pictures[0]) || (unit != 1 && unit != 4) || (unit == 4 && k != 0)) {
+    return k;
+}
+
+int port_buttons_any(uint32_t width, uint32_t height) {
+    const size_t k = button_picture_of(width, height);
+    int any;
+
+    if (k == BUTTON_PICTURES) {
+        return 0;
+    }
+    if (pthread_mutex_trylock(&lock) != 0) {
+        return 1; /* (being read) */
+    }
+    any = !button_pictures[k].tried || button_pictures[k].picture != NULL;
+    pthread_mutex_unlock(&lock);
+    return any;
+}
+
+/* The picture, if a mod has it (with the lock) */
+static int button_picture_finer(ButtonPicture *b, const uint32_t **rgba, uint32_t *scale) {
+    buttons_load(b);
+    if (b->picture == NULL) {
+        return 0;
+    }
+    *rgba = b->picture;
+    *scale = b->scale;
+    return 1;
+}
+
+int port_buttons_finer_known(uint64_t fingerprint, uint32_t width, uint32_t height, const uint32_t **rgba, uint32_t *scale) {
+    const size_t k = button_picture_of(width, height);
+    int found = 0;
+
+    if (k < BUTTON_PICTURES && (fingerprint == button_pictures[k].hashes[0] || fingerprint == button_pictures[k].hashes[1])) {
+        pthread_mutex_lock(&lock);
+        found = button_picture_finer(&button_pictures[k], rgba, scale);
+        pthread_mutex_unlock(&lock);
+    }
+    return found;
+}
+
+int port_buttons_finer(const void *texels, uint32_t unit, uint32_t width, uint32_t height, const uint32_t **rgba,
+                       uint32_t *scale) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    const size_t k = button_picture_of(width, height);
+    size_t i;
+    int found = 0;
+
+    if (k == BUTTON_PICTURES || (unit != 1 && unit != 4) || (unit == 4 && k != 0)) {
         return 0;
     }
     /* (the hints' picture is blank at its top: any other of its size, a wall's, is known not to be it by a few texels.
@@ -428,12 +477,7 @@ int port_buttons_finer(const void *texels, uint32_t unit, uint32_t width, uint32
     pthread_mutex_lock(&lock);
     if (unit == 1 ? h == button_pictures[k].hashes[0] || h == button_pictures[k].hashes[1]
                   : sheet_colours_hash != 0 && h == sheet_colours_hash) {
-        buttons_load(&button_pictures[k]);
-        if (button_pictures[k].picture != NULL) {
-            *rgba = button_pictures[k].picture;
-            *scale = button_pictures[k].scale;
-            found = 1;
-        }
+        found = button_picture_finer(&button_pictures[k], rgba, scale);
     }
     pthread_mutex_unlock(&lock);
     return found;

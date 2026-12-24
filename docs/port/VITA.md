@@ -2075,6 +2075,55 @@ session of 89 s, its uploads and TEX0 writes taken from the same session played 
   stayed three vblanks 9 and 1. 22 pictures of the walk the same, the frame's last column aside (below); 0 uploads lost.
   `KF4_VITA_BY_PLACE=0` and `KF4_VITA_NAME_PLACES=0` are the ways before.
 
+### Textures straight from their uploads (2026-12-24)
+
+Not timed on a Vita yet: the times on one below are those from before.
+
+The first frame of the menu took 52 ms, 38 of them the DMA thread's for its ten textures: 10 the store given the 92 uploads
+that had waited (the menu's file is sent all at once, 84 uploads and 1 MB, in the frame before), 19 the texels read out of
+them, 9 the texels put into the chip's memory. Each texel went through the caches five or six times: into the GS's memory by
+block, out of it into a vector, a look for a mod's finer picture (a hash of every 512 by 512 texture of palette entries with a
+blank top, the letters' too, mod or none), the copy to the chip, and a look at which of the palette's entries are used.
+
+- **`port/gs/shared/straight_texels.h`** writes a texture's rows into the chip's memory from its uploads' bytes, in the
+  memory's order, and the store is given nothing. `BlockOwners::uploads_of` says which upload each block is of. Taken: 8, 4,
+  32 and 24 bits out of any number of uploads of their own format, and 8 and 4 bits out of 32-bit pictures (each block's 256
+  bytes put in order with NEON). A palette is read so too (`straight_palette`).
+- **What is refused is the store's as before**: a block that a copy, a picture with no name or nothing wrote, another format,
+  an upload that covers a part of a block, a texture read only in part. The uploads that wait are given to the store then.
+- **One answer is another than the store's**: after a copy inside the GS's memory of something never uploaded, the store takes
+  the whole 8 KB page it wrote to as drawn over, and has no texture for an upload in the page's other blocks. Straight, that
+  texture is read, and is what the GS's memory holds. Random runs found it, not the recordings.
+- **The palette's entries**: a texture is drawn blended when a texel's alpha is under 0x80. All the entries a texture uses
+  were counted. Now only the palette's entries with such an alpha are looked for, up to the first texel that has one, as the
+  rows go by; what is learnt is kept with the texels, and another palette looks only for what is not known.
+- **A mod's finer pictures**: nothing is hashed when no mod has one (`port_buttons_any`). The North American disc's hints
+  are known by a hash of 64 bytes at a time.
+- **Naming** (10 ms in the frame before the menu's): the copy kept of a new upload is made 1 KB at a time, the next 1 KB asked
+  for meanwhile, and a picture compared whole is compared so too.
+- **On an M4 Max**: `straight_texels_bench` (built by name), from the uploads there to the texels in the chip's memory, and
+  the bytes gone through:
+
+| | by the store | straight | times less, time and bytes |
+|---|---|---|---|
+| 8 bits, 512 by 512, of two uploads (the hints) | 0.490 ms, 1536 KB | 0.030 ms, 768 KB | 16, 2.0 |
+| 24 bits, 512 by 256, of one | 0.183 ms, 2944 KB | 0.022 ms, 896 KB | 8, 3.3 |
+| 4 bits, 512 by 512, of one | 0.349 ms, 1408 KB | 0.008 ms, 384 KB | 44, 3.7 |
+| 4 bits, 512 by 512, in a 32-bit picture | 0.150 ms, 1472 KB | 0.012 ms, 384 KB | 12, 3.8 |
+
+- **Four recordings of what the game sends** (maps 9, 13, 14 and 25: a load, a walk into the map, the menu), played through
+  both: 543 of 544 textures and 409 of 541 palettes straight, every texel, palette and blended or not the same. The menu's
+  first frame 9 to 12 times less, the frames that enter a map 4 to 6, without the look for a mod's picture and the copy to the
+  chip that only the store's way had besides. The palettes left are read where nothing in the recordings, which begin at vblank 1700,
+  had written yet; the texture left has an upload of another format over a part of it.
+- The naming's copy cannot be judged on a computer (there it is slower than the C library's).
+- **Tests**: `pcr_textures_test` holds the texels, the looks and the palettes against a plain GS memory, over the kinds
+  above and over random uploads cut anywhere and over one another; `pcr_textures_plain` is the same without NEON.
+- `BlockOwners::rect` wraps an upload's coordinates at 2048, as the GS does. (The random uploads found it; nothing in the
+  recordings goes there.)
+- `--stats` counts them; `KF4_DECODE_LOG=1` prints each with its uploads and its time. `KF4_VITA_STRAIGHT=0`: all by the
+  store; `KF4_VITA_NAME_COPY=0`: the C library's copy and compare.
+
 ### The times (perf.csv)
 
 While a session is recorded or `KF4_EXTRAS=record` is on, the renderer writes a line for each frame shown into the session's
@@ -2138,6 +2187,9 @@ as `NAME=value` options of `vita_run.sh`:
   fetched and tested one by one ("Set-ups kept").
 - `KF4_VITA_BY_PLACE=0`: each upload written into the tables by block at once, and TEX0's palette looked at each time;
   `KF4_VITA_NAME_PLACES=0`: an upload's bytes compared with the kept copy where it is ("An upload sent again, by place").
+- `KF4_VITA_STRAIGHT=0`: every texture and palette read by the texture store; `KF4_VITA_NAME_COPY=0`: a new upload's bytes
+  kept by the C library's copy ("Textures straight from their uploads"). `KF4_DECODE_LOG=1`: each texture read, from what and
+  how long it took.
 - `KF4_REGISTER_PACKETS=0` (any host): the game's register packets through VIF1, VU1 and the GIF code by code
   ("Register packets taken whole").
 - `KF4_VITA_WATCH=N[,M]`: from vblank N to M, every picture put on the screen held against the one before: what changed for

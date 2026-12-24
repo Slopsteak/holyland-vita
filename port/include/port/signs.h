@@ -38,6 +38,10 @@ int port_sign_finer(uint64_t fingerprint, const uint32_t **rgba, uint32_t *scale
    *scale, 0 when it is not the sheet or no mod has one */
 int port_buttons_finer(const void *texels, uint32_t unit, uint32_t width, uint32_t height, const uint32_t **rgba,
                        uint32_t *scale);
+/* Whether a mod may have one for a texture of that size: 0 when it is known that none has (nothing to look for then) */
+int port_buttons_any(uint32_t width, uint32_t height);
+/* The same for a texture whose indices' FNV-1a (port_buttons_finer's) the caller knows by other means */
+int port_buttons_finer_known(uint64_t fingerprint, uint32_t width, uint32_t height, const uint32_t **rgba, uint32_t *scale);
 /* (game/shortcuts_hud.c) the sheet's colours as it sends them (128 x 64, the GS's alpha) */
 void port_buttons_sheet_sent(const uint32_t *rgba);
 /* (a Vita's start, once the mods are known) reads a mod's pictures ahead, on the third core: the hints' took the first

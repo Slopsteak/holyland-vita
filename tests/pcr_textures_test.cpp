@@ -18,9 +18,16 @@
 // was first read compared with that VRAM each time the same signature comes again; by place and by block at once, which
 // must also say the same of every upload and every signature.
 //
+// And the Vita's textures and palettes straight from the uploads (port/gs/shared/straight_texels.h): in the same frames a
+// third store is given nothing for a texture read so and must answer as the others; and random uploads of every format,
+// whole and in parts, over each other, with every texel, palette and look at the texels compared with that VRAM.
+//
+// Built twice: as it is, and with no NEON (pcr_textures_plain_test), for the plain C beside it.
+//
 // pcr_textures_test [seed...]: the seeds to run (by default 1-6).
 #include "block_owners.h"
 #include "pcr_textures.h"
+#include "straight_texels.h"
 
 #include <random>
 #include <algorithm>
@@ -1415,8 +1422,14 @@ struct OwnedStore {
     // what a texture or a palette was when its signature was first met: its texels, or none (not the uploads')
     std::map<std::array<uint64_t, 3>, std::pair<bool, std::vector<uint32_t>>> seen;
     uint64_t met_again = 0, resolved = 0;
+    // (textures and palettes read straight from the uploads where they can be, the store given nothing for them)
+    const bool straight;
+    uint64_t straight_textures = 0, straight_palettes = 0;
+    pcr::BlockUploads from;
+    pcr::StraightTexels texels;
 
-    explicit OwnedStore(bool by_place) : owners(store, owners_bytes_of, by_place) {}
+    explicit OwnedStore(bool by_place, bool straight = false)
+        : owners(store, owners_bytes_of, by_place, straight), straight(straight) {}
 
     // (true: the blocks held it already)
     bool upload(const pcr::TransferRegs &t, const std::vector<uint8_t> &bytes, uint32_t block, uint64_t bytes_name) {
@@ -1456,6 +1469,20 @@ struct OwnedStore {
             return found->second;
         }
         resolved++;
+        pcr::BlockOwners::Rect &r = owners.rect(field(tex0, 0, 14), field(tex0, 14, 6), field(tex0, 20, 6), 0, 0, w, h);
+        if (straight && owners.uploads_of(r, from) && texels.plan(field(tex0, 20, 6), w, h, r.at, from)) {
+            straight_textures++;
+            const size_t unit = texels.indexed() ? 1 : 4, stride = w * unit + 24;
+            std::vector<uint8_t> out(stride * h);
+            texels.write(out.data(), stride, 0);
+            found->second.first = true;
+            for (uint32_t i = 0; i < w * h; i++) {
+                uint32_t v = 0;
+                memcpy(&v, &out[i / w * stride + i % w * unit], unit);
+                found->second.second.push_back(v);
+            }
+            return found->second;
+        }
         owners.flush();
         pcr::TextureRegs regs;
         regs.tex0 = tex0;
@@ -1477,8 +1504,15 @@ struct OwnedStore {
             return found->second;
         }
         resolved++;
-        owners.flush();
-        store.load_clut(tex0, 0);
+        pcr::BlockOwners::Rect &r = owners.rect(field(tex0, 37, 14), 1, field(tex0, 51, 4), 0, 0, all ? 16 : 8, all ? 16 : 2);
+        std::array<uint32_t, 256> pixels{};
+        if (straight && owners.uploads_of(r, from) && pcr::straight_palette(field(tex0, 51, 4), all, r.at, from, pixels)) {
+            straight_palettes++;
+            store.load_clut_pixels(tex0, pixels);
+        } else {
+            owners.flush();
+            store.load_clut(tex0, 0);
+        }
         const pcr::ClutColours c = store.clut_colours(tex0, 0x8000000080ull);
         found->second.first = c.from_uploads;
         if (c.from_uploads) {
@@ -1491,7 +1525,8 @@ struct OwnedStore {
 bool block_owners_same(uint64_t seed, bool everything_uploaded) {
     Rng rng{seed * 15485863 + 7};
     constexpr uint32_t FIRST = 100 * 32, PAGES = 40; // (the memory they are all in)
-    OwnedStore place(true), block(false);
+    OwnedStore place(true), block(false), direct(true, true);
+    Rng rng_direct{seed * 15485863 + 11}; // (its own, so that a seed plays the same with the third store as without)
     ReferenceGs gs;
     owners_blocks.assign(1, nullptr);
     struct Content {
@@ -1582,6 +1617,7 @@ bool block_owners_same(uint64_t seed, bool everything_uploaded) {
     auto send = [&](const pcr::TransferRegs &regs, const Content &c) {
         uploads++;
         const bool a = place.upload(regs, c.bytes, c.id, c.name), b = block.upload(regs, c.bytes, c.id, c.name);
+        ok = expect_true(agree(direct.upload(regs, c.bytes, c.id, c.name), b), "block_owners: an upload the same as what was there, straight") && ok;
         ok = expect_true(agree(a, b), "block_owners: an upload the same as what was there by place, not by block (or the other way)") && ok;
         same += a;
         gs.upload(regs, c.bytes);
@@ -1653,7 +1689,15 @@ bool block_owners_same(uint64_t seed, bool everything_uploaded) {
                                          to_place.try_emplace({tex0, colours, sb}, sa).first->second == sa,
                                      "block_owners: two signatures by place for one by block, or one for two") && ok;
                     ok = expect_true(a == b, "block_owners: other texels by place than by block") && ok;
-                    if (!a.first) {
+                    uint64_t sd = 0;
+                    const auto &d = colours ? direct.palette(tex0, sd) : direct.texture(tex0, sd);
+                    ok = expect_true(sd == sa || tidied, "block_owners: another signature with the textures read straight") && ok;
+                    // (a copy of what was never uploaded: the store takes the whole 8 KB page it writes to as drawn over,
+                    // and has no texture for an upload in the page's other blocks. Read straight, that is the GS's
+                    // memory's: held against it below)
+                    ok = expect_true(a == d || (!a.first && d.first && !everything_uploaded),
+                                     "block_owners: other texels straight from the uploads") && ok;
+                    if (!d.first) {
                         ok = expect_true(!everything_uploaded, "block_owners: a texture over uploads that is not theirs") && ok;
                         continue;
                     }
@@ -1661,21 +1705,22 @@ bool block_owners_same(uint64_t seed, bool everything_uploaded) {
                     if (colours) {
                         gs.load_clut(tex0, 0);
                         const auto want = gs.clut_colours(tex0, 0x8000000080ull);
-                        ok = expect_true(std::equal(want.begin(), want.end(), a.second.begin(), a.second.end()),
+                        ok = expect_true(std::equal(want.begin(), want.end(), d.second.begin(), d.second.end()),
                                          "block_owners: a palette's signature stands for other colours") && ok;
                         continue;
                     }
                     const uint32_t psm = field(tex0, 20, 6), w = 1u << field(tex0, 26, 4), h = 1u << field(tex0, 30, 4);
-                    bool right = a.second.size() == size_t(w) * h;
+                    bool right = d.second.size() == size_t(w) * h;
                     for (uint32_t y = 0; y < h && right; y++) {
                         for (uint32_t x = 0; x < w && right; x++) {
-                            right = a.second[size_t(y) * w + x] == gs.texel(psm, field(tex0, 0, 14), field(tex0, 14, 6), x, y);
+                            right = d.second[size_t(y) * w + x] == gs.texel(psm, field(tex0, 0, 14), field(tex0, 14, 6), x, y);
                         }
                     }
                     ok = expect_true(right, "block_owners: a texture's signature stands for other texels") && ok;
                 } else if (op.kind < 99) {
                     copies++;
                     const bool a = place.copy(op.regs), b = block.copy(op.regs);
+                    direct.copy(op.regs);
                     ok = expect_true(agree(a, b), "block_owners: a copy the same as what was there by place, not by block") && ok;
                     copies_same += a;
                     gsn_vram_copy(gs.vram.data(), op.regs.bitbltbuf, op.regs.trxpos, op.regs.trxreg);
@@ -1685,6 +1730,7 @@ bool block_owners_same(uint64_t seed, bool everything_uploaded) {
                     const std::vector<uint8_t> bytes = bytes_from(rng, t.contents[0].bytes.size());
                     place.upload_unnamed(t.regs, bytes);
                     block.upload_unnamed(t.regs, bytes);
+                    direct.upload_unnamed(t.regs, bytes);
                     gs.upload(t.regs, bytes);
                 }
             }
@@ -1693,6 +1739,7 @@ bool block_owners_same(uint64_t seed, bool everything_uploaded) {
                 const uint32_t generation = place.owners.generation();
                 place.owners.tidy(first ? 0 : rng.below(60));
                 block.owners.tidy(0);
+                direct.owners.tidy(first ? 0 : rng_direct.below(60));
                 tidied = tidied || place.owners.generation() != generation;
             }
             // a block let go, as when the game loads another file over it: settled first, then no longer there
@@ -1702,6 +1749,7 @@ bool block_owners_same(uint64_t seed, bool everything_uploaded) {
                 if (c.id != pcr::BlockOwners::kNoBlock) {
                     place.owners.settle_all();
                     block.owners.settle_all();
+                    direct.owners.settle_all();
                     owners_blocks[c.id] = nullptr;
                     c = content(c.bytes.size(), true);
                     forgotten++;
@@ -1711,8 +1759,12 @@ bool block_owners_same(uint64_t seed, bool everything_uploaded) {
     }
     place.owners.flush();
     block.owners.flush();
+    direct.owners.flush();
     const std::vector<uint8_t> image = place.store.vram_image();
     ok = expect_true(image == block.store.vram_image(), "block_owners: another VRAM by place than by block") && ok;
+    ok = expect_true(!everything_uploaded || image == direct.store.vram_image(), "block_owners: another VRAM with the textures read straight") && ok;
+    ok = expect_true(direct.straight_textures + direct.straight_palettes > 0 && direct.owners.counts().lost == 0,
+                     "block_owners: nothing read straight, or an upload's bytes gone") && ok;
     if (everything_uploaded) {
         ok = expect_true(image == gs.vram, "block_owners: the store given the uploads has another VRAM") && ok;
     }
@@ -1724,11 +1776,14 @@ bool block_owners_same(uint64_t seed, bool everything_uploaded) {
     ok = expect_true(place.resolved == block.resolved, "block_owners: more textures resolved by place than by block") && ok;
     if (!ok || getenv("KF4_TEST_TALLY")) {
         printf("seed %llu: block owners: %llu uploads (%llu the same), %llu copies (%llu the same), %llu with no name; %llu textures "
-               "compared, %llu met again, %llu resolved; keys %llu kept %llu new; blocks written %llu by place, %llu by block in three scenes\n",
+               "compared, %llu met again, %llu resolved; keys %llu kept %llu new; blocks written %llu by place, %llu by block in three "
+               "scenes; %llu textures and %llu palettes straight, uploads given to the store %llu, %llu without\n",
                (unsigned long long)seed, (unsigned long long)uploads, (unsigned long long)same, (unsigned long long)copies,
                (unsigned long long)copies_same, (unsigned long long)unnamed, (unsigned long long)compared,
                (unsigned long long)place.met_again, (unsigned long long)place.resolved, (unsigned long long)c.keys_kept,
-               (unsigned long long)c.keys_new, (unsigned long long)blocks_by_place, (unsigned long long)blocks_by_block);
+               (unsigned long long)c.keys_new, (unsigned long long)blocks_by_place, (unsigned long long)blocks_by_block,
+               (unsigned long long)direct.straight_textures, (unsigned long long)direct.straight_palettes,
+               (unsigned long long)direct.owners.counts().uploads_applied, (unsigned long long)c.uploads_applied);
     }
     return ok;
 }
@@ -1833,6 +1888,222 @@ bool block_owners_places_apart() {
     return ok;
 }
 
+// ---- Texels straight from the uploads (straight_texels.h) ---------------------------------------------
+struct Straight {
+    pcr::TextureStore store; // (given nothing)
+    pcr::BlockOwners owners{store, owners_bytes_of, true, true};
+    ReferenceGs gs;
+    pcr::BlockUploads from;
+    pcr::StraightTexels texels;
+    uint64_t names = 0;
+
+    void upload(const pcr::TransferRegs &t, const std::vector<uint8_t> &bytes) {
+        owners.upload(rect_written(owners, t), t, ++names, pcr::BlockOwners::kNoBlock, bytes.size(),
+                      std::make_shared<const std::vector<uint8_t>>(bytes));
+        gs.upload(t, bytes);
+    }
+    bool plan(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t w, uint32_t h) {
+        pcr::BlockOwners::Rect &r = owners.rect(bp, bw, psm, 0, 0, w, h);
+        return owners.uploads_of(r, from) && texels.plan(psm, w, h, r.at, from);
+    }
+    // The planned texture as the GS's memory has it, and what is looked for in it; nothing written past its rows
+    bool right(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t w, uint32_t h, Rng &rng) {
+        const bool indexed = is_palette(psm);
+        const uint32_t unit = indexed ? 1 : 4;
+        const size_t stride = size_t(w) * unit + 8 * rng.below(4);
+        const uint64_t texa = rng.next() & 0x000000FF000080FFull;
+        std::vector<uint8_t> out(stride * h + 64, 0xEE);
+        std::array<bool, 256> used{};
+        bool thin = false, same = texels.indexed() == indexed;
+        pcr::StraightTexels::Look during, after;
+        for (uint32_t n = rng.one_in(8) ? 0 : 1 + rng.below(indexed && psm == GSN_PSMT8 ? 6 : 2); n > 0; n--) {
+            during.entries.add(rng.below(psm == GSN_PSMT4 ? 16 : 256));
+        }
+        after.entries = during.entries;
+        texels.write(out.data(), stride, texa, &during);
+        texels.look(after);
+        for (uint32_t y = 0; y < h && same; y++) {
+            for (uint32_t x = 0; x < w && same; x++) {
+                uint32_t v = 0, want = gs.texel(psm, bp, bw, x, y);
+                memcpy(&v, &out[y * stride + x * unit], unit);
+                if (psm == GSN_PSMCT24) {
+                    want |= (field(texa, 15, 1) && want == 0 ? 0 : field(texa, 0, 8)) << 24;
+                }
+                same = v == want;
+                if (indexed) {
+                    used[v] = true;
+                } else {
+                    thin = thin || v >> 24 < 0x80;
+                }
+                if (!same) {
+                    printf("straight: PSM 0x%x TBP 0x%x TBW %u %ux%u: texel %u,%u is 0x%x, not 0x%x\n", psm, bp, bw, w, h, x, y, v, want);
+                }
+            }
+            for (size_t i = y * stride + size_t(w) * unit; i < (y + 1) * stride && same; i++) {
+                same = out[i] == 0xEE;
+            }
+        }
+        same = same && std::all_of(out.begin() + std::ptrdiff_t(stride * h), out.end(), [](uint8_t b) { return b == 0xEE; });
+        if (psm != GSN_PSMCT24) {
+            bool some = !indexed && thin;
+            for (uint32_t i = 0; i < 256 && indexed; i++) {
+                some = some || (used[i] && during.entries.has(i));
+            }
+            for (const pcr::StraightTexels::Look &l : {during, after}) {
+                same = same && (l.met >= 0) == some && (l.met < 0 || !indexed || (used[size_t(l.met)] && l.entries.has(uint32_t(l.met))));
+            }
+        }
+        return same;
+    }
+};
+
+bool straight_from_uploads(uint64_t seed) {
+    Rng rng{seed * 86028121 + 3};
+    Straight s;
+    bool ok = true;
+    // what the menus and the maps send, which must be read so: a sheet in two halves, one in 24 bits, one in 4 bits, a
+    // pack in 32 bits with textures of 4 and of 8 bits in it, off the pack's start, and a palette of each size
+    const auto whole = [&](uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+        s.upload(upload_regs_at(bp, bw, psm, x, y, w, h), bytes_from(rng, (size_t(w) * h * uint32_t(gsn_psm_bits(psm)) + 7) / 8));
+    };
+    const auto must = [&](uint32_t psm, uint32_t bp, uint32_t bw, uint32_t w, uint32_t h, const char *what) {
+        ok = expect_true(s.plan(psm, bp, bw, w, h) && s.right(psm, bp, bw, w, h, rng), what) && ok;
+    };
+    whole(0x2d40, 8, GSN_PSMT8, 0, 0, 512, 256);
+    whole(0x2d40, 8, GSN_PSMT8, 0, 256, 512, 256);
+    must(GSN_PSMT8, 0x2d40, 8, 512, 512, "straight: 8 bits from two uploads");
+    const uint64_t hash = s.texels.picture_hash();
+    ok = expect_true(hash != 0 && s.texels.begins_mixed(256), "straight: a picture with no hash, or blank") && ok;
+    whole(0x2f40, 8, GSN_PSMCT24, 0, 0, 512, 256);
+    must(GSN_PSMCT24, 0x2f40, 8, 512, 256, "straight: 24 bits from one upload");
+    whole(0x3140, 8, GSN_PSMT4, 0, 0, 512, 512);
+    must(GSN_PSMT4, 0x3140, 8, 512, 512, "straight: 4 bits from one upload");
+    whole(0x2e40, 2, GSN_PSMCT32, 0, 0, 128, 896);
+    must(GSN_PSMT4, 0x2e40, 8, 512, 512, "straight: 4 bits in a picture of 32");
+    must(GSN_PSMT4, 0x3040 + 7, 2, 128, 128, "straight: 4 bits in a picture of 32, off a page");
+    must(GSN_PSMT8, 0x3080, 4, 256, 256, "straight: 8 bits in a picture of 32");
+    whole(0x3000, 2, GSN_PSMT8, 0, 0, 128, 64);
+    must(GSN_PSMT8, 0x3000 - 32, 2, 128, 256, "straight: 8 bits in a picture of 32 and in one of its own over it");
+    must(GSN_PSMCT32, 0x3000 + 32, 2, 64, 64, "straight: 32 bits");
+    // the same picture sent in another cut has the same hash; one texel of it another, another
+    std::vector<uint8_t> picture = bytes_from(rng, 256 * 128);
+    std::fill(picture.begin(), picture.begin() + 300, uint8_t(7));
+    uint64_t hashes[3] = {};
+    for (int n = 0; n < 3; n++) {
+        for (uint32_t cut = 0; cut < (n == 1 ? 4u : 1u); cut++) {
+            const uint32_t across = n == 1 ? 128 : 256, down = n == 1 ? 64 : 128, x0 = cut % 2 * 128, y0 = cut / 2 * 64;
+            std::vector<uint8_t> part;
+            for (uint32_t y = 0; y < down; y++) {
+                const auto row = picture.begin() + std::ptrdiff_t((y0 + y) * 256 + x0);
+                part.insert(part.end(), row, row + across);
+            }
+            part[part.size() - 1] = uint8_t(part.back() + (n == 2));
+            s.upload(upload_regs_at(0x1000, 4, GSN_PSMT8, x0, y0, across, down), part);
+        }
+        must(GSN_PSMT8, 0x1000, 4, 256, 128, "straight: a picture in one cut and in another");
+        hashes[n] = s.texels.picture_hash();
+        ok = expect_true(!s.texels.begins_mixed(256), "straight: a blank picture that is not") && ok;
+    }
+    ok = expect_true(hashes[0] == hashes[1] && hashes[0] != hashes[2] && hashes[0] != 0, "straight: a picture's hash") && ok;
+    // (the renderer knows the menus' hints by this hash: the same number on every CPU, with NEON and without)
+    for (size_t i = 0; i < picture.size(); i++) {
+        picture[i] = uint8_t((i * 0x9E3779B1u) >> 13);
+    }
+    s.upload(upload_regs_at(0x1000, 4, GSN_PSMT8, 0, 0, 256, 128), picture);
+    must(GSN_PSMT8, 0x1000, 4, 256, 128, "straight: a picture made up");
+    ok = expect_true(s.texels.picture_hash() == 0x8c052cacec83b71eull, "straight: a picture's hash is another number than it was") && ok;
+
+    // anything over anything, in a small part of the memory
+    constexpr uint32_t FIRST = 200 * 32, PAGES = 24;
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> read; // (the textures read, by format and by whether the last upload was cut)
+    uint64_t refused = 0, palettes = 0, palettes_refused = 0;
+    whole(FIRST, 2, GSN_PSMCT32, 0, 0, 128, 32 * PAGES / 2);
+    for (int n = 0; n < 600 && ok; n++) {
+        static const uint32_t sent[] = {GSN_PSMCT32, GSN_PSMCT32, GSN_PSMCT32, GSN_PSMT8, GSN_PSMT8, GSN_PSMT4, GSN_PSMT4,
+                                        GSN_PSMCT24, GSN_PSMCT24, GSN_PSMCT16, GSN_PSMCT16S, GSN_PSMT8H, GSN_PSMT4HL};
+        const uint32_t psm = rng.one_in(12) ? uint32_t(GSN_PSMT4HH) : sent[rng.below(uint32_t(std::size(sent)))];
+        const uint32_t pages = 1 + rng.below(3), bw = pages * page_width_px(psm) / 64;
+        const uint32_t bp = FIRST + rng.below(PAGES - 4) * 32 + (rng.one_in(3) ? rng.below(32) : 0);
+        const bool cut = rng.one_in(3);
+        const uint32_t step = cut ? 1 : page_width_px(psm) / 2;
+        uint32_t x = cut ? rng.below(40) : 0, y = cut ? rng.below(40) : 0;
+        uint32_t w = step * (1 + rng.below(pages * page_width_px(psm) / step)), h = cut ? 1 + rng.below(100) : 32 * (1 + rng.below(6));
+        if (rng.one_in(30)) { // (over its own places, or past the buffer's edge)
+            x = rng.below(2048);
+            w += 200;
+        }
+        std::vector<uint8_t> bytes = bytes_from(rng, (size_t(w) * h * uint32_t(gsn_psm_bits(psm)) + 7) / 8);
+        if (rng.one_in(6)) {
+            std::fill(bytes.begin(), bytes.end(), uint8_t(psm == GSN_PSMCT24 ? 0 : 0x91)); // (black; and few entries used)
+        }
+        if (rng.one_in(25)) {
+            bytes.resize(1 + rng.below(uint32_t(bytes.size()))); // (cut short)
+        }
+        s.upload(upload_regs_at(bp, bw, psm, x, y, w, h), bytes);
+        if (rng.one_in(10)) { // (some of it with no name, or the store given them all: read straight as well)
+            const pcr::TransferRegs t = upload_regs(FIRST + rng.below(PAGES) * 32, 1, GSN_PSMCT32, 64, 32);
+            const std::vector<uint8_t> other = bytes_from(rng, 8192);
+            s.gs.upload(t, other);
+            s.owners.flush();
+            if (rng.one_in(2)) {
+                s.owners.write_unnamed(rect_written(s.owners, t));
+            } else {
+                s.upload(t, other);
+            }
+        }
+        for (int k = 0; k < 6 && ok; k++) {
+            static const uint32_t formats[] = {GSN_PSMT8, GSN_PSMT4, GSN_PSMCT32, GSN_PSMCT24, GSN_PSMT8, GSN_PSMT4, GSN_PSMCT16, GSN_PSMT8H};
+            const bool its_own = rng.one_in(2); // (the upload just sent, or a part of it)
+            const uint32_t p = its_own ? (psm == GSN_PSMCT32 && rng.one_in(2) ? formats[rng.below(2)] : psm) : formats[rng.below(uint32_t(std::size(formats)))];
+            const uint32_t tbw = its_own ? std::max(bw, 1u) : 1 + rng.below(4);
+            const uint32_t tbp = its_own ? bp + (rng.one_in(3) ? rng.below(64) : 0) : FIRST + rng.below(PAGES * 32);
+            const uint32_t tw = 1u << (3 + rng.below(6)), th = 1u << (3 + rng.below(6));
+            if (!s.plan(p, tbp, tbw, tw, th)) {
+                refused++;
+                continue;
+            }
+            read[{p, cut}]++;
+            ok = expect_true(s.right(p, tbp, tbw, tw, th, rng), "straight: a texture of uploads over each other") && ok;
+        }
+        // palettes, in uploads of their own and over what is there
+        static const uint32_t cpsms[] = {GSN_PSMCT32, GSN_PSMCT32, GSN_PSMCT16, GSN_PSMCT16S};
+        const uint32_t cpsm = cpsms[rng.below(4)], cbp = FIRST + rng.below(PAGES * 32);
+        if (rng.one_in(2)) {
+            const bool small = rng.one_in(2);
+            whole(cbp, 1, cpsm, 0, 0, small ? 8 + 8 * rng.below(2) : 16, small ? 2 + rng.below(2) : 16);
+        }
+        for (const bool all : {false, true}) {
+            pcr::BlockOwners::Rect &r = s.owners.rect(cbp, 1, cpsm, 0, 0, all ? 16 : 8, all ? 16 : 2);
+            std::array<uint32_t, 256> pixels{};
+            if (!s.owners.uploads_of(r, s.from) || !pcr::straight_palette(cpsm, all, r.at, s.from, pixels)) {
+                palettes_refused++;
+                continue;
+            }
+            palettes++;
+            const uint64_t tex0 = uint64_t(all ? GSN_PSMT8 : GSN_PSMT4) << 20 | uint64_t(cbp) << 37 | uint64_t(cpsm) << 51 |
+                                  uint64_t(all ? 0 : rng.below(16)) << 56 | uint64_t(1) << 61;
+            const uint64_t texa = rng.next();
+            s.gs.load_clut(tex0, 0);
+            s.store.load_clut_pixels(tex0, pixels);
+            const pcr::ClutColours c = s.store.clut_colours(tex0, texa);
+            ok = expect_true(c.from_uploads && c.rgba == s.gs.clut_colours(tex0, texa), "straight: a palette's colours") && ok;
+        }
+    }
+    bool met = refused > 0 && palettes > 0 && palettes_refused > 0;
+    for (const uint32_t psm : {GSN_PSMT8, GSN_PSMT4, GSN_PSMCT32, GSN_PSMCT24}) {
+        met = met && read[{psm, 0}] > 0 && (psm == GSN_PSMCT24 || read[{psm, 1}] > 0);
+    }
+    ok = expect_true(met, "straight: a run that did not meet everything") && ok;
+    if (!ok || getenv("KF4_TEST_TALLY")) {
+        printf("seed %llu: straight: %u+%u in 8 bits, %u+%u in 4, %u+%u in 32, %u+%u in 24 (after a whole upload + a cut one), "
+               "%llu refused; %llu palettes, %llu refused\n",
+               (unsigned long long)seed, read[{GSN_PSMT8, 0}], read[{GSN_PSMT8, 1}], read[{GSN_PSMT4, 0}], read[{GSN_PSMT4, 1}],
+               read[{GSN_PSMCT32, 0}], read[{GSN_PSMCT32, 1}], read[{GSN_PSMCT24, 0}], read[{GSN_PSMCT24, 1}],
+               (unsigned long long)refused, (unsigned long long)palettes, (unsigned long long)palettes_refused);
+    }
+    return ok;
+}
+
 int main(int argc, char **argv) {
     std::vector<uint64_t> seeds;
     for (int i = 1; i < argc; i++) {
@@ -1862,6 +2133,7 @@ int main(int argc, char **argv) {
         ok = held_blocks_same(seed) && ok;
         ok = block_owners_same(seed, true) && ok;
         ok = block_owners_same(seed, false) && ok;
+        ok = straight_from_uploads(seed) && ok;
     }
     printf("pcr_textures_test: %s\n", ok ? "ok" : "FAILED");
     return ok ? 0 : 1;

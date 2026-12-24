@@ -1004,6 +1004,7 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/full_letters_blob.cpp
     DEPENDS ${CMAKE_SOURCE_DIR}/port/gs/shared/full_letters.zst ${CMAKE_SOURCE_DIR}/cmake/binary_array.cmake
     COMMENT "The Japanese letters" VERBATIM)
 add_library(kf4_pc_textures STATIC port/gs/shared/pcr_textures.cpp port/gs/shared/block_owners.cpp
+            port/gs/shared/straight_texels.cpp
             port/gs/shared/finer_pictures.cpp
             port/gs/shared/font_sheet.cpp port/gs/shared/full_letters.cpp ${CMAKE_BINARY_DIR}/full_letters_blob.cpp
             port/gs/shared/text_pictures.cpp port/gs/shared/button_pictures.cpp port/gs/shared/mip_chain.cpp)
@@ -1017,11 +1018,22 @@ target_link_libraries(pcr_textures_test PRIVATE kf4_pc_textures)
 set_target_properties(pcr_textures_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_compile_options(kf4_pc_textures PRIVATE -Wall -Wextra)
 target_compile_options(pcr_textures_test PRIVATE -Wall -Wextra)
+# (the same with no NEON: the plain C beside it, which this computer's build has nowhere else)
+add_executable(pcr_textures_plain_test tests/pcr_textures_test.cpp port/gs/shared/pcr_textures.cpp port/gs/shared/block_owners.cpp
+               port/gs/shared/straight_texels.cpp port/gs/shared/gsn_vram.c)
+target_include_directories(pcr_textures_plain_test PRIVATE port/gs/shared)
+set_target_properties(pcr_textures_plain_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(pcr_textures_plain_test PRIVATE -Wall -Wextra -U__ARM_NEON)
 # (times, not a test: which upload wrote each block last, over uploads sent as map 13 sends them)
 add_executable(block_owners_bench EXCLUDE_FROM_ALL tests/block_owners_bench.cpp)
 target_link_libraries(block_owners_bench PRIVATE kf4_pc_textures kf4_pc_gif)
 set_target_properties(block_owners_bench PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_compile_options(block_owners_bench PRIVATE -Wall -Wextra)
+# (times, not a test: the menu's large textures into the chip's memory by the store and straight from their uploads)
+add_executable(straight_texels_bench EXCLUDE_FROM_ALL tests/straight_texels_bench.cpp)
+target_link_libraries(straight_texels_bench PRIVATE kf4_pc_textures kf4_pc_gif)
+set_target_properties(straight_texels_bench PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(straight_texels_bench PRIVATE -Wall -Wextra)
 add_executable(font_sheet_test tests/font_sheet_test.cpp)
 target_link_libraries(font_sheet_test PRIVATE kf4_pc_textures)
 set_target_properties(font_sheet_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
@@ -1040,6 +1052,7 @@ set_target_properties(mip_chain_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQ
 target_compile_options(mip_chain_test PRIVATE -Wall -Wextra)
 if(KF4_TESTS)
     add_test(NAME pcr_textures COMMAND pcr_textures_test)
+    add_test(NAME pcr_textures_plain COMMAND pcr_textures_plain_test)
     add_test(NAME font_sheet COMMAND font_sheet_test)
     add_test(NAME text_pictures COMMAND text_pictures_test)
     add_test(NAME button_pictures COMMAND button_pictures_test)

@@ -78,8 +78,8 @@ bool cover_together(const BlockOwners::Rect &a, const BlockOwners::Rect &b, cons
 
 } // namespace
 
-BlockOwners::BlockOwners(TextureStore &store, BytesOf bytes_of, bool by_place)
-    : store_(store), bytes_of_(bytes_of), by_place_(by_place) {
+BlockOwners::BlockOwners(TextureStore &store, BytesOf bytes_of, bool by_place, bool keep_bytes)
+    : store_(store), bytes_of_(bytes_of), by_place_(by_place), keep_bytes_(keep_bytes) {
     token_.fill(1);
 }
 
@@ -108,7 +108,8 @@ BlockOwners::Rect &BlockOwners::rect(uint32_t bp, uint32_t bw, uint32_t psm, uin
         r.whole = x0 % cw == 0 && y0 % ch == 0 && w % cw == 0 && h % ch == 0;
         for (uint32_t y = y0 & ~(ch - 1); y < y0 + h; y += ch) {
             for (uint32_t x = x0 & ~(cw - 1); x < x0 + w; x += cw) {
-                r.at.push_back(uint16_t(gsn_vram_offset(psm, bp, std::max(bw, 1u), x, y, nullptr) / 256 % kBlocks));
+                // (a transfer's coordinates wrap at 2048)
+                r.at.push_back(uint16_t(gsn_vram_offset(psm, bp, std::max(bw, 1u), x % 2048, y % 2048, nullptr) / 256 % kBlocks));
             }
         }
     }
@@ -575,6 +576,34 @@ void BlockOwners::write_unnamed(Rect &r) {
 
 // ---- The store ------------------------------------------------------------------------------------
 
+bool BlockOwners::uploads_of(Rect &r, BlockUploads &out) {
+    out.uploads.clear();
+    out.of.clear();
+    settle_for(r);
+    uint32_t last = 0;
+    size_t at = 0; // (last's place among them)
+    for (uint16_t block : r.at) {
+        const uint32_t id = owner_[block];
+        if (id == 0) {
+            return false;
+        }
+        if (id != last) {
+            last = id;
+            for (at = 0; at < out.uploads.size() && out.uploads[at].id != id; at++) {
+            }
+            if (at == out.uploads.size()) {
+                const Sent &sent = sent_.find(id)->second;
+                if (sent.copy || !sent.bytes || at == 256) {
+                    return false;
+                }
+                out.uploads.push_back({id, sent.regs, sent.bytes});
+            }
+        }
+        out.of.push_back(uint8_t(at));
+    }
+    return !r.at.empty();
+}
+
 void BlockOwners::flush() {
     settle_all();
     if (unapplied_ == 0) {
@@ -599,12 +628,10 @@ void BlockOwners::flush() {
             // another's by now. But all of one that a copy, or an upload over parts of its blocks, waits for)
             const BlocksHeld still = {owner_.data(), id};
             const BlocksHeld *held = sent.held == 0 ? &still : nullptr;
-            if (sent.block == kNoBlock) {
-                store_.upload(sent.regs, bytes, &sent.bytes, held);
-            } else {
-                store_.upload_known(sent.regs, bytes, sent.block, &sent.bytes, held);
-            }
-            sent.bytes.reset();
+            const bool taken = sent.block == kNoBlock ? store_.upload(sent.regs, bytes, &sent.bytes, held)
+                                                      : store_.upload_known(sent.regs, bytes, sent.block, &sent.bytes, held);
+            // (the store's copy, which it has while a block is this one's: not two of them)
+            sent.bytes = keep_bytes_ && taken ? store_.chunk_bytes(store_.last_chunk()) : nullptr;
             counts_.uploads_applied++;
         }
         sent.applied = true;
@@ -625,7 +652,7 @@ void BlockOwners::flush() {
 size_t BlockOwners::bytes_held() const {
     size_t n = 0;
     for (const auto &[id, sent] : sent_) {
-        n += sent.bytes ? sent.bytes->size() : 0;
+        n += sent.bytes && !sent.applied ? sent.bytes->size() : 0;
     }
     return n;
 }

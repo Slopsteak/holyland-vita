@@ -41,7 +41,6 @@
 #include <string.h>
 
 #include <algorithm>
-#include <bitset>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -61,6 +60,7 @@
 #include "../shared/gsn_vram.h"
 #include "../shared/pcr_gif.h"
 #include "../shared/pcr_textures.h"
+#include "../shared/straight_texels.h"
 
 extern "C" {
 #include "port/console.h"
@@ -1994,7 +1994,7 @@ struct Counts {
     uint64_t clut_again = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, mirror_draws = 0, mirror_out = 0, mirror_made = 0, mirror_kept = 0, mirror_dead = 0, mirror_behind = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0, heap_resets = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, straight = 0, straight_not = 0, straight_looks = 0, clut_straight = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, mirror_draws = 0, mirror_out = 0, mirror_made = 0, mirror_kept = 0, mirror_dead = 0, mirror_behind = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0, heap_resets = 0;
     uint64_t occl_asked = 0, occl_answers = 0, occl_hidden = 0, occl_skipped = 0, occl_boxes = 0, occl_shadows = 0, occl_spoiled = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t self_products = 0, self_products_none = 0; // (add_primitive: the menus' brightness)
@@ -2838,6 +2838,10 @@ public:
                 (unsigned long long)o.keys_kept, (unsigned long long)o.keys_new, (unsigned long long)o.settled,
                 (unsigned long long)o.settled_blocks, (unsigned long long)o.never_settled, unsigned(owners_.rects()),
                 (unsigned long long)c.clut_again, (unsigned long long)o.lost);
+        fprintf(out, "[stats] vita gs, straight from the uploads (KF4_VITA_STRAIGHT=0: by the store): %llu textures, %llu that could not "
+                     "be; %llu looked at again for another palette; %llu palettes of %llu loaded\n",
+                (unsigned long long)c.straight, (unsigned long long)c.straight_not, (unsigned long long)c.straight_looks,
+                (unsigned long long)c.clut_straight, (unsigned long long)c.clut_loads);
     }
 
     // ---- GifEvents ------------------------------------------------------------------------------------
@@ -3225,12 +3229,19 @@ public:
         if (clut_pending_) {
             clut_pending_ = false;
             bool all = bits(clut_tex0_, 20, 6) == 0x13 || bits(clut_tex0_, 20, 6) == 0x1B;
-            if (signature(rect_blocks(bits(clut_tex0_, 37, 14), 1, bits(clut_tex0_, 51, 4), 0, 0, all ? 16 : 8, all ? 16 : 2)) !=
-                clut_sig_) {
+            BlockOwners::Rect &at = rect_blocks(bits(clut_tex0_, 37, 14), 1, bits(clut_tex0_, 51, 4), 0, 0, all ? 16 : 8, all ? 16 : 2);
+            if (signature(at) != clut_sig_) {
                 counts_.clut_late++;
             }
-            flush_uploads();
             counts_.clut_loads++;
+            std::array<uint32_t, 256> pixels;
+            if (straight_ && owners_.uploads_of(at, texels_from_) &&
+                straight_palette(bits(clut_tex0_, 51, 4), all, at.at, texels_from_, pixels)) {
+                counts_.clut_straight++;
+                store_.load_clut_pixels(clut_tex0_, pixels);
+                return;
+            }
+            flush_uploads();
             Stage storing(ST_STORE);
             store_.load_clut(clut_tex0_, clut_texclut_);
         }
@@ -5732,8 +5743,27 @@ private:
         b.ok = false;
         b.content = 0;
         counts_.bind_misses++;
+        ClutColours colours;
+        PaletteEntries thin; // (the palette's entries with an alpha under 0x80, the GS's 1)
         if (indexed_format) {
             flush_clut();
+            colours = store_.clut_colours(tex0, texa);
+            for (uint32_t i = 0, n = psm == 0x13 || psm == 0x1B ? 256 : 16; i < n; i++) {
+                if (colours.rgba[i] >> 24 < 0x80) {
+                    thin.add(i);
+                }
+            }
+        }
+        if (straight_) {
+            bool full = false;
+            if (Texels *made = texels_straight(tex0, texa, cols, rows, thin, full)) {
+                return bound(b, *made, tex0, tex1, clamp, colours, thin, content);
+            }
+            if (full) {
+                reset_wanted_ = true;
+                b.epoch = 0;
+                return nullptr;
+            }
         }
         flush_uploads();
         if (log_scene_ && counts_.scenes >= log_scene_ && log_lines_ < 400) {
@@ -5768,19 +5798,9 @@ private:
             port_buttons_finer(indexed ? static_cast<const void *>(t.indices.data()) : t.rgba.data(), indexed ? 1 : 4, tw0, th0,
                                &finer, &finer_scale)) {
             // (the controller's buttons' sheet as a mod draws it, finer: port/include/port/signs.h)
-            const uint32_t w = t.level_width(0) * finer_scale, h = t.level_height(0) * finer_scale;
-            const void *data = finer_mapped(finer, w * h * 4);
-            if (uint8_t *copy = data ? nullptr : static_cast<uint8_t *>(textures_arena_.take(w * h * 4, 16))) {
-                copy_to_chip(copy, reinterpret_cast<const uint8_t *>(finer), size_t(w) * h * 4);
-                data = copy;
-            }
-            SceGxmTexture made;
-            if (data && sceGxmTextureInitLinear(&made, data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 1) >= 0) {
-                Texels kept{made, t.level_width(0), t.level_height(0), false};
-                kept.finer = true;
+            Texels kept;
+            if (finer_texels(finer, finer_scale, tw0, th0, kept)) {
                 it = texels_.emplace(texels_key, kept).first;
-                counts_.textures++;
-                counts_.texture_bytes += w * h * 4;
             }
         }
         if (it == texels_.end()) {
@@ -5819,14 +5839,18 @@ private:
                 fprintf(stderr, "[vita gs] a texture of %ux%u not made: 0x%08x\n", w, h, unsigned(err));
                 return nullptr;
             }
-            Texels kept{made, w, h, indexed};
+            Texels kept;
+            kept.texture = made;
+            kept.w = w;
+            kept.h = h;
+            kept.indexed = indexed;
             if (indexed) {
                 uint8_t seen[256] = {0};
                 for (const uint8_t *i = t.indices.data(), *end = i + size_t(w) * h; i != end; i++) {
                     seen[*i] = 1;
                 }
                 for (uint32_t i = 0; i < 256; i++) {
-                    kept.seen[i] = seen[i] != 0;
+                    (seen[i] ? kept.used : kept.unused).add(i);
                 }
             } else {
                 const uint32_t *i = t.rgba.data();
@@ -5836,14 +5860,173 @@ private:
             counts_.textures++;
             counts_.texture_bytes += stride * h * unit;
         }
-        b.texture = it->second.texture;
-        b.soft = it->second.soft;
-        if (it->second.indexed) {
-            ClutColours colours = store_.clut_colours(tex0, texa);
-            b.soft = false;
-            for (uint32_t i = 0; i < 256 && !b.soft; i++) {
-                b.soft = it->second.seen[i] && colours.rgba[i] >> 24 < 0x80;
+        return bound(b, it->second, tex0, tex1, clamp, colours, thin, content);
+    }
+
+    struct Texels {
+        SceGxmTexture texture{};
+        uint32_t w = 0, h = 0;
+        bool indexed = false;
+        bool soft = false;  // (not indexed) some texel's alpha is under 0x80
+        // (indexed) the palette's entries known to be used by a texel, and those known to be used by none
+        PaletteEntries used, unused;
+        bool finer = false; // (a mod's picture finer than the game's: w x h is the game's, its texels scale times that)
+    };
+
+    // A mod's finer picture of a texture of w by h texels as the chip's texture
+    bool finer_texels(const uint32_t *finer, uint32_t scale, uint32_t w, uint32_t h, Texels &kept) {
+        const uint32_t bytes = w * scale * h * scale * 4;
+        const void *data = finer_mapped(finer, bytes);
+        if (uint8_t *copy = data ? nullptr : static_cast<uint8_t *>(textures_arena_.take(bytes, 16))) {
+            copy_to_chip(copy, reinterpret_cast<const uint8_t *>(finer), bytes);
+            data = copy;
+        }
+        SceGxmTexture made;
+        if (!data || sceGxmTextureInitLinear(&made, data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w * scale, h * scale, 1) < 0) {
+            return false;
+        }
+        kept.texture = made;
+        kept.w = w;
+        kept.h = h;
+        kept.finer = true;
+        counts_.textures++;
+        counts_.texture_bytes += bytes;
+        return true;
+    }
+
+    // The texture's texels in the chip's memory, written there straight from the uploads they are in, the store given
+    // nothing for them (port/gs/shared/straight_texels.h); kept by what its blocks hold. thin: its palette's entries of
+    // which it is to be known whether a texel uses one. Null: not one that can be read so, the store's then; or no room
+    // (full). KF4_VITA_STRAIGHT=0: never, as it was
+    Texels *texels_straight(uint64_t tex0, uint64_t texa, uint32_t cols, uint32_t rows, const PaletteEntries &thin, bool &full) {
+        const uint32_t psm = bits(tex0, 20, 6), tbw = bits(tex0, 14, 6);
+        const uint32_t w = 1u << std::min(bits(tex0, 26, 4), 10u), h = 1u << std::min(bits(tex0, 30, 4), 10u);
+        const bool indexed = psm == 0x13 || psm == 0x14;
+        const uint32_t page_w = indexed ? 128 : 64, page_h = psm == 0x14 ? 128 : psm == 0x13 ? 64 : 32;
+        if ((!indexed && psm > 0x01) || tbw == 0 || (cols + page_w - 1) / page_w * page_w < w || (rows + page_h - 1) / page_h * page_h < h) {
+            return nullptr; // (the store's answer to a texture read in part is only that part, in whole pages)
+        }
+        BlockOwners::Rect &at = rect_blocks(bits(tex0, 0, 14), tbw, psm, 0, 0, w, h);
+        const uint64_t key = mix(mix(mix(0x57A16B7, tex0 & ((uint64_t(1) << 34) - 1)), signature(at)), psm == 0x01 ? texa | 1ull << 63 : 0);
+        auto it = texels_.find(key);
+        StraightTexels::Look look;
+        if (it != texels_.end()) {
+            Texels &kept = it->second;
+            look.entries = thin.but(kept.unused);
+            if (!indexed || kept.finer || thin.meets(kept.used) || !look.entries.any()) {
+                return &kept;
             }
+            // (another palette, with other entries that are seen through: looked at for those)
+            Stage stage(ST_DECODE);
+            if (!owners_.uploads_of(at, texels_from_) || !straight_texels_.plan(psm, w, h, at.at, texels_from_)) {
+                counts_.straight_not++;
+                return nullptr;
+            }
+            straight_texels_.look(look);
+            looked(kept, look);
+            counts_.straight_looks++;
+            return &kept;
+        }
+        static const bool log = getenv("KF4_DECODE_LOG") != nullptr;
+        const uint64_t began = log ? now_us() : 0;
+        Stage stage(ST_DECODE);
+        if (!owners_.uploads_of(at, texels_from_) || !straight_texels_.plan(psm, w, h, at.at, texels_from_)) {
+            counts_.straight_not++;
+            if (log) {
+                fprintf(stderr, "[decode] not straight from the uploads: PSM 0x%x %ux%u TBP 0x%x TBW %u\n", psm, w, h, bits(tex0, 0, 14), tbw);
+            }
+            return nullptr;
+        }
+        Texels kept;
+        if (finer_straight(psm, w, h, kept)) {
+            it = texels_.emplace(key, kept).first;
+        } else {
+            PORT_STAGE(ST_KEEP);
+            const uint32_t stride = ((w + 7u) & ~7u) * (indexed ? 1 : 4);
+            uint8_t *data = static_cast<uint8_t *>(textures_arena_.take(stride * h, 16));
+            if (!data) {
+                full = true;
+                return nullptr;
+            }
+            SceGxmTexture made;
+            const int err = sceGxmTextureInitLinear(
+                &made, data, indexed ? SCE_GXM_TEXTURE_FORMAT_P8_ABGR : SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 1);
+            if (err < 0) {
+                fprintf(stderr, "[vita gs] a texture of %ux%u not made: 0x%08x\n", w, h, unsigned(err));
+                return nullptr;
+            }
+            kept.texture = made;
+            kept.w = w;
+            kept.h = h;
+            kept.indexed = indexed;
+            look.entries = thin;
+            const bool ask = indexed ? thin.any() : psm == 0x00;
+            straight_texels_.write(data, stride, texa, ask ? &look : nullptr);
+            if (indexed) {
+                looked(kept, look);
+            } else {
+                kept.soft = psm == 0x01 || look.met >= 0;
+            }
+            it = texels_.emplace(key, kept).first;
+            counts_.textures++;
+            counts_.texture_bytes += stride * h;
+        }
+        counts_.straight++;
+        if (log) {
+            fprintf(stderr, "[decode] %.2f ms: PSM 0x%x %ux%u TBP 0x%x TBW %u straight to the chip%s from", double(now_us() - began) / 1000.0,
+                    psm, w, h, bits(tex0, 0, 14), tbw, kept.finer ? " (a mod's finer picture)" : "");
+            for (const BlockUploads::Upload &u : texels_from_.uploads) {
+                fprintf(stderr, " [PSM 0x%x DBP 0x%x DBW %u at %u,%u %ux%u]", bits(u.regs.bitbltbuf, 56, 6), bits(u.regs.bitbltbuf, 32, 14),
+                        bits(u.regs.bitbltbuf, 48, 6), bits(u.regs.trxpos, 32, 11), bits(u.regs.trxpos, 48, 11), bits(u.regs.trxreg, 0, 12),
+                        bits(u.regs.trxreg, 32, 12));
+            }
+            fprintf(stderr, "\n");
+        }
+        return &it->second;
+    }
+
+    // What a look at some of the palette's entries said of the texels: one is used, or none of them is
+    static void looked(Texels &t, const StraightTexels::Look &look) {
+        if (look.met >= 0) {
+            t.used.add(uint32_t(look.met));
+        } else {
+            t.unused.add(look.entries);
+        }
+    }
+
+    // The planned texture as a mod draws it, finer (port/include/port/signs.h): the controller's buttons' sheet, and the
+    // menus' hints. port_buttons_finer knows them by a hash of a byte at a time, a multiply of 64 bits for each of a
+    // quarter of a million, and it was asked of the letters' sheet too, mod or none. Here nothing is asked when no mod has
+    // the picture, and the North American disc's hints are known by a hash that takes 64 bytes at a time. Another of 8
+    // bits and blank at its top (the European disc's) is asked about as before
+    bool finer_straight(uint32_t psm, uint32_t w, uint32_t h, Texels &kept) {
+        const bool hints = w == 512 && h == 512 && psm == 0x13;
+        if (!(hints || (w == 128 && h == 64 && psm != 0x01)) || !port_buttons_any(w, h) || (hints && straight_texels_.begins_mixed(256))) {
+            return false;
+        }
+        const uint32_t *finer = nullptr;
+        uint32_t scale = 1;
+        if (hints && straight_texels_.picture_hash() == HINTS_PICTURE) {
+            return port_buttons_finer_known(HINTS_FNV, w, h, &finer, &scale) && finer_texels(finer, scale, w, h, kept);
+        }
+        const uint32_t unit = psm == 0x00 ? 4 : 1;
+        std::vector<uint32_t> texels(size_t(w) * h * unit / 4);
+        straight_texels_.write(reinterpret_cast<uint8_t *>(texels.data()), size_t(w) * unit, 0);
+        return port_buttons_finer(texels.data(), unit, w, h, &finer, &scale) && finer_texels(finer, scale, w, h, kept);
+    }
+    // the North American disc's hints: StraightTexels::picture_hash's (were that another, port_buttons_finer is asked),
+    // and the FNV-1a signs.c lists it by
+    static constexpr uint64_t HINTS_PICTURE = 0x316da1ec807a019cull, HINTS_FNV = 0x09a9bef688af7d86ull;
+
+    // The texture made of the texels, a palette and the registers' ways to read them
+    const Bound *bound(Bound &b, const Texels &t, uint64_t tex0, uint64_t tex1, uint64_t clamp, const ClutColours &colours,
+                       const PaletteEntries &thin, uint64_t content) {
+        const uint32_t tw = 1u << std::min(bits(tex0, 26, 4), 10u), th = 1u << std::min(bits(tex0, 30, 4), 10u);
+        const uint32_t wms = bits(clamp, 0, 2), wmt = bits(clamp, 2, 2);
+        b.texture = t.texture;
+        b.soft = t.soft;
+        if (t.indexed) {
+            b.soft = thin.meets(t.used);
             uint64_t ph = hash_words(colours.rgba.data(), 256);
             auto pal = palettes_.find(ph);
             if (pal == palettes_.end()) {
@@ -5862,18 +6045,18 @@ private:
         bool mag = bits(tex1, 5, 1) != 0;
         uint32_t mmin = bits(tex1, 6, 3);
         bool min = mmin == 1 || mmin >= 4;
-        if (it->second.finer) { // (its texels are finer than the screen's pixels: read between them)
+        if (t.finer) { // (its texels are finer than the screen's pixels: read between them)
             mag = min = true;
         }
         sceGxmTextureSetMagFilter(&b.texture, mag ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT);
         sceGxmTextureSetMinFilter(&b.texture, min ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT);
-        bool whole = it->second.w == tw && it->second.h == th;
+        bool whole = t.w == tw && t.h == th;
         sceGxmTextureSetUAddrMode(&b.texture, (wms == 0 || wms == 3) && whole ? SCE_GXM_TEXTURE_ADDR_REPEAT
                                                                              : SCE_GXM_TEXTURE_ADDR_CLAMP);
         sceGxmTextureSetVAddrMode(&b.texture, (wmt == 0 || wmt == 3) && whole ? SCE_GXM_TEXTURE_ADDR_REPEAT
                                                                              : SCE_GXM_TEXTURE_ADDR_CLAMP);
-        b.w = float(it->second.w);
-        b.h = float(it->second.h);
+        b.w = float(t.w);
+        b.h = float(t.h);
         b.ux = 1.0f / b.w;
         b.uy = 1.0f / b.h;
         b.sx = float(tw) / b.w;
@@ -10078,15 +10261,6 @@ private:
         fetched_.clear();
     }
 
-    struct Texels {
-        SceGxmTexture texture;
-        uint32_t w, h;
-        bool indexed;
-        bool soft = false;  // (not indexed) some texel's alpha is under 0x80
-        std::bitset<256> seen{}; // (indexed) the palette's entries its texels use
-        bool finer = false; // (a mod's picture finer than the game's: w x h is the game's, its texels scale times that)
-    };
-
     GifFrontEnd front_;
     TextureStore store_;
     SceGxmContext *context_ = nullptr;
@@ -10299,7 +10473,11 @@ private:
     // Which upload or copy wrote each block of the GS's memory last, and those the store has not been given.
     // (KF4_VITA_BY_PLACE=0: each upload written into the tables by block, as until 2026-12-23)
     const bool by_place_ = !(getenv("KF4_VITA_BY_PLACE") && atoi(getenv("KF4_VITA_BY_PLACE")) == 0);
-    BlockOwners owners_{store_, [](uint32_t block) { return process_known_blocks().find(block); }, by_place_};
+    // (KF4_VITA_STRAIGHT=0: every texture and palette read by the store, as until 2026-12-24: texels_straight)
+    const bool straight_ = by_place_ && !(getenv("KF4_VITA_STRAIGHT") && atoi(getenv("KF4_VITA_STRAIGHT")) == 0);
+    BlockOwners owners_{store_, [](uint32_t block) { return process_known_blocks().find(block); }, by_place_, straight_};
+    BlockUploads texels_from_; // (the uploads a texture or a palette is read straight from: filled at each)
+    StraightTexels straight_texels_;
     bool blocks_forgotten_ = false; // (since the last frame's end)
     // the bytes of the large uploads of no known block sent last, by their hash (uploaded)
     static constexpr size_t RECENT_BYTES = 4u * 1024u * 1024u;

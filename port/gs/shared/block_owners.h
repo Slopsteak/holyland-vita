@@ -36,6 +36,17 @@
 
 namespace pcr {
 
+// The uploads some blocks are of, with their bytes, and which of them each block is of (BlockOwners::uploads_of)
+struct BlockUploads {
+    struct Upload {
+        uint32_t id = 0;
+        TransferRegs regs;
+        std::shared_ptr<const std::vector<uint8_t>> bytes;
+    };
+    std::vector<Upload> uploads;
+    std::vector<uint8_t> of;
+};
+
 class BlockOwners {
 public:
     static constexpr uint32_t kBlocks = 16384;
@@ -81,7 +92,8 @@ public:
         uint64_t lost = 0; // uploads whose bytes were gone when they were settled (none should be)
     };
 
-    BlockOwners(TextureStore &store, BytesOf bytes_of, bool by_place);
+    // keep_bytes: the bytes of an upload the store was given stay known, for uploads_of (the store's, shared)
+    BlockOwners(TextureStore &store, BytesOf bytes_of, bool by_place, bool keep_bytes = false);
 
     // The rectangle of w by h pixels at x, y of the buffer at bp (bw 64s of pixels across), the same one for the same
     // numbers. It stays where it is until tidy() lets all go (generation() moves)
@@ -118,6 +130,11 @@ public:
     // Written by something with no name (a picture into a frame, what the store was given at once)
     void write_unnamed(Rect &r);
 
+    // The upload that wrote each of the rectangle's blocks last, or a part of it (the blocks in r.at's order); false
+    // when one is not an upload's (a copy's, a picture's with no name, never written), or its bytes are not known.
+    // Nothing is given to the store for it
+    bool uploads_of(Rect &r, BlockUploads &out);
+
     // The uploads and copies the store has not had yet given to it, in their order
     void flush();
     bool anything_to_flush() const { return unapplied_ != 0 || !pending_.empty(); }
@@ -142,7 +159,7 @@ private:
         uint32_t rect = 0; // (an upload over parts of blocks: its place)
         std::vector<uint32_t> needs;
         TransferRegs regs;
-        Bytes bytes; // (until applied)
+        Bytes bytes; // (until applied; and after it when they are kept: keep_bytes)
         size_t size = 0;
     };
 
@@ -161,7 +178,7 @@ private:
 
     TextureStore &store_;
     BytesOf bytes_of_;
-    const bool by_place_;
+    const bool by_place_, keep_bytes_;
     uint32_t generation_ = 1;
     uint64_t epoch_ = 1;
     uint32_t serial_ = 0; // the writes' numbers

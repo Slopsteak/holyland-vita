@@ -31,7 +31,7 @@ uint64_t part_op(uint64_t name) {
 }
 
 uint32_t place_of(const TransferRegs &regs) {
-    return uint32_t(mix(mix(regs.bitbltbuf >> 32, regs.trxpos >> 32), regs.trxreg)) | 1u;
+    return uint32_t(mix(mix(mix(0, regs.bitbltbuf >> 32), regs.trxpos >> 32), regs.trxreg)) | 1u;
 }
 
 // What the blocks hold that nothing known by place has written (since tidy): one thing until they are written
@@ -87,7 +87,9 @@ BlockOwners::BlockOwners(TextureStore &store, BytesOf bytes_of, bool by_place)
 
 BlockOwners::Rect &BlockOwners::rect(uint32_t bp, uint32_t bw, uint32_t psm, uint32_t x0, uint32_t y0, uint32_t w,
                                      uint32_t h) {
-    const uint64_t key = mix(mix(uint64_t(bp) | uint64_t(bw) << 14 | uint64_t(psm) << 20, uint64_t(x0) | uint64_t(y0) << 16),
+    // (each number in bits of its own, and hashed before the size is put in: with the corner laid over the buffer, 64
+    // pixels along in one buffer was the start of the one 64 blocks from it)
+    const uint64_t key = mix(mix(0, uint64_t(bp) | uint64_t(bw) << 14 | uint64_t(psm) << 20 | uint64_t(x0) << 26 | uint64_t(y0) << 37),
                              uint64_t(w) | uint64_t(h) << 16);
     Recent &recent = recent_[uint32_t(key ^ key >> 40) & (recent_.size() - 1)];
     if (by_place_ && recent.rect && recent.key == key) {

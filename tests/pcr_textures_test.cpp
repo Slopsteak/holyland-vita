@@ -1774,6 +1774,56 @@ bool block_owners_copy_same() {
     return ok;
 }
 
+// Two places whose numbers are the same with the corner laid over the buffer (64 pixels along, and 64 blocks before): each
+// is its own, and so is a part of a block written at each of two such places
+bool block_owners_places_apart() {
+    Rng rng{99};
+    bool ok = true;
+    for (const bool by_place : {true, false}) {
+        OwnedStore s(by_place);
+        ReferenceGs gs;
+        owners_blocks.assign(1, nullptr);
+        uint64_t name = 0, signature = 0;
+        auto send = [&](const pcr::TransferRegs &regs, size_t n) {
+            const std::vector<uint8_t> bytes = bytes_from(rng, n);
+            s.upload(regs, bytes, pcr::BlockOwners::kNoBlock, ++name | uint64_t(1) << 63);
+            gs.upload(regs, bytes);
+        };
+        auto right = [&](uint64_t tex0, const char *what) {
+            const auto &t = s.texture(tex0, signature);
+            const uint32_t w = 1u << field(tex0, 26, 4), h = 1u << field(tex0, 30, 4);
+            bool same = t.first && t.second.size() == size_t(w) * h;
+            for (uint32_t i = 0; i < w * h && same; i++) {
+                same = t.second[i] == gs.texel(field(tex0, 20, 6), field(tex0, 0, 14), field(tex0, 14, 6), i % w, i / w);
+            }
+            ok = expect_true(same, what) && ok;
+        };
+        send(upload_regs(0x820, 2, GSN_PSMCT32, 128, 64), 128 * 64 * 4);
+        send(upload_regs_at(0x860, 2, GSN_PSMT8, 64, 0, 64, 64), 64 * 64);
+        right(tex0_of(0x820, 2, GSN_PSMT8, 6, 6), "block_owners: a place taken for the one 64 blocks from it");
+        send(upload_regs_at(0x820, 2, GSN_PSMT8, 0, 0, 64, 64), 64 * 64);
+        right(tex0_of(0x820, 2, GSN_PSMT8, 6, 6), "block_owners: a place written, taken for the one 64 blocks from it");
+        // (both in block 0xC88)
+        send(upload_regs(0xC80, 1, GSN_PSMCT32, 64, 32), 64 * 32 * 4);
+        for (int n = 0; n < 3; n++) {
+            send(upload_regs_at(0xC88, 1, GSN_PSMCT32, 0, 0, 1, 2), 8);
+            if (n != 1) {
+                send(upload_regs_at(0xC87, 1, GSN_PSMCT32, 15, 0, 1, 2), 8);
+            }
+            right(tex0_of(0xC88, 1, GSN_PSMCT32, 3, 3), "block_owners: a part of a block taken for another part of it");
+        }
+        const pcr::TransferRegs last = upload_regs_at(0xC87, 1, GSN_PSMCT32, 15, 0, 1, 2);
+        const std::vector<uint8_t> once = bytes_from(rng, 8);
+        for (int n = 0; n < 2; n++) { // (the same last part over another first one)
+            send(upload_regs_at(0xC88, 1, GSN_PSMCT32, 0, 0, 1, 2), 8);
+            s.upload(last, once, pcr::BlockOwners::kNoBlock, 77);
+            gs.upload(last, once);
+            right(tex0_of(0xC88, 1, GSN_PSMCT32, 3, 3), "block_owners: a part of a block forgotten under another part of it");
+        }
+    }
+    return ok;
+}
+
 int main(int argc, char **argv) {
     std::vector<uint64_t> seeds;
     for (int i = 1; i < argc; i++) {
@@ -1793,6 +1843,7 @@ int main(int argc, char **argv) {
     ok = kept_answers() && ok;
     ok = read_back_part_drawn() && ok;
     ok = block_owners_copy_same() && ok;
+    ok = block_owners_places_apart() && ok;
     for (uint64_t seed : seeds) {
         ok = run_seed(seed) && ok;
         ok = vram_round_trip(seed) && ok;

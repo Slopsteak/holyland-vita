@@ -1084,6 +1084,52 @@ frame of all that the native draws hand over, and `KF4_ND_BOXES=1` gives the out
 drawn: the files of a build before and after are the same, but for the shadows left out, and so are the 32-bit ARM build's
 and a 64-bit one's. The Vita's time for any of it is not measured yet.
 
+### Only the triangles near enough to be hit (2026-12-24)
+
+Maps 43 and 36 at place 1 are nests of a dozen creatures that walk into each other, and the game's thread took 23 to
+31 ms a game frame there. Each creature was tested, every frame, against every triangle of every wall and floor of each
+piece of the map it stood in. Of what was tried hardly anything was near:
+
+| a game frame, standing at | 43:1 | | 36:1 | | 9:0 | | 0:0 | |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| | before | after | before | after | before | after | before | after |
+| triangles tested | 4286 | 104 | 3283 | 126 | 1611 | 47 | 1808 | 40 |
+| distances over the ground with a root | 2959 | 31 | 668 | 39 | 374 | 28 | 374 | 16 |
+| distances to lights with a root | 2112 | 1 | 1494 | 22 | 2478 | 43 | 658 | 18 |
+
+- **Boxes** (`game/collision_near.c`). A mesh found twice in the same place gets a box around each triangle, in 16-bit
+  whole numbers, eight looked at at once by NEON's integer side. The collision code's loops ask for the next triangle
+  (`Collision_WalkNext`, `port/include/port/collision_near.h`) and get those whose box is near, in the old order, their
+  corners placed in the world then; the mesh's other points are not placed at all. A creature pushed by a wall looks
+  again from there on. Walking, falling, the player, rays through the map, hits of weapons and magic on it, and the map
+  objects with a mesh go this way. The boxes take 380 KB; for a new map they are worked out at some 500 triangles a game
+  frame, and until then, and for what moves, every triangle is tested as before.
+- **The same results, not nearly the same.** A test can call a hit what lies a little outside the triangle, by its
+  rounding. How far is worked out in the file's head, and the boxes are larger by more than that; a sliver, whose
+  rounding is large, is always tested. What a miss leaves in the scratchpad and in VU0's registers is not left any more
+  for the triangles passed over, nor are the mesh's points at `COLLISION_WORLD_POINTS`; nothing reads them.
+- **Not done** for the creatures' own rays and flying creatures' spheres (`EntityCollision_RayTriangle`,
+  `EntityCollision_SphereTriangle`): they go by the signs of cross products, and rounding can turn one for a point far
+  off along an edge's line. No box is proof there.
+- **Distances without their root** (`port/include/port/reach.h`). Creatures against map objects, and models against
+  point lights: further off along x or z alone than the reach, with room for the rounding, and the comparison is known.
+- **A record's model** is looked at only after the record's box, in the loops over a map's records: it was one more line
+  from memory for every record of the map.
+
+`KF4_COLLISION_NEAR=0`: every triangle tested, as before. `KF4_COLLISION_CHECK=1` tests the triangles passed over as
+well and ends the program at one that is hit; `=2` also writes rubbish wherever a miss would have left something, so
+that a reader of it would show. Both say at the end how many there were.
+
+Checked: the logs and the geometry of the build before and the one after are the same on all 64 maps, the player walking
+about and fighting for 2,400 vblanks, with the check at 2 (137.5 million triangles passed over and tested there, none
+hit), and those of the 64-bit and the ARM build in the 27 runs of `tools/arm32/compare.py`. Save states of the ARM build
+with the switch at 0 and at 1, four each at 43:1, 36:1, 9:0 and 13:0: game RAM, VU0 and the game's globals are the same,
+the boxes' own arrays aside. So is the scratchpad at the first three; at 13:0 three points of a mesh
+(`COLLISION_WORLD_POINTS` 124 to 126) differ, the old way's leftovers. The check at 2 spoils such points as well, and
+map 13 played the same. `collision_near_test` asks both ways about made meshes, slivers and corners on one spot among
+them; `reach_test` does the distances. On an M4 Max these loops take a sixth of the time they did (sampled at 43:1, 52
+samples for 318). What it saves on a Vita is not measured yet.
+
 ### Pictures between the game's frames (2026-12-14)
 
 The game makes 30 frames a second. With `--frame-rate 60` (a line of `args.txt`) the Vita shows a picture between each
@@ -2426,6 +2472,9 @@ as `NAME=value` options of `vita_run.sh`:
 - `KF4_MODEL_MATHS=0` (any host): the models' matrices and poses the long way ("Fewer matrix products").
   `KF4_ND_HASH=FILE`, `KF4_ND_BOXES=1` (not on a Vita, `--headless --native-draw on`): the native draws' hashes, and the
   creatures out of view left out.
+
+- `KF4_COLLISION_NEAR=0` (any host): every triangle of a collision mesh tested. `KF4_COLLISION_CHECK=1`, `=2`: those
+  passed over tested too, and what they leave behind spoilt ("Only the triangles near enough to be hit").
 - `KF4_PACKET_CHECK=1` (any host): the packet buffer looked at whole after each clear. `KF4_ND_VU1_STATE=1`: native
   draws send VU1 what the near cut reads ("What the game's thread touches").
 - `KF4_VITA_GS_CULL=0`: meshes out of view drawn too ("Out of view").

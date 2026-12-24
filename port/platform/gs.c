@@ -1674,6 +1674,15 @@ int port_gs_vsync_pending(void) {
 static int interp_on;           /* --frame-rate above 30 was on at the last vblank */
 #endif
 
+int port_gs_ahead_idle(void) {
+#ifdef KF4_HAVE_VITA_GS
+    if (have_vita) {
+        return vita_gs_ahead_idle();
+    }
+#endif
+    return 0;
+}
+
 void port_gs_idle(void) {
 #ifdef KF4_HAVE_VITA_GS
     if (have_vita) {

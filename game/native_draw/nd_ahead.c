@@ -11,13 +11,15 @@
    through before the game sets it up (NativeDraw_NextMap): its models as the set-up will leave them, and its
    textures, sent and read as its first draws would (docs/port/VITA.md, "The next map made ready").
 
-   Each frame has as much of it as the threads had time left in the last one (room_measure): 1.5 to 8 ms, 64 to 256 KB of
-   the next map's textures. A map crossed quickly was reached with a part of the next one still to make.
+   It is done at a frame's end, in the time left until the next one begins, up to 10 ms (ahead_budget). What it names is
+   made by the DMA thread while that has nothing else to do (port/gs/vita/vita_gs.cpp, ahead_some), and no more is named
+   than that thread gets through (WAITING_MOST).
+
+   A part whose blocks are all made has its draw's list put together too (RD_PREPARE_LIST; KF4_VITA_AHEAD_LISTS=0: not).
 
    The creatures about are made ready too, and the objects with a skinned model (KF4_VITA_AHEAD_SKINNED=0: not those that
    walk).
 
-   KF4_VITA_AHEAD_ROOM=0: 1.5 ms and 64 KB in every frame, as it was.
    KF4_VITA_AHEAD=us: the time a frame for it on the game's thread; 0: none. KF4_VITA_NEXT=0: not the next
    map; KF4_VITA_NEXT_TEXELS=KB: the textures a frame of it (0: its models alone). KF4_AHEAD_LOG=1 says when a map
    is done. */
@@ -98,56 +100,31 @@ static ModelInstance *model_at(int map, int index, int *end, int *skinned) {
     return NULL;
 }
 
-/* What the last frame left the two threads, with what was made ahead in it counted as free */
-static struct {
-    int us, texels;      /* this frame's: the game's thread's time, the next map's textures (KB) */
-    u32 idle, work;      /* the threads' counts as the frame before began */
-    u64 at;              /* ... and when that was */
-    u64 spent_ns;        /* on the game's thread, this frame */
-    int sent;            /* KB of textures, this frame */
-} room = {1500, 64, 0, 0, 0, 0, 0};
-
-#define ROOM_KEPT 5000    /* us of a frame's two vblanks left alone, for what the next frame has more */
-#define ROOM_US_A_KB 72   /* the DMA thread's time for a KB of new textures: named, given to the store, read, put in the chip's memory */
+#define AHEAD_MOST 10000    /* us of a frame's end for it, at most */
+#define AHEAD_LEAST 300     /* ... and with none left */
+#define AHEAD_KEPT 2500     /* us of the frame left alone */
+#define AHEAD_HURRY 1500    /* in place of AHEAD_LEAST, once the next map has waited NEXT_LATE_FRAMES */
+#define NEXT_LATE_FRAMES 150
+#define WAITING_MOST 14000  /* us of work named and still to be made by the DMA thread: no more is named */
 
 extern int rd_making_ahead; /* (port/render/render.cpp, KF4_ENTER_LOG: what is made here is not counted) */
+unsigned int vita_gs_ahead_waiting(void);
+void vita_gs_flow_note(const char *what, int a);
 
-static void room_measure(void) {
+static int next_hurries(void);
+
+static u32 frame_due; /* when the frame's first vblank was due (port_vita_due_us) */
+static u64 until;     /* the frame's time for it ends (port_profile_now_ns) */
+
+static u32 waiting(void) {
 #ifdef __vita__
-    static int on = -1;
-    const u64 now = port_profile_now_ns();
-    const u32 idle = port_hud_game_idle_us, work = port_hud_dma_work_us;
-    const int took = (int)((now - room.at) / 1000);
-
-    if (on < 0) {
-        const char *set = getenv("KF4_VITA_AHEAD_ROOM");
-
-        on = set == NULL || atoi(set) != 0;
-    }
-    if (!on) {
-        return;
-    }
-    port_hud = 1; /* (the threads' times are counted while it is set) */
-    room.us = 1500;
-    room.texels = 64;
-    if (room.at != 0 && took > 0 && took < 60000 && work != room.work) {
-        const int frame = took < 25000 ? 16683 : 33366;
-        const int game = frame - (took - (int)(idle - room.idle)) + (int)(room.spent_ns / 1000) - ROOM_KEPT;
-        const int dma = frame - (int)(work - room.work) - ROOM_KEPT;
-        const int us = game < dma ? game : dma, texels = dma / ROOM_US_A_KB + room.sent;
-
-        room.us = us < 1500 ? 1500 : us > 8000 ? 8000 : us;
-        room.texels = texels < 64 ? 64 : texels > 256 ? 256 : texels;
-    }
-    room.at = now;
-    room.idle = idle;
-    room.work = work;
-    room.spent_ns = 0;
-    room.sent = 0;
+    return vita_gs_ahead_waiting();
+#else
+    return 0;
 #endif
 }
 
-/* The time a frame for it, in us */
+/* The time this frame has for it, in us */
 static int ahead_budget(void) {
     static int budget = -1;
 
@@ -155,25 +132,37 @@ static int ahead_budget(void) {
         const char *us = getenv("KF4_VITA_AHEAD");
 
 #ifdef __vita__
-        budget = us ? atoi(us) : -2; /* (room_measure's) */
+        budget = us ? atoi(us) : 1 << 30;
 #else
         budget = us ? atoi(us) : 0;
 #endif
-        if (budget == -2) {
-            budget = 1 << 30;
-        }
     }
-    return budget == 1 << 30 ? room.us : budget;
+#ifdef __vita__
+    if (budget == 1 << 30) {
+        const int left = 33366 - (int)(port_hud_us() - frame_due) - AHEAD_KEPT, least = next_hurries() ? AHEAD_HURRY : AHEAD_LEAST;
+
+        return left < least ? least : left > AHEAD_MOST ? AHEAD_MOST : left;
+    }
+#endif
+    return budget;
 }
 
-/* The meshes named to the renderer, which makes them; with_textures: and what each is drawn with */
-static void queue_prepare(u32 camera, const RdMesh *meshes, int count, int with_textures) {
+/* Whether this frame's part of it is done */
+static int ahead_over(void) {
+    return waiting() >= WAITING_MOST || port_profile_now_ns() >= until;
+}
+
+static void queue_prepare(u32 camera, const RdMesh *meshes, int count, u32 what);
+
+/* The meshes named to the renderer, which makes them. what: RD_PREPARE_*. None: the frame has all its draws */
+static void queue_prepare(u32 camera, const RdMesh *meshes, int count, u32 what) {
     RdDraw d;
     u64 value;
 
     memset(&d, 0, sizeof(d));
     d.kind = RD_KIND_MAP_RECORD;
-    d.id[1] = (u32)with_textures;
+    d.id[1] = what;
+    d.id[2] = count != 0 ? 0 : RD_PREPARE_WHOLE;
     d.program = RD_PROGRAM_PREPARE;
     d.camera = camera;
     value = rd_draw(&d, meshes, (u32)count);
@@ -182,6 +171,37 @@ static void queue_prepare(u32 camera, const RdMesh *meshes, int count, int with_
         Packet_AddGsRegister(PORT_GS_REG_NATIVE_DRAW, (s64)value);
         Packet_EndGsRegisters();
     }
+}
+
+/* A part's meshes as they are made, a few at a time, for its list once they all are */
+#define LIST_MESHES 2048 /* (ModelPart.data_count is 11 bits) */
+typedef struct {
+    RdMesh meshes[LIST_MESHES];
+    int count;
+} PartMeshes;
+
+static void part_add(PartMeshes *all, int block, const RdMesh *meshes, int count) {
+    if (block == 0) {
+        all->count = 0;
+    }
+    if (all->count == block && block + count <= LIST_MESHES) { /* (else some were left out: no list) */
+        memcpy(all->meshes + block, meshes, (size_t)count * sizeof(*meshes));
+        all->count += count;
+    }
+}
+
+static void part_list(u32 camera, PartMeshes *all, int count) {
+    static int on = -1;
+
+    if (on < 0) {
+        const char *set = getenv("KF4_VITA_AHEAD_LISTS");
+
+        on = set == NULL || atoi(set) != 0;
+    }
+    if (on && count > 1 && all->count == count) {
+        queue_prepare(camera, all->meshes, count, RD_PREPARE_LIST);
+    }
+    all->count = 0;
 }
 
 /* ---- The next map, its file in memory and not set up ------------------------------------------- */
@@ -208,12 +228,20 @@ static struct {
     int refused;
     int wait;                      /* frames until it is gone through again */
     int sent;                      /* the file's textures have been sent: the frame in flight may read them */
-    int sent_now;                  /* ... in this list's place of this frame */
+    int sent_now;                  /* ... in this frame */
+    int asked;                     /* the slot whose map is not loaded, and 1: this frame would have drawn it */
     u32 blocks, qwords, textures, kilobytes, frames; /* (KF4_AHEAD_LOG) */
     int texture_count;
     u64 texture_seen[NEXT_TEXTURES];
     u8 used[NEXT_MODELS];          /* USED_* of each record model */
 } next;
+
+static PartMeshes next_part;
+
+/* Whether the next map has waited long for what is made ready of it: the threads had little time left */
+static int next_hurries(void) {
+    return map_load_state.step == 5 && next.file != NULL && next.phase != NEXT_DONE && next.frames > NEXT_LATE_FRAMES;
+}
 
 /* (map_load.c) Whether the DMA may still read the waiting file: asked once, when another takes its place */
 int NativeDraw_NextMapInUse(void) {
@@ -355,19 +383,18 @@ static void next_send_textures(const MapSlotUnk08 *header, const PosedModelFile 
 }
 
 /* The next map's part of a frame */
-static void next_map(int map, int late) {
+static void next_map(int map) {
     static int on = -1, texels;
     const MapSlotUnk08 *header = (const MapSlotUnk08 *)map_slot_memory[map].file_base;
     int left, sent_for = -1;
-    u64 until;
 
     if (on < 0) {
         const char *kb = getenv("KF4_VITA_NEXT_TEXELS"), *off = getenv("KF4_VITA_NEXT");
 
         on = !(off && atoi(off) == 0);
-        texels = kb ? atoi(kb) : -1;
+        texels = kb ? atoi(kb) : 256;
     }
-    if (!on || ahead_budget() <= 0 || map == current_map_slot || map_load_state.step != 5 || header == NULL || header->file_size <= 0) {
+    if (!on || map == current_map_slot || map_load_state.step != 5 || header == NULL || header->file_size <= 0) {
         return;
     }
     if (next.file != (const char *)header || next.size != header->file_size) {
@@ -375,18 +402,14 @@ static void next_map(int map, int late) {
         next_phase(NEXT_RECORDS);
     }
     if (next.phase == NEXT_DONE) {
-        if (!late && --next.wait <= 0) {
+        if (--next.wait <= 0) {
             next.texture_count = 0;
             next_phase(NEXT_RECORDS);
         }
         return;
     }
-    if ((next.phase == NEXT_RECORDS) != !late) {
-        return;
-    }
     next.frames++;
-    until = port_profile_now_ns() + (u64)ahead_budget() * 1000;
-    left = texels >= 0 ? texels : room.texels;
+    left = texels;
     while (next.phase != NEXT_DONE) {
         RdMesh meshes[AHEAD_MESHES + 1];
         const int objects = next.phase == NEXT_OBJECTS;
@@ -407,9 +430,7 @@ static void next_map(int map, int late) {
                 return;
             }
             next_phase(next.phase + 1);
-            if (next.phase == NEXT_LATE) {
-                return; /* (in the late list's place) */
-            }
+            sent_for = -1;
             continue;
         }
         if (next.at == NULL) {
@@ -428,7 +449,7 @@ static void next_map(int map, int late) {
             next_model();
             continue;
         }
-        if (port_profile_now_ns() >= until) {
+        if (ahead_over()) {
             return;
         }
         if (next.palette_block == -2) { /* (Model_SetUpPosed: the first block with a palette loads it) */
@@ -457,7 +478,8 @@ static void next_map(int map, int late) {
             meshes[count++] = next.palette_mesh;
         }
         {
-            const int first = count;
+            const int first = count, from = next.block;
+            u32 textured = 0;
 
             while (count - first < AHEAD_MESHES && next.block < part->data_count) {
                 const char *block = next.at + part->data_offset + next.offset;
@@ -469,13 +491,13 @@ static void next_map(int map, int late) {
                     next.refused = 1;
                     break;
                 }
+                textured |= (u32)(kilobytes != 0) << count;
                 count++;
                 next.blocks++;
                 next.qwords += qwords;
                 next.block++;
                 next.offset += (qwords + 1) * 16;
                 left -= kilobytes;
-                room.sent += kilobytes;
                 if (texels != 0 && left <= 0) {
                     full = 1;
                     break;
@@ -487,14 +509,18 @@ static void next_map(int map, int late) {
                     next.wait = NEXT_AGAIN;
                     return;
                 }
-                if (texels != 0 && sent_for != (objects ? next.model : -2)) {
+                if (textured != 0 && sent_for != (objects ? next.model : -2)) {
                     sent_for = objects ? next.model : -2;
                     next_send_textures(header, file);
                 }
-                queue_prepare(NativeDraw_CurrentCamera(), meshes, count, texels != 0);
+                queue_prepare(NativeDraw_CurrentCamera(), meshes, count, textured != 0 ? RD_PREPARE_TEXTURES | (textured | 1) << 8 : 0);
+                part_add(&next_part, from, meshes + first, count - first);
             }
         }
         if (next.block >= part->data_count) {
+            if (!next.refused) {
+                part_list(NativeDraw_CurrentCamera(), &next_part, part->data_count);
+            }
             next.part++;
             next.block = 0;
             next.offset = 0;
@@ -505,29 +531,33 @@ static void next_map(int map, int late) {
     }
 }
 
-/* (map.c) In the place of the next map's draws, once a frame for each of the two lists, while it is not loaded. The
-   textures of the map the player is in are sent again after the next one's: some of its objects and records have no
-   texture of their own and take what is there (map 6's, 17's and 23's), and what the game took as sent is not there any
-   more. */
-void NativeDraw_NextMap(int map, int late) {
-    u64 from;
+/* The next map's part of a frame, after what the frame draws. The textures of the map the player is in are sent again
+   after the next one's, as its late list sends them: some of its objects and records have no texture of their own and take
+   what is there (map 6's, 17's and 23's), and what the game took as sent is not there any more. */
+static void next_map_made(void) {
+    const int asked = next.asked;
 
-    next.sent_now = 0;
-    from = port_profile_now_ns();
-    rd_making_ahead = 1;
-    next_map(map, late);
-    rd_making_ahead = 0;
-    room.spent_ns += port_profile_now_ns() - from;
+    next.asked = next.sent_now = 0;
+    if (asked == 0) {
+        return;
+    }
+    next_map(asked - 1);
     if (next.sent_now) {
-        static const u8 orders[2][4] = {{2, 0, 1, 5}, {0, 1, 2, 5}};
+        static const u8 order[4] = {0, 1, 2, 5};
         int i;
 
         for (i = 0; i < 4 && map_slots[current_map_slot].loaded; i++) {
-            Map_QueueSlotPacket(current_map_slot, orders[late != 0][i]);
+            Map_QueueSlotPacket(current_map_slot, order[i]);
         }
         GsDraw_QueueTexFlush();
         ModelTexture_ResetSlots();
     }
+}
+
+/* (map.c) Where the next map's draws would be, while it is not loaded */
+void NativeDraw_NextMap(int map, int late) {
+    (void)late;
+    next.asked = map + 1;
 }
 
 /* ---- Skinned models: the creatures and people about, and the objects with one (doors, levers, chests) ----------------
@@ -535,7 +565,7 @@ void NativeDraw_NextMap(int map, int late) {
    part is made whole. *part: the first still to do. 0: the frame's time is spent. */
 #define SKIN_MESHES 256
 
-static int parts_ahead(u32 camera, ModelInstance *model, RdVertexFormat format, u32 its_program, int *part_at, u64 *until, int budget) {
+static int parts_ahead(u32 camera, ModelInstance *model, RdVertexFormat format, u32 its_program, int *part_at) {
     static RdMesh meshes[SKIN_MESHES];
 
     if (model == NULL || model->parts == NULL) {
@@ -549,9 +579,7 @@ static int parts_ahead(u32 camera, ModelInstance *model, RdVertexFormat format, 
         if (part->data_count == 0 || part->data_count > SKIN_MESHES || (MODEL_PART_FLAG_WORD(part) & MODEL_PART_BIT40)) {
             continue;
         }
-        if (*until == 0) {
-            *until = port_profile_now_ns() + (u64)budget * 1000;
-        } else if (port_profile_now_ns() >= *until) {
+        if (ahead_over()) {
             return 0;
         }
         data = EE_PTR(ModelPartData *, part->data_addr);
@@ -576,7 +604,7 @@ static struct {
     int part, done;     /* 1: its own model, 2: its shadow too */
 } creature[CREATURE_KINDS];
 
-static int creatures_ahead(u32 camera, u64 *until, int budget) {
+static int creatures_ahead(u32 camera) {
     static int on = -1;
     static u32 frame;
     Entity *entity;
@@ -623,14 +651,14 @@ static int creatures_ahead(u32 camera, u64 *until, int budget) {
         creature[at].seen = frame;
         if (creature[at].done < 2) {
             if (creature[at].done == 0) {
-                if (!parts_ahead(camera, model, RD_VF_FLOAT_SKIN, 0x280, &creature[at].part, until, budget)) {
+                if (!parts_ahead(camera, model, RD_VF_FLOAT_SKIN, 0x280, &creature[at].part)) {
                     return 0;
                 }
                 creature[at].part = 0;
                 creature[at].done = 1;
             }
             /* (its kind's shadow: Entity_DrawPoolModels) */
-            if ((entity->flags & (1 << 17)) && !parts_ahead(camera, &entity_models[entity->pool_slot_index], RD_VF_SILHOUETTE, 0x5A0, &creature[at].part, until, budget)) {
+            if ((entity->flags & (1 << 17)) && !parts_ahead(camera, &entity_models[entity->pool_slot_index], RD_VF_SILHOUETTE, 0x5A0, &creature[at].part)) {
                 return 0;
             }
             creature[at].done = 2;
@@ -644,8 +672,7 @@ static int creatures_ahead(u32 camera, u64 *until, int budget) {
 
 static void make_ahead(u32 camera) {
     static RdMesh meshes[AHEAD_MESHES];
-    const int budget = ahead_budget();
-    u64 until = 0;
+    static PartMeshes parts[2];
     int i;
 
     for (i = 0; i < 2; i++) {
@@ -657,7 +684,7 @@ static void make_ahead(u32 camera) {
             ahead[i].tag = (u32)map_slots[i].tag;
         }
     }
-    if (budget <= 0 || !creatures_ahead(camera, &until, budget)) {
+    if (!creatures_ahead(camera)) {
         return;
     }
     for (i = 0; i < 2; i++) {
@@ -684,19 +711,18 @@ static void make_ahead(u32 camera) {
                 continue;
             }
             if (skinned) {
-                if (!parts_ahead(camera, model, RD_VF_FLOAT_SKIN, 0x280, &ahead[map].part, &until, budget)) {
+                if (!parts_ahead(camera, model, RD_VF_FLOAT_SKIN, 0x280, &ahead[map].part)) {
                     return;
                 }
                 ahead[map].part = model->part_count;
                 continue;
             }
-            if (until == 0) {
-                until = port_profile_now_ns() + (u64)budget * 1000;
-            } else if (port_profile_now_ns() >= until) {
+            if (ahead_over()) {
                 return;
             }
             part = (ModelPart *)model->parts + ahead[map].part;
             if (ahead[map].block >= part->data_count) {
+                part_list(camera, &parts[map], part->data_count);
                 ahead[map].part++;
                 ahead[map].block = 0;
                 ahead[map].offset = 0;
@@ -706,7 +732,7 @@ static void make_ahead(u32 camera) {
                 /* (each block by itself, as rd_meshes_from_blocks would look it up: the same key and hash) */
                 ModelPartData *data = EE_PTR(ModelPartData *, part->data_addr);
                 u32 key = (u32)EE_WORD(data);
-                int count = 0, refused = 0;
+                int count = 0, refused = 0, from = ahead[map].block;
 
                 while (count < AHEAD_MESHES && ahead[map].block < part->data_count) {
                     const char *at = (const char *)data + ahead[map].offset;
@@ -738,21 +764,41 @@ static void make_ahead(u32 camera) {
                     break;
                 }
                 queue_prepare(camera, meshes, count, 0);
+                part_add(&parts[map], from, meshes, count);
             }
         }
     }
 }
 
-/* Once a frame, after its first camera is known (native_draw.c) */
-void NativeDraw_MakeAhead(u32 camera) {
-    u64 from;
+/* (game_loop.c) Play's frame begins: its vblank is the last that was due */
+void NativeDraw_FrameBegins(void) {
+#ifdef __vita__
+    frame_due = port_vita_due_us;
+    vita_gs_flow_note("    the game's frame begins", 0);
+#endif
+}
 
-    room_measure();
-    from = port_profile_now_ns();
+/* (game_loop.c) Play's frame has all its draws: the renderer is told, and what is not in sight yet is made ready */
+void NativeDraw_FrameWhole(void) {
+    const u32 camera = NativeDraw_CurrentCamera();
+    const int budget = ahead_budget();
+
+#ifdef __vita__
+    vita_gs_flow_note("    the game's frame has its draws; time for more, us", budget);
+    queue_prepare(camera, NULL, 0, 0);
+#endif
+    if (budget <= 0) {
+        next.asked = 0;
+        return;
+    }
+    until = port_profile_now_ns() + (u64)budget * 1000;
     rd_making_ahead = 1;
     make_ahead(camera);
+    next_map_made();
     rd_making_ahead = 0;
-    room.spent_ns += port_profile_now_ns() - from;
+#ifdef __vita__
+    vita_gs_flow_note("    ... and what is made ahead is named", (int)waiting());
+#endif
 }
 
 /* KF4_ENTER_LOG=1: what each step of a map's set-up took (map_load.c calls this after each; NULL: they begin) */
@@ -773,9 +819,9 @@ void MapLoad_StepTime(const char *what) {
     if (what != NULL) {
         fprintf(stderr, "[enter] %7.2f ms %s\n", (double)(now - from) * 1000.0 / port_ticks_per_second(), what);
     } else {
-        fprintf(stderr, "[enter] map %d; made ready: %s, %u blocks and %u KB of textures in %u frames; %d us and %d KB a frame now\n",
+        fprintf(stderr, "[enter] map %d; made ready: %s, %u blocks and %u KB of textures in %u frames; %d us left of this frame, %u us still to be made\n",
                 map_slots[current_map_slot == 0].tag, next.phase == NEXT_DONE ? "all" : "not all", next.blocks, next.kilobytes,
-                next.frames, room.us, room.texels);
+                next.frames, ahead_budget(), waiting());
     }
     from = port_ticks();
 }

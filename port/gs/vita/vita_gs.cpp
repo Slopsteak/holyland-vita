@@ -29,6 +29,7 @@
 #include <psp2/kernel/dmac.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
 #include <psp2/rtc.h>
 #include <array>
 #include <atomic>
@@ -49,6 +50,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <deque>
 #include <vector>
 
 #include "../../render/render_internal.hpp"
@@ -1093,6 +1095,27 @@ void flow_print() {
     }
 }
 
+// With KF4_VITA_FLOW: when the chip is done with each scene, by the numbers it writes: of the frames' scenes (by the memory
+// their vertices are in), of the pictures between, and FLOW_NOTIFY on, of what else is asked about
+constexpr int FLOW_NOTIFY = 16, FLOW_SCENES = 24; // (the vertices of a frame's scene and of a picture between; its world)
+int flow_thread(SceSize, void *arg) {
+    volatile unsigned int *const notify = *static_cast<volatile unsigned int **>(arg);
+    unsigned int was[FLOW_SCENES] = {};
+    static const char *const what[4] = {"        chip: a scene drawn, its memory, number", "        chip: picture between drawn",
+                                        "        chip: vertices done", "        chip: a world between drawn"};
+    for (;;) {
+        for (int i = 0; i < FLOW_SCENES; i++) {
+            const unsigned int is = notify[i];
+            if (is != was[i]) {
+                was[i] = is;
+                flow.note(what[i < 6 ? 0 : i == 6 ? 1 : i < FLOW_NOTIFY + 7 ? 2 : 3], i, int(is));
+            }
+        }
+        sceKernelDelayThread(100);
+    }
+    return 0;
+}
+
 struct DisplayData {
     void *address;
     const volatile unsigned int *done; // null, or where the chip writes the number of the scene it has drawn
@@ -1392,6 +1415,34 @@ bool pace_by_room() {
 std::atomic<int> dynres_want{0};
 std::atomic<uint64_t> dynres_steps_down{0}, dynres_steps_up{0}, dynres_pictures[NSIZES], dynres_busy_permille{0}, dynres_late_total{0};
 
+// KF4_VITA_SIZE_LOG=1: what `seen` was told of each picture, said at the end (what a rule for the size would have done)
+struct SizeLog {
+    static constexpr uint32_t N = 1u << 16;
+    uint16_t *at = nullptr;
+    std::atomic<uint32_t> n{0};
+    void add(uint64_t waited_us, int vblanks, int want) {
+        static const bool on = getenv("KF4_VITA_SIZE_LOG") != nullptr;
+        if (on && !at) {
+            at = static_cast<uint16_t *>(calloc(N, 2));
+        }
+        if (at && n < N) {
+            at[n] = uint16_t(std::min<uint64_t>(waited_us / 10, 4095) | uint64_t(want & 3) << 12 | uint64_t(vblanks > 1) << 14);
+            n++;
+        }
+    }
+    void print(FILE *out) const {
+        for (uint32_t i = 0; at && i < n; i += 32) {
+            fprintf(out, "[sizes] %u", i);
+            for (uint32_t k = i; k < i + 32 && k < n; k++) {
+                fprintf(out, " %x", at[k]);
+            }
+            fprintf(out, "\n");
+        }
+    }
+} size_log;
+
+std::atomic<uint32_t> ahead_waiting_us{0}; // (what the game named to be made ready and is not yet, about: vita_gs_ahead_waiting)
+
 struct DynRes {
     int pictures = 0, late = 0, resting = 0, windows_calm = 0, windows_since_up = -1;
     int hold = 5; // (calm seconds before a bigger size is tried; twice as long after each try that was too much)
@@ -1404,6 +1455,7 @@ struct DynRes {
         static const bool on = !getenv("KF4_VITA_SIZE") && (!getenv("KF4_VITA_DYNRES") || atoi(getenv("KF4_VITA_DYNRES")) != 0);
         static const bool at_once = pace_by_room();
         const bool late_now = waited_us + 4000 > uint64_t(16683 * vblanks);
+        size_log.add(waited_us, vblanks, dynres_want.load(std::memory_order_relaxed));
         if (settle > 0) {
             settle--;
             dynres_late_total.fetch_add(late_now, std::memory_order_relaxed);
@@ -1498,8 +1550,46 @@ struct RecLine {
 constexpr uint32_t REC_RING = 8192;
 RecLine rec_ring[REC_RING];
 std::atomic<uint32_t> rec_put{0}, rec_got{0};
+std::atomic<uint32_t> rec_vblank{0};
 std::atomic<int> rec_on{0}; // 1: asked for; the writer opens the file and closes it when it goes to 0
 SceUID rec_thread = -1;
+
+// What the Vita's own processors did since the last time, into the recording as a line of its own ("# cpu"): of each core
+// the part of the time nothing ran and its changes of thread; the DMA thread's own time on one; the clocks. Runs of the
+// same session have been a third slower for half a minute, all threads alike (2026-12-24)
+std::atomic<int> rec_dma_thread{-1};
+
+void rec_cpu_line(FILE *f) {
+    static SceKernelSystemInfo was;
+    static uint64_t was_at, was_ran;
+    SceKernelSystemInfo now;
+    SceKernelThreadInfo thread;
+    memset(&now, 0, sizeof(now));
+    now.size = sizeof(now);
+    if (sceKernelGetSystemInfo(&now) < 0) {
+        return;
+    }
+    memset(&thread, 0, sizeof(thread));
+    thread.size = sizeof(thread);
+    const int id = rec_dma_thread.load(std::memory_order_relaxed);
+    const uint64_t at = now_us(), ran = id >= 0 && sceKernelGetThreadInfo(id, &thread) >= 0 ? thread.runClocks : 0;
+    if (was_at != 0 && at > was_at) {
+        const double took = double(at - was_at);
+        fprintf(f, "# cpu vblank %u idle%%", rec_vblank.load(std::memory_order_relaxed));
+        for (int i = 0; i < 4; i++) {
+            fprintf(f, " %.0f", 100.0 * double(now.cpuInfo[i].idleClock - was.cpuInfo[i].idleClock) / took);
+        }
+        fprintf(f, " switches");
+        for (int i = 0; i < 4; i++) {
+            fprintf(f, " %u", now.cpuInfo[i].threadSwitchCount - was.cpuInfo[i].threadSwitchCount);
+        }
+        fprintf(f, " dma%% %.0f core %d mhz %d %d %d\n", 100.0 * double(ran - was_ran) / took, thread.lastExecutedCpuId, scePowerGetArmClockFrequency(),
+                scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency());
+    }
+    was = now;
+    was_at = at;
+    was_ran = ran;
+}
 
 int rec_writer(SceSize, void *) {
     FILE *f = nullptr;
@@ -1540,6 +1630,7 @@ int rec_writer(SceSize, void *) {
                         r.mhz_div4 * 4u, r.map, r.x, r.z, r.heading, r.vblank, r.waited_us / 1000.0, r.rest, r.stayed, r.flips);
             }
             rec_got.store(got, std::memory_order_relaxed);
+            rec_cpu_line(f);
             if (!on) {
                 fclose(f);
                 f = nullptr;
@@ -2002,10 +2093,13 @@ struct Counts {
     uint64_t us_scene_gpu = 0, scene_gpu_n = 0; // (KF4_VITA_SCENE_TIME: the chip's time for the screens' scenes)
     uint64_t us_small_gpu = 0, small_gpu_n = 0; // (and for the game's own buffers': the reflection's, at maps 8, 9 and 14)
     uint64_t us_world_gpu = 0, world_gpu_n = 0, us_rest_gpu = 0, rest_gpu_n = 0; // (and of those: a world drawn smaller, the rest)
-    uint64_t meshes_ahead = 0, textures_ahead = 0;
+    uint64_t meshes_ahead = 0, textures_ahead = 0, textures_ahead_left = 0;
     uint64_t effects_together = 0, effect_groups = 0, effects_lost = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
+    uint64_t ended_early = 0; // (frame_whole)
+    uint64_t us_ahead[4] = {}, us_ahead_most[4] = {}, ahead_blocks[4] = {}, ahead_bytes[4] = {}; // (KF4_AHEAD_LOG: meshes, their textures, lists, skinned)
+    uint64_t lists_ahead = 0, lists_ready = 0; // (merged before they were drawn; made with their merged one there)
     uint64_t lists_merged = 0, merged_bytes = 0, merged_runs = 0, merged_blocks = 0;
     uint64_t setups_kept = 0, setups_made = 0, lists_kept = 0, lists_made = 0, lists_culled = 0;
     uint64_t us_native = 0, us_prims = 0, us_scene = 0, us_uploads = 0, us_setup = 0;
@@ -2249,6 +2343,15 @@ public:
         between_on_ = between_ready();
         prim_arenas_ = between_on_ ? PRIM_ARENAS : 3;
         notify_[BETWEEN_NOTIFY] = 0;
+        if (flow.events) {
+            for (int i = FLOW_NOTIFY; i < FLOW_SCENES; i++) {
+                notify_[i] = 0;
+            }
+            const SceUID thread = sceKernelCreateThread("kf4-flow", flow_thread, 0x40, 0x2000, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+            if (thread >= 0) {
+                sceKernelStartThread(thread, sizeof(notify_), &notify_);
+            }
+        }
         for (int i = 0; i < prim_arenas_; i++) {
             prims_[i].base = static_cast<uint8_t *>(
                 gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, PRIM_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
@@ -2313,12 +2416,63 @@ public:
             const SceUID thread = sceKernelCreateThread("kf4-tear", tear_thread, 64, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
             tear_on_ = thread >= 0 && sceKernelStartThread(thread, 0, nullptr) >= 0;
         }
+        if (getenv("KF4_VITA_CHIP_CHECK")) {
+            chip_check(atoi(getenv("KF4_VITA_CHIP_CHECK")));
+        }
         // (--widescreen, or the settings': the game draws its frame for a 16:9 picture, port/platform/gs.c, and the
         // screen, 960 by 544, is that but for 4 pixels across)
         set_view();
         fprintf(stderr, "[vita gs] the Vita's renderer is up: %ux%u, the game's frame %.0f pixels across (%.2f s)\n", SCREEN_W,
                 SCREEN_H, view_w_, port_wall_seconds());
         return true;
+    }
+
+    // KF4_VITA_CHIP_CHECK=MS, a check before a measurement: is the chip ours alone? Scenes of nothing, 32 pixels square, one
+    // after another for so long: each takes half a millisecond, and one that takes longer waited for somebody else's. After
+    // a restart the system's shell, never unlocked, drew behind the app for 5 ms at every vblank, a third of the chip, and
+    // half a night's timings were wrong by it (2026-12-24).
+    void chip_check(int ms) {
+        SceGxmRenderTargetParams tp;
+        memset(&tp, 0, sizeof(tp));
+        tp.width = tp.height = 32;
+        tp.scenesPerFrame = 1;
+        tp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+        tp.driverMemBlock = -1;
+        SceGxmRenderTarget *target = nullptr;
+        SceGxmColorSurface surface;
+        // (into the first bytes of the first screen, which is black and made black again)
+        if (sceGxmCreateRenderTarget(&tp, &target) < 0 ||
+            sceGxmColorSurfaceInit(&surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR, SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                   SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, 32, 32, SCREEN_STRIDE, screens_[0].pixels) < 0) {
+            return;
+        }
+        const uint64_t from = now_us();
+        uint64_t taken = 0, scenes = 0, waited = 0;
+        unsigned int serial = notify_[BETWEEN_NOTIFY];
+        while (now_us() - from < uint64_t(ms) * 1000) {
+            const uint64_t at = now_us();
+            if (sceGxmBeginScene(context_, 0, target, nullptr, nullptr, nullptr, &surface, nullptr) < 0) {
+                break;
+            }
+            SceGxmNotification n = {&notify_[BETWEEN_NOTIFY], ++serial};
+            sceGxmEndScene(context_, nullptr, &n);
+            while (notify_[BETWEEN_NOTIFY] != serial && now_us() - at < 100000) {
+                sceKernelDelayThread(50);
+            }
+            const uint64_t us = now_us() - at;
+            scenes++;
+            if (us > 1500) {
+                waited++;
+                taken += us - 500;
+            }
+        }
+        const uint64_t all = std::max<uint64_t>(now_us() - from, 1);
+        notify_[BETWEEN_NOTIFY] = 0;
+        sceGxmFinish(context_);
+        sceGxmDestroyRenderTarget(target);
+        fprintf(stderr, "[vita gs] the chip checked for %u ms: something else had it for %u%% of them (%u times, %.1f ms each; %u scenes)%s\n",
+                unsigned(all / 1000), unsigned(taken * 100 / all), unsigned(waited), waited ? double(taken) / 1000.0 / double(waited) : 0.0,
+                unsigned(scenes), taken * 100 / all > 5 ? ": TIMINGS WILL BE WRONG" : "");
     }
 
     // The game's frame across the screen: all of it, or its 4:3 middle with bars beside it
@@ -2398,6 +2552,9 @@ public:
         }
     }
 
+    // (the DMA controller's thread, with no work) some of what is to be made ready
+    bool ahead_idle() { return ahead_some(); }
+
     // (the DMA controller's thread, with no work) while a load stops the game's vblanks, the loading screen drawn
     // each 60th of a second all the same
     void idle() {
@@ -2414,6 +2571,8 @@ public:
 
     void vsync(const uint64_t *privileged) {
         Stage stage(ST_VSYNC);
+        vsync_began_us_ = now_us();
+        ahead_starved_ += !ahead_.empty();
         uint64_t pmode = privileged[0];
         vblanks_++;
         flow.vblank.store(uint32_t(vblanks_), std::memory_order_relaxed);
@@ -2651,6 +2810,21 @@ public:
         }
     }
 
+    void print_ahead(FILE *out) const {
+        size_log.print(out);
+        if (!getenv("KF4_AHEAD_LOG")) {
+            return;
+        }
+        static const char *const what[4] = {"meshes", "meshes and their textures", "lists", "skinned meshes"};
+        for (int i = 0; i < 4; i++) {
+            fprintf(out, "[ahead] %s: %.1f ms for %llu blocks (the longest %.1f), %.0f KB of vertices\n", what[i],
+                    double(counts_.us_ahead[i]) / 1000.0, (unsigned long long)counts_.ahead_blocks[i],
+                    double(counts_.us_ahead_most[i]) / 1000.0, double(counts_.ahead_bytes[i]) / 1024.0);
+        }
+        fprintf(out, "[ahead] %llu scenes ended before their vblank; %u lots still to make\n", (unsigned long long)counts_.ended_early,
+                unsigned(ahead_.size()));
+    }
+
     void print(FILE *out) {
         const Counts &c = counts_;
         if (between_on_) {
@@ -2751,9 +2925,9 @@ public:
                      "kept, %llu made, %llu out of view whole\n",
                 (unsigned long long)c.setups_kept, (unsigned long long)c.setups_made, (unsigned long long)c.lists_kept,
                 (unsigned long long)c.lists_made, (unsigned long long)c.lists_culled);
-        fprintf(out, "[stats] vita gs lists of meshes merged: %llu (%.1f MB), their %llu blocks drawn in %llu draws\n",
+        fprintf(out, "[stats] vita gs lists of meshes merged: %llu (%.1f MB), their %llu blocks drawn in %llu draws; %llu merged ahead, %llu lists made with theirs there\n",
                 (unsigned long long)c.lists_merged, double(c.merged_bytes) / 1048576.0, (unsigned long long)c.merged_blocks,
-                (unsigned long long)c.merged_runs);
+                (unsigned long long)c.merged_runs, (unsigned long long)c.lists_ahead, (unsigned long long)c.lists_ready);
         fprintf(out,
                 "[stats] vita gs skinned models: %llu draws, %llu with a colour scale (drawn as 0), %llu shine passes, %llu vertices "
                 "whose Q is not 1 (drawn as 1)\n",
@@ -2924,6 +3098,11 @@ public:
         make_list(l, shadow);
         fetched_.clear();
         counts_.lists_made++;
+        if (merge_ && !shadow && merged_.find(merged_key(l.meshes)) != merged_.end()) { // (merged ahead, or before it was let go)
+            merge_list(l);
+            l.drawn = MERGE_AFTER + 1;
+            counts_.lists_ready++;
+        }
         return l;
     }
 
@@ -3045,14 +3224,34 @@ public:
         l.net = op_pool_.keep(list);
     }
 
+    static uint64_t merged_key(const std::vector<std::shared_ptr<const RdMeshData>> &meshes) {
+        uint64_t key = meshes.size();
+        for (const auto &mesh : meshes) {
+            key = (key ^ mesh->id) * 0x9E3779B97F4A7C15ull;
+            key ^= key >> 29;
+        }
+        return key;
+    }
+
+    // A part's meshes put together before it is seen (RD_PREPARE_LIST). A map just entered was drawn block by block, 4400
+    // draws a frame for the 600 it has once its lists are merged, for the second that took
+    void merge_ahead(const RdHeld &held) {
+        fetch_held(held);
+        if (merged_.find(merged_key(fetched_)) == merged_.end()) {
+            DrawList l;
+            make_list(l, false);
+            merge_list(l);
+            counts_.lists_ahead++;
+        }
+        fetched_.clear();
+    }
+
     // l's meshes as one set of vertices and indices, and its stretches and pieces. Not when that saves no draw.
     void merge_list(DrawList &l) {
-        uint64_t key = l.gpu.size();
+        const uint64_t key = merged_key(l.meshes);
         std::vector<uint64_t> ids;
         for (const auto &mesh : l.meshes) {
             ids.push_back(mesh->id);
-            key = (key ^ mesh->id) * 0x9E3779B97F4A7C15ull;
-            key ^= key >> 29;
         }
         auto [found, fresh] = merged_.try_emplace(key);
         Merged &m = found->second;
@@ -4712,6 +4911,12 @@ private:
             sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
         }
         const uint64_t begin_from = now_us();
+        static const int depth_test = getenv("KF4_VITA_DEPTH_TEST") ? atoi(getenv("KF4_VITA_DEPTH_TEST")) : 0;
+        const bool world_scene = split_open_ && slot == split_slot_;
+        if (depth_test && world_scene) {
+            sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, depth_test & 2 ? SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED : SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+            sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, depth_test & 1 ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+        }
         checked(sceGxmBeginScene(context_, test_scene_fail() ? ~0u : sc.target ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0, target,
                                  nullptr, nullptr, between_on_ && slot < SCREENS ? nullptr : sc.sync,
                                  surface, sc.depth ? sc.depth : &depth_),
@@ -5002,7 +5207,8 @@ private:
             sceGxmFinish(context_);
         }
         const uint64_t end_from = now_us();
-        if (checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene") < 0) {
+        SceGxmNotification vertices = {&notify_[FLOW_NOTIFY + prim_arena_], uint32_t(scene_serial_)};
+        if (checked(sceGxmEndScene(context_, flow.events ? &vertices : nullptr, &n), "sceGxmEndScene") < 0) {
             // (it was never begun: the chip was given nothing and will never write its number, which the next use of this
             // memory and the screen would wait for, for good. The frame is lost, and the game goes on.)
             notify_want_[prim_arena_] = want_before;
@@ -5012,7 +5218,8 @@ private:
             }
             counts_.scenes_refused++;
         }
-        flow.note("scene ended", open_ < SCREENS ? screens_[open_].phys : -1);
+        flow.note(open_ >= SCREENS ? "scene ended: small, buffer and number" : split_open_ && open_ == split_slot_ ? "scene ended: world, buffer and number"
+                  : "scene ended: whole or rest, buffer and number", open_ < SCREENS ? screens_[open_].phys : open_, int(scene_serial_));
         counts_.us_end_call[open_ < SCREENS ? 0 : 1] += now_us() - end_from;
         if (scene_time) {
             sceGxmFinish(context_);
@@ -5045,6 +5252,10 @@ private:
                     (unsigned long long)(counts_.surface_reads - scene_from_.surface_reads));
         }
         screens_[open_].drawn = true;
+        if (open_ < SCREENS && open_ != frame_last_) {
+            frame_before_ = frame_last_;
+            frame_last_ = open_;
+        }
         int ended = open_;
         open_ = -1;
         if (!held_.empty() && !small_target(ended) && !ending_) {
@@ -5167,6 +5378,7 @@ private:
                     sceKernelStartThread(rec_thread, 0, nullptr);
                 }
             }
+            rec_dma_thread.store(sceKernelGetThreadId(), std::memory_order_relaxed);
             rec_on.store(on, std::memory_order_release);
             rec_started_ = false;
             rec_.start = 0;
@@ -5197,6 +5409,7 @@ private:
             r.between = uint32_t(counts_.between_shown - rec_.between);
             r.flipped = flipped;
             r.size = uint8_t(dynres_want.load(std::memory_order_relaxed));
+            rec_vblank.store(uint32_t(vblanks_), std::memory_order_relaxed);
             r.mhz_div4 = uint8_t(port_vita_mhz() / 4);
             r.map = int16_t(SaveViews_Where(xzh));
             r.x = xzh[0];
@@ -5551,8 +5764,11 @@ private:
             return;
         }
         const Screen &to = screens_[open_];
-        const Screen *from = shown_ >= 0 && shown_ < SCREENS && shown_ != open_ && screens_[shown_].pixels &&
-                             screens_[shown_].stride == to.stride ? &screens_[shown_] : nullptr;
+        // (a frame whose buffer still counts as the one shown, as one ended before its vblank does, or one at Frame Rate
+        // 30: from the frame drawn before it, else the lines are black)
+        const int before = shown_ != open_ ? shown_ : frame_before_;
+        const Screen *from = before >= 0 && before < SCREENS && before != open_ && screens_[before].pixels &&
+                             screens_[before].stride == to.stride ? &screens_[before] : nullptr;
         // (in the view's clip space, as the bars: a pixel is 2 / view_w_ across and 2 / SCREEN_H down)
         const float px = 2.0f / view_w_, py = 2.0f / float(SCREEN_H);
         const float left = from ? from->vx : 0.0f, fvw = from ? from->vw : view_w_; // the view's first column, its width, in the other frame's pixels
@@ -5763,6 +5979,13 @@ private:
             if (full) {
                 reset_wanted_ = true;
                 b.epoch = 0;
+                return nullptr;
+            }
+            if (ahead_only_) {
+                // (one the store would have to make: given a whole pack of a map for it, 33 ms in a frame, for a sheet with
+                // a moving part that no draw asked for as it then was. Made when it is drawn)
+                b.epoch = 0;
+                counts_.textures_ahead_left++;
                 return nullptr;
             }
         }
@@ -6780,7 +7003,8 @@ private:
     void between_split() {
         Screen &sc = *between_into_;
         between_into_ = nullptr;
-        checked(sceGxmEndScene(context_, nullptr, nullptr), "sceGxmEndScene (a picture between's world)");
+        SceGxmNotification world = {&notify_[FLOW_NOTIFY + BETWEEN_NOTIFY + 1], between_serial_ + 1};
+        checked(sceGxmEndScene(context_, nullptr, flow.events ? &world : nullptr), "sceGxmEndScene (a picture between's world)");
         SceGxmColorSurface *surface = &sc.surface;
         if (rest_target_) {
             flat_surface(rest_surface_, sc);
@@ -7359,7 +7583,8 @@ private:
         }
         between_serial_++;
         SceGxmNotification n = {&notify_[BETWEEN_NOTIFY], between_serial_};
-        if (checked(sceGxmEndScene(context_, nullptr, &n), "sceGxmEndScene (a picture between)") < 0) {
+        SceGxmNotification vertices = {&notify_[FLOW_NOTIFY + BETWEEN_NOTIFY], between_serial_};
+        if (checked(sceGxmEndScene(context_, flow.events ? &vertices : nullptr, &n), "sceGxmEndScene (a picture between)") < 0) {
             between_serial_--; // (never begun, as in end_scene: no picture)
             sc.done_any = false;
             counts_.scenes_refused++;
@@ -8175,6 +8400,10 @@ private:
             ~Release() { rd_release(held); }
         } release{held};
         const RdDraw &d = *held.draw;
+        if (d.program == RD_PROGRAM_PREPARE) {
+            prepare_met(held, d);
+            return;
+        }
         const RdCamera &cam = *held.camera;
         counts_.mirror_draws += cam.mode == 1;
         if (cam.projection == 1 && d.kind != RD_KIND_PASS) { // (the reflection's own; a screen pass can have mode 1's too)
@@ -8184,36 +8413,6 @@ private:
             mirror_new_ = false;
             mirror_cam_ok_ = true;
             counts_.mirror_made++;
-        }
-        if (d.program == RD_PROGRAM_PREPARE) {
-            // (made now, some a frame, rather than all in the frame that sees them. Not when little memory is left:
-            // a full one has everything let go and made again)
-            const auto room = [&]() {
-                return meshes_arena_.used + meshes_more_.used + MESH_MORE_BYTES < meshes_arena_.size + meshes_more_.size;
-            };
-            if (held.count != 0 && held.meshes[0]->format == uint32_t(RD_VF_FLOAT_SKIN)) { // (a part's, drawn together)
-                if (skin_merge_ && keep_ && cull_ && room()) {
-                    PORT_STAGE(ST_MESH);
-                    counts_.meshes_ahead += held.count;
-                    if (!skin_list_of(held).ok) {
-                        for (uint32_t i = 0; i < held.count && room(); i++) {
-                            skin_mesh_of(*held.meshes[i]);
-                        }
-                    }
-                }
-                return;
-            }
-            for (uint32_t i = 0; i < held.count && room(); i++) {
-                if (held.meshes[i]->format == uint32_t(RD_VF_PACKED16) || held.meshes[i]->format == uint32_t(RD_VF_SILHOUETTE)) {
-                    PORT_STAGE(ST_MESH);
-                    const GpuMesh &g = mesh_of(*held.meshes[i]);
-                    counts_.meshes_ahead++;
-                    if (d.id[1] && keep_) {
-                        textures_ahead(g);
-                    }
-                }
-            }
-            return;
         }
         if (d.program != 0x700) {
             effects_flush();
@@ -9930,6 +10129,135 @@ private:
         }
     }
 
+    // ---- What is made ready before it is seen (game/native_draw/nd_ahead.c) -------------------------------------
+    // The game names it at its frame's end. What needs the textures as they were just sent is made there; the rest is put
+    // by, and made while this thread has nothing to do and the next vblank is far enough (ahead_some). Made where it was
+    // named, at the frame's beginning, it held that frame's own picture up by as long as it took: up to 12 ms.
+    struct Ahead {
+        std::vector<std::shared_ptr<const RdMeshData>> meshes;
+        uint32_t what = 0, us = 0;
+    };
+
+    void prepare_met(const RdHeld &held, const RdDraw &d) {
+        static const bool by_idle = !getenv("KF4_VITA_AHEAD_IDLE") || atoi(getenv("KF4_VITA_AHEAD_IDLE")) != 0;
+        if (d.id[2] == RD_PREPARE_WHOLE) {
+            frame_whole();
+            return;
+        }
+        const uint32_t textured = d.id[1] & RD_PREPARE_TEXTURES ? d.id[1] >> 8 : 0;
+        if (held.count == 0) {
+            return;
+        }
+        if (textured != 0 || !by_idle) {
+            prepare(held, d.id[1], textured);
+            if (!by_idle) {
+                return;
+            }
+        }
+        const bool skinned = held.meshes[0]->format == uint32_t(RD_VF_FLOAT_SKIN);
+        const uint32_t us = held.count * (skinned ? 45 : 12);
+        ahead_.push_back(Ahead());
+        ahead_.back().what = d.id[1] & RD_PREPARE_LIST;
+        ahead_.back().us = us;
+        for (uint32_t i = 0; i < held.count; i++) {
+            ahead_.back().meshes.push_back(held.meshes[i]->shared_from_this());
+        }
+        ahead_waiting_us.fetch_add(us, std::memory_order_relaxed);
+    }
+
+    // The game's frame has all its draws (the end of play's loop: the menus have no such mark). Its scene is ended now: the
+    // chip begins it, rather than at the next vblank
+    void frame_whole() {
+        static const bool on = !getenv("KF4_VITA_END_EARLY") || atoi(getenv("KF4_VITA_END_EARLY")) != 0;
+        if (!on || open_ < 0 || open_ >= SCREENS) {
+            return;
+        }
+        flush_prims();
+        if (split_open_ && split_slot_ == open_) {
+            finish_split();
+        }
+        if (open_ >= 0) {
+            end_scene();
+            counts_.ended_early++;
+        }
+    }
+
+    // (the DMA controller's thread, with no work) One of those made, if there is time for it before the next vblank, whose
+    // work is a picture. false: nothing was
+    bool ahead_some() {
+        if (ahead_.empty() || reset_wanted_) {
+            return false;
+        }
+        const uint64_t past = now_us() - vsync_began_us_;
+        const bool starved = ahead_starved_ > 20; // (vblanks with no room for any: one, whatever the time)
+        if (!starved && past + ahead_.front().us + 700 > 16683) {
+            return false;
+        }
+        ahead_starved_ = 0;
+        const Ahead a = std::move(ahead_.front());
+        ahead_.pop_front();
+        ahead_waiting_us.fetch_sub(a.us, std::memory_order_relaxed);
+        std::vector<const RdMeshData *> meshes;
+        for (const auto &mesh : a.meshes) {
+            meshes.push_back(mesh.get());
+        }
+        RdHeld held;
+        held.meshes = meshes.data();
+        held.count = uint32_t(meshes.size());
+        prepare(held, a.what, 0);
+        PORT_STAGE(ST_IDLE);
+        return true;
+    }
+
+    // textured: which of the meshes (a bit each) have a texture not met before: found, and made, as their draws will
+    void prepare(const RdHeld &held, uint32_t what, uint32_t textured) {
+        // (not when little memory is left: a full one has everything let go and made again)
+        const auto room = [&]() {
+            return meshes_arena_.used + meshes_more_.used + MESH_MORE_BYTES < meshes_arena_.size + meshes_more_.size;
+        };
+        static const bool timed = getenv("KF4_AHEAD_LOG") != nullptr;
+        const uint64_t from = timed ? now_us() : 0;
+        int kind = 0;
+        PORT_STAGE(ST_MESH);
+        if (held.meshes[0]->format == uint32_t(RD_VF_FLOAT_SKIN)) { // (a part's, drawn together)
+            kind = 3;
+            if (skin_merge_ && keep_ && cull_ && room()) {
+                counts_.meshes_ahead += held.count;
+                if (!skin_list_of(held).ok) {
+                    for (uint32_t i = 0; i < held.count && room(); i++) {
+                        skin_mesh_of(*held.meshes[i]);
+                    }
+                }
+            }
+        } else if (what & RD_PREPARE_LIST) {
+            kind = 2;
+            if (merge_ && keep_ && room()) {
+                merge_ahead(held);
+            }
+        } else {
+            kind = textured != 0;
+            for (uint32_t i = 0; i < held.count && room(); i++) {
+                if ((textured == 0 || (i < 24 && textured >> i & 1)) && (held.meshes[i]->format == uint32_t(RD_VF_PACKED16) ||
+                                                                         held.meshes[i]->format == uint32_t(RD_VF_SILHOUETTE))) {
+                    const GpuMesh &g = mesh_of(*held.meshes[i]);
+                    counts_.meshes_ahead++;
+                    if (textured != 0 && keep_) {
+                        textures_ahead(g);
+                    }
+                }
+            }
+        }
+        if (timed) {
+            const uint64_t took = now_us() - from;
+            counts_.us_ahead[kind] += took;
+            counts_.us_ahead_most[kind] = std::max(counts_.us_ahead_most[kind], took);
+            counts_.ahead_blocks[kind] += held.count;
+            for (uint32_t i = 0; i < held.count; i++) {
+                counts_.ahead_bytes[kind] += held.meshes[i]->vertices.size() * 2;
+            }
+        }
+    }
+
     // The textures a mesh of the next map is drawn with, found as its draws will find them: the registers of each run
     // written, its texture bound (game/native_draw/nd_ahead.c sent them before it). Not when little memory is left.
     void textures_ahead(const GpuMesh &g) {
@@ -9945,7 +10273,9 @@ private:
             const uint64_t tex0 = r.reg[gs_reg::tex0_1 + c], misses = counts_.bind_misses;
             uint32_t down = 0;
             if (source_surface(bits(tex0, 0, 14), bits(tex0, 14, 6), down) < 0) {
+                ahead_only_ = true;
                 bind(r, c, 0, 0);
+                ahead_only_ = false;
                 counts_.textures_ahead += counts_.bind_misses - misses;
             }
         }
@@ -10376,6 +10706,7 @@ private:
     int snapshot_of_ = -1;
     uint64_t arena_serial_ = 0;
     int open_ = -1, shown_ = 0;
+    int frame_last_ = -1, frame_before_ = -1; // the screen last drawn into, and the other one before it (edges)
     const bool solid_ = !getenv("KF4_VITA_SOLID") || atoi(getenv("KF4_VITA_SOLID")) != 0; // (solid_of)
     // (pictures between: the comment at T_VERTEX)
     bool leaving_ = false; // (show_swapped)
@@ -10479,6 +10810,10 @@ private:
     std::vector<DrawList> lists_ = std::vector<DrawList>(LISTS);
     DrawList scratch_list_;
     std::unordered_map<uint64_t, Merged> merged_;
+    bool ahead_only_ = false; // (textures_ahead: no texture made that is not straight from its uploads)
+    std::deque<Ahead> ahead_; // (named and still to make: ahead_some)
+    int ahead_starved_ = 0; // (the vblanks since one was made)
+    uint64_t vsync_began_us_ = 0;
     std::vector<SkinList> skin_lists_ = std::vector<SkinList>(LISTS);
     std::unordered_map<uint32_t, MenuGpu> menu_meshes_; // (by PortMenuMesh::id)
     const bool skin_merge_ = !getenv("KF4_VITA_SKIN_MERGE") || atoi(getenv("KF4_VITA_SKIN_MERGE")) != 0;
@@ -10612,8 +10947,26 @@ extern "C" void vita_gs_dialog(int up) {
     dialog_wanted.store(up != 0, std::memory_order_release);
 }
 
+extern "C" void vita_gs_print_ahead(void) {
+    if (renderer) {
+        renderer->print_ahead(stderr);
+    }
+}
+
 extern "C" void vita_gs_idle(void) {
     renderer->idle();
+}
+
+extern "C" void vita_gs_flow_note(const char *what, int a) {
+    flow.note(what, a);
+}
+
+extern "C" int vita_gs_ahead_idle(void) {
+    return renderer->ahead_idle();
+}
+
+extern "C" unsigned int vita_gs_ahead_waiting(void) {
+    return ahead_waiting_us.load(std::memory_order_relaxed);
 }
 
 extern "C" void vita_gs_hud_hide(int hide) {

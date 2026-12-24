@@ -9,7 +9,7 @@
 # time a frame: KF4_VITA_HUD=1), which VITA_HUD=0 leaves out. After the run the app is started again to wait on a black screen (see the end); "--quit" alone
 # closes it.
 # A run with no end by its limit is taken for a freeze: the Vita is restarted (vitacompanion's reboot; back in about 20 s),
-# which VITA_REBOOT=0 leaves out. One that no longer answers at all (a crash of its graphics driver takes the network
+# its start screen peeled off, which "--peel" does alone or before a run), which VITA_REBOOT=0 leaves out. One that no longer answers at all (a crash of its graphics driver takes the network
 # with it) ends the run with exit code 3: it has to be restarted by hand.
 # "--install" alone installs the whole package over the app there and runs nothing: the Vita takes a new icon, name or
 # LiveArea (tools/make_vita_livearea.py) only then, where a run replaces just the program. The saves stay.
@@ -23,6 +23,11 @@ if [ "${1:-}" = "--quit" ]; then # the app closed (the black screen between runs
     exit 0
 fi
 limit=600
+peel_first=
+if [ "${1:-}" = "--peel" ]; then # (alone, or before the rest: the start screen away first)
+    peel_first=1
+    shift
+fi
 if [ "${1:-}" = "--limit" ]; then
     limit=$2
     shift 2
@@ -55,6 +60,15 @@ restart() { # after a freeze: vitacompanion is the shell's, and answers while an
         sleep 3
     done
     sleep 5
+    peel
+}
+peel() { # the system's start screen peeled off by its corner, as by a finger: a Vita that was restarted, or was in
+    # standby, shows it behind the app for as long as nobody does, and the system draws it at every vblank, a quarter of
+    # the graphics chip (KF4_VITA_CHIP_CHECK, docs/port/VITA.md). One with a passcode asks for it then, and stays locked.
+    say "screen on"
+    sleep 1
+    say "press front-touch 0 1800 160; wait 150ms; press front-touch 0 1510 310; wait 80ms; press front-touch 0 1220 460; wait 80ms; press front-touch 0 930 610; wait 80ms; press front-touch 0 640 760; wait 80ms; press front-touch 0 350 910; wait 80ms; release front-touch 0" > /dev/null
+    sleep 3
 }
 
 install_app() { # the whole package, from an unpacked folder
@@ -67,6 +81,10 @@ install_app() { # the whole package, from an unpacked folder
 
 say "quit $title" || true
 sleep 2
+if [ -n "$peel_first" ]; then
+    peel
+    [ $# -gt 0 ] || exit 0
+fi
 if [ "${1:-}" = "--install" ]; then
     unzip -q "$root/${VITA_BUILD:-out/vita}/kf4.vpk" -d "$work/app"
     say "screen on"

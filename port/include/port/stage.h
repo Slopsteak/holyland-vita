@@ -62,6 +62,7 @@ extern int port_hud;
 extern volatile uint32_t port_hud_game_idle_us; /* the game's thread: asleep until a vblank, or waiting for the DMA thread */
 extern volatile uint32_t port_hud_dma_work_us;  /* the DMA thread: at work */
 uint32_t port_hud_us(void);
+extern volatile uint32_t port_vita_due_us; /* when the last vblank was due, by port_hud_us (port/platform/kernel.c) */
 #define PORT_STAGE(n) ((void)(port_stage_dma = (n)))
 #define PORT_STAGE_IN(n)                    \
     unsigned char stage_was_ = port_stage_dma; \

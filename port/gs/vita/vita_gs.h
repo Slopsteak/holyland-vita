@@ -34,6 +34,11 @@ void vita_gs_read_fifo(void *dst, uint32_t qwords);
 void vita_gs_vsync(const uint64_t *privileged, uint64_t vblank);
 /* (the DMA controller's thread, with no work) the loading screen, while the game's vblanks have stopped */
 void vita_gs_idle(void);
+/* (the DMA controller's thread, with no work) makes some of what the game named to be made ready; 0: nothing to do, or no
+   time for it before the next vblank. vita_gs_ahead_waiting (any thread): about how long all that waits will take, in us */
+int vita_gs_ahead_idle(void);
+void vita_gs_flow_note(const char *what, int a); /* (any thread) a line of KF4_VITA_FLOW's timeline; what: kept as it is */
+unsigned int vita_gs_ahead_waiting(void);
 /* A system dialog is up (1) or gone (0): from the next vblank the renderer draws it over the game's last picture, each
    vblank, until it has gone (port/platform/vita_save_dialog.c) */
 void vita_gs_dialog(int up);
@@ -49,6 +54,7 @@ int vita_gs_menu_models(void);
 /* (any thread) 1 while no frame of the last few shown had any of the reflection's water in sight (port_reflection_unseen) */
 int vita_gs_water_unseen(void);
 void vita_gs_print_stats(FILE *out);
+void vita_gs_print_ahead(void); /* (KF4_VITA_SIZE_LOG, KF4_AHEAD_LOG: at the end of a run) */
 
 #ifdef __cplusplus
 }

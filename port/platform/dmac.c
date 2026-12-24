@@ -747,6 +747,11 @@ static void *dmac_thread(void *unused)
         if (__atomic_exchange_n(&wake_requested, 0, __ATOMIC_ACQ_REL)) {
             idle = 0;
         }
+#ifdef __vita__
+        if (port_gs_ahead_idle()) {
+            continue;
+        }
+#endif
         if (++idle < SPINS_BEFORE_NAP && !__atomic_load_n(&game_sleeps, __ATOMIC_ACQUIRE)) {
             if ((idle & 1023) == 0) {
                 port_gs_idle();

@@ -39,6 +39,9 @@
 #include "port/live_settings.h"
 #include "port/audio.h"
 #include "port/overlay.h"
+#ifdef __vita__
+#include "../gs/vita/vita_gs.h"
+#endif
 #include "port/platform.h"
 #include "port/profile.h"
 #include "port/profile_run.h"
@@ -530,6 +533,10 @@ static void vblank_start(void) {
             pace_start_wall = now - host_seconds(game_s);
             due = now;
         }
+#ifdef __vita__
+        port_vita_due_us = port_hud_us() + (uint32_t)(int32_t)((due - now) * 1e6);
+        vita_gs_flow_note("    the game meets a vblank; its due time less now, us", (int)((due - now) * 1e6));
+#endif
         /* the vblank's picture is shown at due; with --frame-rate above 60 the window shows the
            pictures between the last vblank and this one while it waits */
         port_video_vblank(vblank_count, due);
@@ -544,6 +551,9 @@ static void vblank_start(void) {
             port_dmac_game_sleeps(1);
             port_video_wait(due);
             wait_reading_mouse(due);
+#ifdef __vita__
+            vita_gs_flow_note("    ... and has waited for it", 0);
+#endif
             port_host_float_end(float_mode);
             port_dmac_game_sleeps(0);
             PORT_GAME_STAGE_OUT();

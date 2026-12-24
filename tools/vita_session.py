@@ -118,7 +118,7 @@ def run(args, ip, session, folder):
     where = "ux0:%s/%s%s" % (SESSIONS, session, "_short" if cuts else "")
     cmd = [os.path.join(ROOT, "tools", "vita_run.sh"), "--limit", str(90 + vblanks // 15), "--session", where, "--saves",
            "none", "--no-audio", "--clock", "2026-01-01T12:00:00", "--mods", "ux0:data/holyland/mods", "KF4_DATA_DIR=" + where,
-           "KF4_READ_SETTINGS=1", "KF4_AUDIO_DEVICE_CLOCK=1", "KF4_EXTRAS=record"] + ([] if args.live_enemies else CALM) + (
+           "KF4_READ_SETTINGS=1", "KF4_AUDIO_DEVICE_CLOCK=1", "KF4_EXTRAS=record", "KF4_VITA_CHIP_CHECK=150"] + ([] if args.live_enemies else CALM) + (
                args.extra.split() if args.extra else [])
     env = dict(os.environ, VITA_IP=ip, VITA_HUD="0")
     if args.keep_app:
@@ -127,7 +127,7 @@ def run(args, ip, session, folder):
     with open(os.path.join(folder, args.name + ".log"), "w") as f:
         f.write(log)
     for line in log.splitlines():
-        if re.search(r"\[session\]|atal\]|no end after", line):
+        if re.search(r"\[session\]|atal\]|no end after|TIMINGS WILL BE WRONG", line):
             print(line[:200])
     new = sorted(perf_files(ip) - before)
     if not new:

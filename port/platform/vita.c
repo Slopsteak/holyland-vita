@@ -18,6 +18,7 @@
 #include <psp2/power.h>
 
 #include "port/stage.h"
+#include "../gs/vita/vita_gs.h"
 #include "port/platform.h"
 #include "port/vita.h"
 
@@ -88,6 +89,7 @@ static void print_end(void) {
 #endif
     stages_print();
     port_vita_print_memory("at the end");
+    vita_gs_print_ahead();
     fprintf(stderr, "[vita] end\n");
     /* The process ends here, before exit() gets to the C++ objects' destructors: the DMA thread still runs and uses
        them, and its meeting a freed one was a crash dump and an error message on the screen at the end of most
@@ -343,7 +345,7 @@ int port_vita_lets_go(void) {
     return lets;
 }
 
-volatile uint32_t port_hud_game_idle_us, port_hud_dma_work_us;
+volatile uint32_t port_hud_game_idle_us, port_hud_dma_work_us, port_vita_due_us;
 
 uint32_t port_hud_us(void) {
     return (uint32_t)sceKernelGetProcessTimeWide();

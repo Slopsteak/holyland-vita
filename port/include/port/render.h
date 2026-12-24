@@ -166,8 +166,11 @@ typedef struct {
 #define RD_KIND_PASS 11u
 #define RD_PROGRAM_PASS 0x20000u
 /* no draw: its meshes are to be made ready for the draws that will name them (game/native_draw/nd_ahead.c; the
-   Vita's renderer only) */
+   Vita's renderer only). id 1: RD_PREPARE_*; id 2: RD_PREPARE_WHOLE or 0 */
 #define RD_PROGRAM_PREPARE 0x40000u
+#define RD_PREPARE_TEXTURES 1u /* and what these of them are drawn with: a bit each, from bit 8 */
+#define RD_PREPARE_LIST 2u     /* they are all of a part's, made already: their list put together (merge_list) */
+#define RD_PREPARE_WHOLE 1u    /* (id 2) no meshes: the frame has all its draws */
 enum {
     RD_PASS_SCALE = 1,  /* the frame times RGB / 128 (Game_ApplyBrightness, Game_TintScreen): arg 0-2 RGB */
     RD_PASS_FILL,       /* a flat colour over the screen (GsDraw_FillScreen): arg 0-3 RGBA, 4-5 ALPHA's low and high words */

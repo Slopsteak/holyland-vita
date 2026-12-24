@@ -1405,6 +1405,19 @@ C heap is nearly full; the log then says so.
 `KF4_VITA_LET_GO=MB`: with so much used, for 20; 0: never, as before. `KF4_VITA_LET_GO_LOG=1`: a line each time. Checked with
 1 MB, which has something let go every three seconds: the walk's 22 pictures the same to the last bit as with 0.
 
+### Where the day's work left the three sessions (2026-12-24)
+
+ms a game frame, and pictures while moving, at the start of the 24th and at its end:
+
+| session | game's thread | drawing thread | pictures a second | frames over 45 ms |
+| --- | --- | --- | --- | --- |
+| 530 s | 17.0 to 9.1 | 14.3 to 10.3 | 59.4 to 59.5 | 47 to 7 |
+| 186 s | 9.8 to 6.6 (the last changes alone) | 9.1 to 7.7 | 59.8 | 12 to 8 |
+| the walk, 89 s | 13.5 to 10.2 (the last changes alone) | 17.4 to 15.5 | 59.7 | 2 to 1 |
+
+Left: in map 101 the chip, not the threads, is what takes the size down (43% of the 530 s session at 640x368); a picture that
+stays four vblanks as a shop's menu closes.
+
 ### Compiled by what runs (2026-12-24)
 
 The program is 4.6 MB of code, run through an instruction cache of 32 KB. `tools/vita_branch_counts.sh SESSION...` builds

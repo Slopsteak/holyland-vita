@@ -1114,6 +1114,8 @@ struct DisplayData {
 // next are counted from it: the screen is then a vblank further behind the game, which is what takes up the next late
 // one. When all of 128 frames had a vblank to spare, one of them is given back. Not while pictures between are made:
 // each then has one vblank, and a buffer held here would count as the screen being behind (between_vsync).
+// None are made either while no camera moves (someone spoken to, a lift waited for), nor at Frame Rate 30: after 8 frames
+// without one the frames are held again, until a camera moves (KF4_VITA_EVEN_STILL=0: only while the pictures rest).
 // (KF4_VITA_EVEN=0: as they come.)
 std::atomic<bool> flips_held{true};
 
@@ -1413,7 +1415,7 @@ struct DynRes {
             late = 0;
             return;
         }
-        resting += vblanks > 1;
+        resting += vblanks > 1 && port_frame_interp(); // (at Frame Rate 30 two is what there always is)
         int want = dynres_want.load(std::memory_order_relaxed);
         // (the third late picture says what the second's end would: a size up that was too much held every second frame
         // for 59 ms until then, and the second it took had the pictures between rest for two more)
@@ -1565,6 +1567,7 @@ void display_callback(const void *data) {
         sceKernelDelayThread(100); // (its last scene is still being drawn)
     }
     if (d->done) {
+        flow.note("the chip is done with", d->phys, d->before);
         const uint64_t waited = now_us() - wait_from;
         dynres.seen(waited, d->vblanks);
         uint32_t most = rec_chip_us.load(std::memory_order_relaxed);
@@ -2013,7 +2016,7 @@ struct Counts {
     uint64_t us_begin_call[2] = {}, us_end_call[2] = {}, between_arena_waits = 0, us_arena_waits = 0;
     uint64_t us_gpu_idle = 0, us_gpu_idle2 = 0, between_behind = 0, between_hurried = 0, between_rested = 0, solid_runs = 0;
     uint64_t shown_early = 0; // (show_swapped)
-    uint64_t us_gpu_frame_left = 0, us_gpu_between = 0, between_spare_busy = 0;
+    uint64_t us_gpu_frame_left = 0, us_gpu_between = 0, between_spare_busy = 0, between_lent = 0;
     uint64_t between_widened = 0, between_spares = 0, between_waits = 0, us_between_waits = 0, between_late = 0;
     std::map<uint32_t, uint64_t> programs_left, targets_left;
 };
@@ -2532,7 +2535,10 @@ public:
         }
         if (between_on_) {
             // (let go a little before the pictures are tried again: what is queued has then been shown)
-            flips_held.store(vblanks_ + 8 < std::max(slow_until_, between_off_until_), std::memory_order_relaxed);
+            // (nor is there any while no camera moves, or at Frame Rate 30: between_still_)
+            static const bool still = !getenv("KF4_VITA_EVEN_STILL") || atoi(getenv("KF4_VITA_EVEN_STILL")) != 0;
+            flips_held.store(vblanks_ + 8 < std::max(slow_until_, between_off_until_) || (still && between_still_ >= 8),
+                             std::memory_order_relaxed);
             between_vsync(slot, flipped);
         }
         record_vblank(flipped || rec_early_); // (shown before its vblank, show_swapped: a frame shown as well)
@@ -2614,7 +2620,9 @@ public:
         // (KF4_VITA_BETWEEN_DUMP=1: the picture between when that is what is on the screen, at a frame's second vblank.
         // Without it --dump-frames gives the game's frames, as it does with no pictures between.)
         static const bool between = getenv("KF4_VITA_BETWEEN_DUMP") != nullptr;
-        const Screen &on = between && on_display_phys_ >= PHYS_BETWEEN ? between_[on_display_phys_ - PHYS_BETWEEN] : screens_[shown_];
+        const Screen &on = between && on_display_phys_ == between_[0].phys   ? between_[0]
+                           : between && on_display_phys_ == between_[1].phys ? between_[1]
+                                                                             : screens_[shown_];
         if (on.size != 0) {
             upscale(on.pixels, on.size, rgba, SCREEN_W); // (drawn at a smaller size: as the display shows it)
         }
@@ -2663,12 +2671,13 @@ public:
                     double(c.us_gpu_idle) / 1000.0 / n, double(c.us_gpu_idle2) / 1000.0 / n);
             fprintf(out,
                     "[stats] vita gs pictures between, the screen's turns: %llu frames begun in the spare buffer, %llu scenes' "
-                    "ends waited for their buffer to leave the screen (%.2f ms each), %llu pictures not drawn with both their "
+                    "ends waited for their buffer to leave the screen (%.2f ms each), %llu frames in a buffer for pictures between, %llu pictures not drawn with both their "
                     "buffers on the screen or queued, %llu with the screen two buffers behind (%llu rests of 240 vblanks after "
                     "four of those), %llu rests after 60 vblanks in which the game ran under its speed with them, %llu left out with the game late\n",
                     (unsigned long long)c.between_spares, (unsigned long long)c.between_waits,
                     double(c.us_between_waits) / 1000.0 / (c.between_waits ? double(c.between_waits) : 1.0),
-                    (unsigned long long)c.between_late, (unsigned long long)c.between_behind, (unsigned long long)c.between_rests,
+                    (unsigned long long)c.between_lent, (unsigned long long)c.between_late, (unsigned long long)c.between_behind,
+                    (unsigned long long)c.between_rests,
                     (unsigned long long)c.between_slow_windows, (unsigned long long)c.between_hurried);
         }
         if (c.scene_gpu_n) {
@@ -4624,21 +4633,36 @@ private:
         // and its scene at the whole size was refused, 0x805b0003: the freeze of 2026-12-19. It moves as its rest begins.)
         const bool half = split_open_ && slot == split_slot_;
         const bool in_use = on_screen[sc.phys].load() > 0 || test_reopen();
-        if (between_on_ && slot < SCREENS && !half && (on_display_phys_ != sc.phys || leaving_) && in_use &&
-            on_screen[spare_.phys].load() == 0) {
-            std::swap(sc.pixels, spare_.pixels);
-            std::swap(sc.surface, spare_.surface);
-            std::swap(sc.texture, spare_.texture);
-            std::swap(sc.phys, spare_.phys);
-            std::swap(sc.done_slot, spare_.done_slot);
-            std::swap(sc.done_serial, spare_.done_serial);
-            std::swap(sc.done_any, spare_.done_any);
-            std::swap(sc.size, spare_.size); // (the size goes with the surface: moved_in's copy is of spare_'s)
-            std::swap(sc.w, spare_.w);
-            std::swap(sc.h, spare_.h);
-            std::swap(sc.vw, spare_.vw);
-            std::swap(sc.vx, spare_.vx);
-            flow.note("frame goes into the spare, left", sc.phys, spare_.phys);
+        Screen *spare = nullptr;
+        if (between_on_ && slot < SCREENS && !half && (on_display_phys_ != sc.phys || leaving_) && in_use) {
+            // (while no pictures between are made theirs are spares as well: without them a screen one frame behind had
+            // all three of the game's in use, and the frame waited for up to two vblanks in every other one: Frame Rate
+            // 30 ran at 80% of its speed over the walk. KF4_VITA_LEND=0: only the one)
+            static const bool lend = !getenv("KF4_VITA_LEND") || atoi(getenv("KF4_VITA_LEND")) != 0;
+            if (on_screen[spare_.phys].load() == 0) {
+                spare = &spare_;
+            }
+            for (int i = 0; i < 2 && !spare && lend && !between_making(); i++) {
+                if (between_ready_ != i && on_screen[between_[i].phys].load() == 0) {
+                    spare = &between_[i];
+                    counts_.between_lent++;
+                }
+            }
+        }
+        if (spare) {
+            std::swap(sc.pixels, spare->pixels);
+            std::swap(sc.surface, spare->surface);
+            std::swap(sc.texture, spare->texture);
+            std::swap(sc.phys, spare->phys);
+            std::swap(sc.done_slot, spare->done_slot);
+            std::swap(sc.done_serial, spare->done_serial);
+            std::swap(sc.done_any, spare->done_any);
+            std::swap(sc.size, spare->size); // (the size goes with the surface: moved_in's copy is of the spare's)
+            std::swap(sc.w, spare->w);
+            std::swap(sc.h, spare->h);
+            std::swap(sc.vw, spare->vw);
+            std::swap(sc.vx, spare->vx);
+            flow.note("frame goes into the spare, left", sc.phys, spare->phys);
             // (what the game's buffer held is copied in, for the pixels the frame leaves as they were: the first
             // row, the cracks between some meshes. The chip draws the copy only where nothing solid of the frame
             // covers it, which costs it nothing that shows in a run. KF4_VITA_BETWEEN_COPY=0, a test: without.)
@@ -4725,7 +4749,7 @@ private:
         }
         if (moved_in) {
             tape_pause(4);
-            copy_whole(spare_, slot);
+            copy_whole(*spare, slot);
             tape_resume(4);
         }
         draw_held(slot);
@@ -6792,7 +6816,7 @@ private:
         }
         // (the comment at on_screen: the queue's own sync objects are two that no scene has)
         DisplayData d = {s.pixels, s.done_any ? &notify_[s.done_slot] : nullptr, s.done_serial, on_display_phys_, uint32_t(vblanks_),
-                         s.size, s.world, between_active() ? 1 : 2, s.phys, now_us()};
+                         s.size, s.world, port_frame_interp() && between_active() ? 1 : 2, s.phys, now_us()};
         SceGxmSyncObject *from = flip_sync_[flips_ & 1], *to = flip_sync_[~flips_ & 1];
         flips_++;
         on_screen[s.phys].fetch_add(1);
@@ -6978,6 +7002,9 @@ private:
         return ready;
     }
 
+    // Whether pictures between are being made: not at Frame Rate 30, while they rest, or while no camera moves
+    bool between_making() const { return port_frame_interp() && between_active() && between_still_ < 8; }
+
     bool between_active() const {
         static const bool always = getenv("KF4_VITA_BETWEEN_ALWAYS") != nullptr;
         return always || (vblanks_ >= slow_until_ && vblanks_ >= between_off_until_);
@@ -6988,6 +7015,9 @@ private:
     // game does not show yet), the picture between the frame on the screen and that one is drawn.
     void between_vsync(int slot, bool flipped) {
         between_pace(flipped || rec_early_);
+        if (!between_active()) {
+            between_still_ = 0; // (a rest lets the frames go before it ends: flips_held)
+        }
         if (between_ready_ >= 0) {
             if (!flipped) {
                 show(between_[between_ready_]);
@@ -7001,6 +7031,7 @@ private:
         }
         if (tape_.empty()) {
             tape_done_ = true;
+            between_still_ += between_active();
             return;
         }
         if (open_ >= 0) { // (the frame's scene is still open: nothing more comes for it before the game's next frame)
@@ -7019,7 +7050,12 @@ private:
         }
         if (tape_moves_ == 0 || cams_cut_) {
             counts_.between_cuts += cams_cut_;
+            between_still_ += tape_moves_ == 0;
             return; // (no camera moved, or it jumped: the frames as they are)
+        }
+        if (between_still_ != 0) { // (one is wanted again: no frame is held from here on)
+            between_still_ = 0;
+            flips_held.store(false, std::memory_order_relaxed);
         }
         // Not when the screen is behind: two buffers queued for it besides this vblank's own. The chip then takes
         // longer over a frame and its picture than the game's frame lasts, and each picture more would hold the
@@ -7063,9 +7099,9 @@ private:
         }
         // (the one of the two buffers that is not on the screen, nor queued for it: the other was the last picture's)
         int b = between_last_ ^ 1;
-        if (on_screen[PHYS_BETWEEN + b].load() > 0) {
+        if (on_screen[between_[b].phys].load() > 0) {
             b ^= 1;
-            if (on_screen[PHYS_BETWEEN + b].load() > 0) {
+            if (on_screen[between_[b].phys].load() > 0) {
                 counts_.between_late++; // (the screen is two pictures behind)
                 return;
             }
@@ -10163,6 +10199,7 @@ private:
     int between_ready_ = -1;          // the picture (between_'s index) drawn at the last vblank, to be shown at this one
     int between_last_ = 0;
     uint64_t between_frames_ = 0, between_off_until_ = 0, between_behind_from_ = 0; // (in moving frames)
+    uint32_t between_still_ = 0; // frames in a row that wanted no picture between (flips_held)
     uint64_t pace_last_ = 0, pace_sum_ = 0, slow_until_ = 0, slow_rest_ = pace_by_room() ? 30 : 120;
     // (the pace by the threads' own times: pace_frame)
     struct PaceFrame {

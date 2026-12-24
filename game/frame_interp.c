@@ -14,6 +14,7 @@
    nothing is queued, and the chain is the PS2's. */
 #include "common.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "port/mouse_lead.h"
@@ -40,6 +41,24 @@ static void add_float(int index, f32 value) {
     add_field(index, bits);
 }
 
+/* The Vita's renderer draws the world smaller when the chip has no time for the whole size, up to this mark (vita_gs.cpp,
+   frame_size), at Frame Rate 30 as well: without it the world was always drawn whole there, 40 ms of the chip's time a
+   frame beside map 14's water. The only mark sent at 30. (KF4_VITA_END_AT_30=0: none) */
+static int end_marked_at_30(void) {
+#ifdef __vita__
+    static int on = -1;
+
+    if (on < 0) {
+        const char *set = getenv("KF4_VITA_END_AT_30");
+
+        on = set == NULL || atoi(set) != 0;
+    }
+    return on;
+#else
+    return 0;
+#endif
+}
+
 void NativeDraw_BeginFrame(void); /* (game/native_draw/native_draw.c) */
 void NativeDraw_MarkCamera(int projection, int mode);
 const char *Quick_WhyNotInPlay(void); /* (game/quicksave.c): NULL while the play has the player's control */
@@ -57,7 +76,7 @@ void FrameInterp_BeginFrame(void) {
     } else {
         port_clock_stopped();
     }
-    marking = port_frame_interp();
+    marking = port_frame_interp() || end_marked_at_30();
     sky = 0;
 }
 
@@ -141,7 +160,7 @@ void FrameInterp_EndWorld(void) {
         return;
     }
     marking = 0;
-    if (!port_frame_interp()) {
+    if (!port_frame_interp() && !end_marked_at_30()) {
         return;
     }
     Packet_BeginGsRegisters();

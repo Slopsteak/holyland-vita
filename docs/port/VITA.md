@@ -1459,6 +1459,30 @@ how often the rate does. `KF4_VITA_BETWEEN_LOG=N` writes each rest's beginning a
 (A menu timed with `--no-audio` alone waits 31 ms for the screen in every sixth frame, whichever the rule: the game's clock
 is then not the sound's. `KF4_AUDIO_DEVICE_CLOCK=1` gives it the one it has in play, and the menu runs at 60.)
 
+### Frame Rate 30, and frames held while no camera moves (2026-12-24)
+
+The 89 s walk at Frame Rate 30 ran at 79% of its speed, 23.7 pictures a second: worse than at 60. Three causes, all from the
+renderer's having been worked on at 60 since:
+
+- **The world was always drawn whole.** The size (`frame_size`) goes down only in frames in which the game marks its world's
+  end, and the marks were sent at 60 only: 40 ms of the chip's time a frame beside map 14's water. The end is marked at 30 as
+  well now (`game/frame_interp.c`; `KF4_VITA_END_AT_30=0`: not). `DynRes` also held a picture at 30 to the one vblank it has
+  at 60, and asked for the smallest size with nothing late; it has two there, and a size up is tried as at 60.
+- **Three buffers.** With one frame late, the screen a frame behind and the next held for its turn (`FlipPace`), all three of
+  the game's buffers were in use, and the DMA thread waited up to 33 ms for one in every other frame (`KF4_VITA_FLOW`). The
+  two for the pictures between are lent to the game's frames while no such pictures are made: at 30, in a rest, with a still
+  camera (`between_making`; `KF4_VITA_LEND=0`: not).
+- **Frames as they came.** They were held for their turn only in a rest of the pictures between. Now also after 8 frames that
+  wanted none: at 30, and at 60 while no camera moves (someone spoken to; `KF4_VITA_EVEN_STILL=0`: not). In the 530 s
+  session, 182 to 184 s, beside a shopkeeper: 12 pictures that stayed three vblanks before, 1 now.
+
+| the walk at 30 | before | now |
+| --- | --- | --- |
+| pictures a second | 23.7 | 30.0 |
+| the game's speed | 79% | 100% |
+| lines with a picture that stayed three vblanks or more, of 2630 | 930 | 3 |
+| the world's size | the smallest asked for, the whole drawn | whole |
+
 ### Dots and stripes in the walls, and pictures between at 16:9 (2026-12-14)
 
 - **Two layers of the same triangles.** Some surfaces of the maps are two layers: the second is the same triangles with

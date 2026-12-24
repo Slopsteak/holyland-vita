@@ -21,7 +21,7 @@ cmake --preset vita -B out/vita-counts -DKF4_BRANCH_COUNTS=ON > /dev/null
 cmake --build out/vita-counts -j "${JOBS:-4}" --target kf4.vpk > "$work/build.txt" 2>&1 || { tail -40 "$work/build.txt"; exit 1; }
 find out/vita-counts -name '*.gcda' -delete
 
-take() { # (the run's counts, added to those beside the objects)
+take() { # (the run's counts, added to those beside the objects; none: the run did not get to its end)
     curl -q -sS --fail "$ftp/$data/branch_counts.bin" -o "$work/$1.bin"
     curl -q -sS -Q "DELE $data/branch_counts.bin" -l "$ftp/" > /dev/null
     arm-vita-eabi-gcov-tool merge-stream "$work/$1.bin"
@@ -31,7 +31,7 @@ keep=
 for session in "$@"; do
     # (the pictures between always drawn: the counting makes the game slower, and they would rest)
     python3 tools/vita_session.py run "$session" --name counts $keep --extra="KF4_VITA_BETWEEN_ALWAYS=1" > "$work/run.txt" 2>&1 ||
-        { tail -5 "$work/run.txt"; exit 1; }
+        tail -2 "$work/run.txt" # (a session with no times to hold it against has no report: the counts are what is wanted)
     keep=--keep-app
     take "$session"
 done

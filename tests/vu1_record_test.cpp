@@ -215,7 +215,7 @@ static void check_fast_against_exact() {
             }
         }
         static const float edges[] = {1.0f, 4095.0f, 2048.0f};
-        std::vector<int32_t> q280(size_t(n) * 32), q700(size_t(n) * 16);
+        std::vector<int32_t> q280(size_t(n) * 20), q700(size_t(n) * 16);
         for (uint32_t i = 0; i < n; i++) {
             for (int j = 0; j < 4; j++) {
                 float f;
@@ -228,14 +228,14 @@ static void check_fast_against_exact() {
                 } else {
                     f = random_float();
                 }
-                q280[i * 32 + j] = int32_t(bits_of(f));
+                q280[i * 20 + j] = int32_t(bits_of(f));
                 // (0x700's places are integers, about the guard band's edges by the identity; now and then past the 24
                 // bits a float holds exactly)
                 q700[i * 16 + j] = identity && j == 3 ? 1
                                    : rng() % 32 == 0  ? int32_t(rng())
                                                       : int32_t(rng() % 4200) - 50 + (j == 2 ? -2048 : 0);
             }
-            q280[i * 32 + 11] = int32_t(rng() % 2); // (the matrix set: ST's w)
+            q280[i * 20 + 11] = int32_t(rng() % 2); // (the matrix set: ST's w)
         }
         RdBatch b{};
         b.count = n;

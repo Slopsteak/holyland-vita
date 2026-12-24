@@ -7738,8 +7738,9 @@ private:
         for (size_t bi = run.batch; bi < end; bi++) {
             const RdBatch &b = m.batches[bi];
             const uint32_t n = std::min<uint32_t>(b.count, 256);
-            const int32_t *v = m.vertices.data() + size_t(b.first) * 16;
-            for (uint32_t k = 0; k < n; k++, v += 16) {
+            for (uint32_t k = 0; k < n; k++) {
+                int32_t room[16];
+                const int32_t *v = m.vertices.words(size_t(b.first + k) * 16, 16, room);
                 EffectVertex &o = placed[k];
                 const float x = float(v[0]), y = float(v[1]), z = float(v[2]), w = float(v[3]);
                 for (int i = 0; i < 4; i++) {
@@ -8055,8 +8056,9 @@ private:
             counts_.meshes_refused += n > 64000;
             return g;
         }
-        for (uint32_t i = 0; i < n; i++) {
-            const int32_t *v = &m.vertices[size_t(i) * 16];
+        const int32_t *const words = m.vertices.all(mesh_words_);
+        for (uint32_t i = 0; i < n && !m.vertices.narrow; i++) {
+            const int32_t *v = words + size_t(i) * 16;
             for (int k = 0; k < 7; k++) {
                 if (v[k] < -32768 || v[k] > 32767) {
                     counts_.meshes_refused++;
@@ -8075,7 +8077,7 @@ private:
         g.vertices = out;
         g.indices = index;
         for (uint32_t i = 0; i < n; i++) {
-            const int32_t *v = &m.vertices[size_t(i) * 16];
+            const int32_t *v = words + size_t(i) * 16;
             int16_t pos[4] = {int16_t(v[0]), int16_t(v[1]), int16_t(v[2]), int16_t(v[3])};
             int16_t nrm[4] = {int16_t(v[4]), int16_t(v[5]), int16_t(v[6]), int16_t(v[11] & 15)};
             float st[2] = {float(v[8]), float(v[9])};
@@ -8108,7 +8110,7 @@ private:
             }
             Run &run = g.runs.back();
             for (uint32_t k = 0; k < b.count; k++) {
-                const int32_t *v = &m.vertices[size_t(b.first + k) * 16];
+                const int32_t *v = words + size_t(b.first + k) * 16;
                 run.add(0, float(v[0]), float(v[1]), float(v[2]));
                 run.add_w(float(v[3]));
                 const uint8_t a = mesh_alpha(v[15]);
@@ -8121,8 +8123,8 @@ private:
                     corner[k] = uint16_t(b.first + b.triangles[t + k]);
                 }
                 if (in_order) {
-                    std::sort(corner, corner + 3, [&m](uint16_t x, uint16_t y) {
-                        const int32_t *p = &m.vertices[size_t(x) * 16], *q = &m.vertices[size_t(y) * 16];
+                    std::sort(corner, corner + 3, [words](uint16_t x, uint16_t y) {
+                        const int32_t *p = words + size_t(x) * 16, *q = words + size_t(y) * 16;
                         return std::lexicographical_compare(p, p + 3, q, q + 3);
                     });
                 }
@@ -9160,8 +9162,9 @@ private:
                 auto box = ripple_boxes_.find(mesh->id);
                 if (box == ripple_boxes_.end()) {
                     float lo[3], hi[3];
+                    const int32_t *const words = mesh->vertices.all(mesh_words_);
                     for (uint32_t v = 0; v < n; v++) {
-                        const int32_t *q = &mesh->vertices[size_t(v) * 16];
+                        const int32_t *q = words + size_t(v) * 16;
                         for (int i = 0; i < 3; i++) {
                             lo[i] = v ? std::min(lo[i], float(q[i])) : float(q[i]);
                             hi[i] = v ? std::max(hi[i], float(q[i])) : float(q[i]);
@@ -9189,10 +9192,11 @@ private:
             // (each vertex's place once: its ADC is ripple_adc's, a place of its own or of the two before out of bounds)
             ripple_places_.resize(n);
             ripple_adc_.resize(n);
+            const int32_t *const words = mesh->vertices.all(mesh_words_);
             uint32_t window = 0;
             bool past = false;
             for (uint32_t v = 0; v < n; v++) {
-                const int32_t *q = &mesh->vertices[size_t(v) * 16];
+                const int32_t *q = words + size_t(v) * 16;
                 RipplePlace at = place(k, float(q[0]), float(q[1]), float(q[2]));
                 ripple_places_[v] = at;
                 const bool out = uint32_t(at.z) > 0xFFFF0u || ((at.x | at.y) & int32_t(0xFFFF0000u)) != 0;
@@ -9211,7 +9215,7 @@ private:
             front_.write_packed_tag(0x54);
             int32_t was[2][2] = {};
             for (uint32_t v = 0; v < n; v++) {
-                const int32_t *q = &mesh->vertices[size_t(v) * 16];
+                const int32_t *q = words + size_t(v) * 16;
                 RipplePlace at = ripple_places_[v];
                 if (!ripple_adc_[v] && v >= 2) {
                     // (a triangle kicked: on the screen when its box reaches the frame, 640 by 448 from 0x6C00, 0x7200)
@@ -9275,7 +9279,8 @@ private:
             for (const RdBatch &b : mesh->batches) {
                 front_.write_packed_tag((b.tag[0] >> 47) & 0x7FF);
                 for (uint32_t k = 0; k < b.count; k++) {
-                    const int32_t *v = &mesh->vertices[size_t(b.first + k) * 8];
+                    int32_t room[8];
+                    const int32_t *v = mesh->vertices.words(size_t(b.first + k) * 8, 8, room);
                     front_.write_packed_qword(0x1, uint32_t(v[0]) | uint64_t(uint32_t(v[1])) << 32,
                                               uint32_t(v[2]) | uint64_t(uint32_t(v[3])) << 32);
                     front_.write_packed_qword(0x5, uint32_t(v[4]) | uint64_t(uint32_t(v[5])) << 32,
@@ -9289,12 +9294,12 @@ private:
     // ---- The skinned models (program 0x280) ---------------------------------------------------------------
     // A batch's vertices as the chip reads them
     void skin_vertices(const RdMeshData &m, const RdBatch &b, float *out) {
-        const int32_t *first = &m.vertices[size_t(b.first) * 32];
+        const int32_t *first = m.vertices.all(mesh_words_) + size_t(b.first) * 20; // (floats: where they are, if not all 0)
         float colour0[4], colour1[4];
         memcpy(colour0, first + 12, 16);
-        memcpy(colour1, first + (b.count > 1 ? 32 : 0) + 12, 16);
+        memcpy(colour1, first + (b.count > 1 ? 20 : 0) + 12, 16);
         for (uint32_t k = 0; k < b.count; k++) {
-            const int32_t *v = first + size_t(k) * 32;
+            const int32_t *v = first + size_t(k) * 20;
             float f[16];
             memcpy(f, v, 64);
             float *o = out + size_t(k) * 16;
@@ -9333,7 +9338,7 @@ private:
             return it->second;
         }
         GpuMesh &g = meshes_[m.id];
-        uint32_t n = uint32_t(m.vertices.size() / 32), triangles = 0;
+        uint32_t n = uint32_t(m.vertices.size() / 20), triangles = 0;
         for (const RdBatch &b : m.batches) {
             triangles += uint32_t(b.triangles.size() / 3);
         }
@@ -9459,7 +9464,7 @@ private:
                 counts_.skin_lists_left++;
                 return;
             }
-            vertices += uint32_t(m.vertices.size() / 32);
+            vertices += uint32_t(m.vertices.size() / 20);
             for (const RdBatch &b : m.batches) {
                 indices += uint32_t(b.triangles.size()) * (b.sphere ? 2 : 1);
             }
@@ -9583,13 +9588,13 @@ private:
         uint32_t base = 0;
         for (const auto &mesh : l.meshes) {
             const RdMeshData &m = *mesh;
-            const uint32_t n = uint32_t(m.vertices.size() / 32);
+            const uint32_t n = uint32_t(m.vertices.size() / 20);
             copy.assign(size_t(n) * 16, 0.0f);
             for (const RdBatch &b : m.batches) {
                 skin_vertices(m, b, &copy[size_t(b.first) * 16]);
                 l.fogcol = l.fogcol || b.start != RD_PROGRAM_CONTINUE;
                 for (int pass = 0; pass < (b.sphere ? 2 : 1); pass++) {
-                    const std::vector<uint64_t> &ad = pass ? b.ad2 : b.ad;
+                    const RdArray<uint64_t> &ad = pass ? b.ad2 : b.ad;
                     for (size_t i = 0; i + 1 < ad.size(); i += 2) {
                         write(ad[i], ad[i + 1]);
                     }
@@ -10207,7 +10212,7 @@ private:
                         if (!pass && run.fogcol) {
                             front_.write(gs_reg::fogcol, d.fogcol);
                         }
-                        const std::vector<uint64_t> &ad = pass ? b.ad2 : b.ad;
+                        const RdArray<uint64_t> &ad = pass ? b.ad2 : b.ad;
                         for (size_t i = 0; i + 1 < ad.size(); i += 2) {
                             front_.write(uint32_t(ad[i]), ad[i + 1]);
                         }
@@ -10487,6 +10492,7 @@ private:
     std::unordered_map<uint64_t, Bound> by_content_; // textures by what their blocks hold (bind)
     bool reset_wanted_ = false;
     std::vector<std::shared_ptr<const RdMeshData>> fetched_;
+    std::vector<int32_t> mesh_words_; // (RdVertices::all: one mesh's at a time)
     std::vector<uint8_t> fifo_;
     size_t fifo_at_ = 0;
     // (the batch of primitives being gathered: its state, and its vertices in the scene's memory)

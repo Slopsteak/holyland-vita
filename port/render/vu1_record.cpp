@@ -386,7 +386,7 @@ bool vu1_kicks_280(const int32_t *q, const RdBatch &b, const Vu1Record280 &k, Vu
     p.n = b.count;
     bool clip[VU1_BATCH_MOST];
     // (the set: ST's w, as ILW loads it)
-    clip_all(clip, p.n, q, 32, false, any_huge(k.vertex[0], 32),
+    clip_all(clip, p.n, q, 20, false, any_huge(k.vertex[0], 32),
              [&](const int32_t *v) { return k.vertex[(uint32_t(v[11]) & 0xFFFF) != 0 ? 1 : 0]; });
     uint32_t count = 0;
     for (uint32_t i = 0; i < p.n; i++) {
@@ -415,7 +415,7 @@ Vu1Record vu1_record_700(const RdDraw &d, const RdCamera &cam) {
 }
 
 std::vector<uint64_t> vu1_ad_700(const RdBatch &b, const RdDraw &d) {
-    std::vector<uint64_t> out = b.ad;
+    std::vector<uint64_t> out(b.ad.begin(), b.ad.end());
     if (b.ad.size() < 4) {
         return out; // (TOP+0xA2 is not in the packet: not kicked)
     }

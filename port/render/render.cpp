@@ -12,6 +12,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 
 #include "render_internal.hpp"
@@ -78,7 +79,77 @@ uint32_t element(const uint8_t *bytes, uint32_t index, uint32_t vl, bool usn) {
 // vertex but the last two, which keep the data's. So the batch is stored as program 0x000 would draw it to
 // give the same: each vertex's colour qword 0 and its ST's z 4096 (ITOF12: exactly 1.0) but the last two's;
 // the draw's record has no lights and no fog, and the program 0x000 shader draws it.
-bool take_batch(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData &mesh, bool silhouette = false) {
+// What the parser has found of a block, before it is a mesh's (the game's thread only): the batches' arrays are numbers
+// of places in ads and triangles until finish
+struct MeshMaking {
+    std::vector<RdBatch> batches;
+    std::vector<int32_t> vertices;
+    std::vector<uint64_t> ads;
+    std::vector<uint8_t> triangles;
+    struct Places {
+        uint32_t ad, ad2, triangles;
+    };
+    std::vector<Places> places;
+    void begin() {
+        batches.clear();
+        vertices.clear();
+        ads.clear();
+        triangles.clear();
+        places.clear();
+    }
+    // the writes from `from` on, a batch's: those of the last batch when they are the same
+    uint32_t same_ads(uint32_t from, uint32_t before, uint32_t before_count) {
+        const uint32_t count = uint32_t(ads.size()) - from;
+        if (count == before_count && std::equal(ads.begin() + from, ads.end(), ads.begin() + before)) {
+            ads.resize(from);
+            return before;
+        }
+        return from;
+    }
+    void take(RdBatch &b, uint32_t ad, uint32_t ad2, uint32_t first_triangle) {
+        b.triangles.n = uint32_t(triangles.size()) - first_triangle;
+        places.push_back({ad, ad2, first_triangle});
+        batches.push_back(b);
+    }
+    // All of it into one piece of the mesh's
+    void finish(RdMeshData &mesh) const {
+        const bool narrow = std::all_of(vertices.begin(), vertices.end(), [](int32_t v) { return v == int16_t(v); });
+        const size_t batch_words = (batches.size() * sizeof(RdBatch) + 7) / 8;
+        const size_t vertex_words = (vertices.size() * (narrow ? 2 : 4) + 7) / 8;
+        const size_t words = batch_words + ads.size() + vertex_words + (triangles.size() + 7) / 8;
+        static_assert(std::is_trivially_copyable<RdBatch>::value && alignof(RdBatch) <= 8, "a batch is copied by its bytes");
+        mesh.store.reset(new uint64_t[words]);
+        mesh.store_bytes = uint32_t(words * 8);
+        RdBatch *const b = reinterpret_cast<RdBatch *>(mesh.store.get());
+        uint64_t *const ad = mesh.store.get() + batch_words;
+        uint64_t *const v = ad + ads.size();
+        uint8_t *const t = reinterpret_cast<uint8_t *>(v + vertex_words);
+        memcpy(static_cast<void *>(b), batches.data(), batches.size() * sizeof(RdBatch));
+        memcpy(ad, ads.data(), ads.size() * 8);
+        memcpy(t, triangles.data(), triangles.size());
+        for (size_t i = 0; i < batches.size(); i++) {
+            b[i].ad.at = ad + places[i].ad;
+            b[i].ad2.at = ad + places[i].ad2;
+            b[i].triangles.at = t + places[i].triangles;
+        }
+        mesh.batches = {b, uint32_t(batches.size())};
+        mesh.vertices = RdVertices();
+        mesh.vertices.n = uint32_t(vertices.size());
+        if (narrow) {
+            int16_t *out = reinterpret_cast<int16_t *>(v);
+            for (size_t i = 0; i < vertices.size(); i++) {
+                out[i] = int16_t(vertices[i]);
+            }
+            mesh.vertices.narrow = out;
+        } else {
+            memcpy(v, vertices.data(), vertices.size() * 4);
+            mesh.vertices.wide = reinterpret_cast<const int32_t *>(v);
+        }
+    }
+};
+MeshMaking making;
+
+bool take_batch(const VuModel &vu, uint32_t top, uint32_t start, bool silhouette = false) {
     if (silhouette && start != RD_PROGRAM_CONTINUE && start != 0x5A0) {
         why_refused = "an MSCAL of another program in a 0x5A0 block";
         return false;
@@ -126,6 +197,7 @@ bool take_batch(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData &mes
         why_refused = "a batch's A+D packet is not A+D";
         return false;
     }
+    const uint32_t ad_from = uint32_t(making.ads.size()), first_triangle = uint32_t(making.triangles.size());
     for (uint32_t i = 0; i < ad_n; i++) {
         uint32_t q = (ad + 1 + i) % VU_QWORDS;
         if (!vu.written[q]) {
@@ -134,11 +206,13 @@ bool take_batch(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData &mes
         }
         uint64_t w[2];
         memcpy(w, vu.mem[q], 16);
-        b.ad.push_back(w[1] & 0xFF);
-        b.ad.push_back(w[0]);
+        making.ads.push_back(w[1] & 0xFF);
+        making.ads.push_back(w[0]);
     }
+    b.ad.n = ad_n * 2;
+    const uint32_t ad_at = making.batches.empty() ? ad_from : making.same_ads(ad_from, making.places.back().ad, making.batches.back().ad.n);
     b.start = start;
-    b.first = uint32_t(mesh.vertices.size() / 16);
+    b.first = uint32_t(making.vertices.size() / 16);
     b.count = n;
     {
         uint32_t past = (top + 1 + 4 * n) % VU_QWORDS;
@@ -151,11 +225,11 @@ bool take_batch(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData &mes
         for (uint32_t q = 0; q < 4; q++) {
             const uint32_t *src = vu.mem[(top + 1 + 4 * k + q) % VU_QWORDS];
             for (int f = 0; f < 4; f++) {
-                mesh.vertices.push_back(int32_t(src[f]));
+                making.vertices.push_back(int32_t(src[f]));
             }
         }
         if (silhouette) {
-            int32_t *v = &mesh.vertices[mesh.vertices.size() - 16];
+            int32_t *v = &making.vertices[making.vertices.size() - 16];
             if (k + 2 < n) {
                 v[10] = 4096; // (ST's z 1.0)
             }
@@ -194,12 +268,12 @@ bool take_batch(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData &mes
             return false;
         }
         if (a >= 0 && !adc) {
-            b.triangles.push_back(uint8_t(a));
-            b.triangles.push_back(uint8_t(bb));
-            b.triangles.push_back(uint8_t(k));
+            making.triangles.push_back(uint8_t(a));
+            making.triangles.push_back(uint8_t(bb));
+            making.triangles.push_back(uint8_t(k));
         }
     }
-    mesh.batches.push_back(std::move(b));
+    making.take(b, ad_at, ad_at, first_triangle);
     return true;
 }
 
@@ -231,8 +305,9 @@ const char *strip_tag_280(const uint64_t tag[2], uint32_t n) {
     return nullptr;
 }
 
-// the A+D packet at address (a GIF tag, PACKED A+D, and its writes) into ad; why not, or nullptr
-const char *ad_packet_280(const VuModel &vu, uint32_t address, std::vector<uint64_t> &ad) {
+// the A+D packet at address (a GIF tag, PACKED A+D, and its writes) into making, their number
+// in ad and their place in at; why not, or nullptr
+const char *ad_packet_280(const VuModel &vu, uint32_t address, RdArray<uint64_t> &ad, uint32_t &at) {
     if (!vu.written[address % VU_QWORDS]) {
         return "a 0x280 batch's A+D packet is not the block's";
     }
@@ -242,6 +317,7 @@ const char *ad_packet_280(const VuModel &vu, uint32_t address, std::vector<uint6
     if (((tag[0] >> 58) & 3) != 0 || (tag[0] >> 60) != 1 || (tag[1] & 0xF) != 0xE || n > 16) {
         return "a 0x280 batch's A+D packet is not A+D";
     }
+    at = uint32_t(making.ads.size());
     for (uint32_t i = 0; i < n; i++) {
         uint32_t q = (address + 1 + i) % VU_QWORDS;
         if (!vu.written[q]) {
@@ -249,16 +325,17 @@ const char *ad_packet_280(const VuModel &vu, uint32_t address, std::vector<uint6
         }
         uint64_t w[2];
         memcpy(w, vu.mem[q], 16);
-        ad.push_back(w[1] & 0xFF);
-        ad.push_back(w[0]);
+        making.ads.push_back(w[1] & 0xFF);
+        making.ads.push_back(w[0]);
     }
+    ad.n = n * 2;
     return nullptr;
 }
 
 // The batch at top (a VU1 run of program 0x280), into mesh: its vertices eight qwords each, the four VU1
 // memory has, then (k, its set for the point lights, what its XYZF2's w is ORed with, n) and three
 // qwords of 0. (The point lights take vertex 0's set from the tag's w: vu1_hle_280.c, light_set.)
-bool take_batch_280(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData &mesh) {
+bool take_batch_280(const VuModel &vu, uint32_t top, uint32_t start) {
     if (start != RD_PROGRAM_CONTINUE && start != 0x280) {
         why_refused = "an MSCAL of another program in a 0x280 block";
         return false;
@@ -284,7 +361,9 @@ bool take_batch_280(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData 
             return false;
         }
     }
-    if (const char *why = ad_packet_280(vu, top + 0xA0, b.ad)) {
+    uint32_t ad_at = 0, ad2_at = 0;
+    const uint32_t first_triangle = uint32_t(making.triangles.size());
+    if (const char *why = ad_packet_280(vu, top + 0xA0, b.ad, ad_at)) {
         why_refused = why;
         return false;
     }
@@ -304,13 +383,13 @@ bool take_batch_280(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData 
             why_refused = "a 0x280 batch whose second pass is another kind of primitive";
             return false;
         }
-        if (const char *why = ad_packet_280(vu, top + 0xA3, b.ad2)) {
+        if (const char *why = ad_packet_280(vu, top + 0xA3, b.ad2, ad2_at)) {
             why_refused = why;
             return false;
         }
     }
     b.start = start;
-    b.first = uint32_t(mesh.vertices.size() / 32);
+    b.first = uint32_t(making.vertices.size() / 20);
     b.count = n;
     b.alpha_lo = 0; // (the alpha is the draw's colour scale and bias's: not known here)
     b.alpha_hi = 255;
@@ -319,16 +398,15 @@ bool take_batch_280(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData 
         for (uint32_t q = 0; q < 4; q++) {
             const uint32_t *src = vu.mem[(top + 2 + 4 * k + q) % VU_QWORDS];
             for (int f = 0; f < 4; f++) {
-                mesh.vertices.push_back(int32_t(src[f]));
+                making.vertices.push_back(int32_t(src[f]));
             }
         }
         uint16_t set = uint16_t(vu.mem[(top + 4 + 4 * k) % VU_QWORDS][3]);
         uint16_t nw = uint16_t(vu.mem[(top + 3 + 4 * k) % VU_QWORDS][3]);
-        mesh.vertices.push_back(int32_t(k));
-        mesh.vertices.push_back(k == 0 ? tag_w != 0 : set != 0);
-        mesh.vertices.push_back(k == n - 1 ? 0 : nw);
-        mesh.vertices.push_back(int32_t(n));
-        mesh.vertices.insert(mesh.vertices.end(), 12, 0);
+        making.vertices.push_back(int32_t(k));
+        making.vertices.push_back(k == 0 ? tag_w != 0 : set != 0);
+        making.vertices.push_back(k == n - 1 ? 0 : nw);
+        making.vertices.push_back(int32_t(n));
     }
     // the triangles, as take_batch's (the last vertex's normal w is not ORed in: its ADC never the data's)
     uint32_t type = uint32_t(b.tag[0] >> 47) & 7;
@@ -337,11 +415,11 @@ bool take_batch_280(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData 
         if (adc || (type == 3 && k % 3 != 2)) {
             continue;
         }
-        b.triangles.push_back(uint8_t(type == 5 ? 0 : k - 2));
-        b.triangles.push_back(uint8_t(k - 1));
-        b.triangles.push_back(uint8_t(k));
+        making.triangles.push_back(uint8_t(type == 5 ? 0 : k - 2));
+        making.triangles.push_back(uint8_t(k - 1));
+        making.triangles.push_back(uint8_t(k));
     }
-    mesh.batches.push_back(std::move(b));
+    making.take(b, ad_at, ad2_at, first_triangle);
     return true;
 }
 
@@ -351,7 +429,7 @@ bool take_batch_280(const VuModel &vu, uint32_t top, uint32_t start, RdMeshData 
 // vertices as the packet has them (eight words: RGBAQ's qword, XYZ2's; the ADC bit is XYZ2's bit 111,
 // word 7 bit 15), the triangles the GS makes of them (a kick with ADC makes none), and the alpha range.
 // The renderer writes them as the GIF would.
-bool parse_gs_strip(const uint8_t *bytes, uint32_t qwords, RdMeshData &mesh) {
+bool parse_gs_strip(const uint8_t *bytes, uint32_t qwords) {
     if (qwords < 1) {
         why_refused = "a strip without its GIF tag";
         return false;
@@ -372,29 +450,29 @@ bool parse_gs_strip(const uint8_t *bytes, uint32_t qwords, RdMeshData &mesh) {
     b.tag[0] = tag[0];
     b.tag[1] = tag[1];
     b.start = RD_PROGRAM_CONTINUE;
-    b.first = uint32_t(mesh.vertices.size() / 8);
+    b.first = 0;
     b.count = nloop;
     b.alpha_lo = 255;
     b.alpha_hi = 0;
     const int32_t *v = reinterpret_cast<const int32_t *>(bytes + 16);
-    mesh.vertices.insert(mesh.vertices.end(), v, v + size_t(nloop) * 8);
+    making.vertices.insert(making.vertices.end(), v, v + size_t(nloop) * 8);
     for (uint32_t k = 0; k < nloop; k++) {
         uint32_t a = uint32_t(v[k * 8 + 3]) & 0xFF; // (PACKED RGBAQ: the GS takes the low 8 bits)
         b.alpha_lo = std::min(b.alpha_lo, a);
         b.alpha_hi = std::max(b.alpha_hi, a);
         if (k >= 2 && !(uint32_t(v[k * 8 + 7]) & 0x8000)) {
-            b.triangles.push_back(uint8_t(k - 2));
-            b.triangles.push_back(uint8_t(k - 1));
-            b.triangles.push_back(uint8_t(k));
+            making.triangles.push_back(uint8_t(k - 2));
+            making.triangles.push_back(uint8_t(k - 1));
+            making.triangles.push_back(uint8_t(k));
         }
     }
-    mesh.batches.push_back(std::move(b));
+    making.take(b, 0, 0, 0);
     return true;
 }
 
-bool parse_block(const uint8_t *bytes, uint32_t qwords, RdMeshData &mesh, RdVertexFormat fmt = RD_VF_PACKED16) {
+bool parse_blocks_batches(const uint8_t *bytes, uint32_t qwords, RdVertexFormat fmt) {
     if (fmt == RD_VF_GS_STRIP) {
-        return parse_gs_strip(bytes, qwords, mesh);
+        return parse_gs_strip(bytes, qwords);
     }
     static VuModel vu; // (the game's thread only)
     memset(vu.written, 0, sizeof(vu.written));
@@ -494,8 +572,8 @@ bool parse_block(const uint8_t *bytes, uint32_t qwords, RdMeshData &mesh, RdVert
         case 0x15: // MSCALF
         case 0x17: { // MSCNT
             uint32_t start = cmd == 0x17 ? RD_PROGRAM_CONTINUE : imm;
-            if (!(fmt == RD_VF_FLOAT_SKIN ? take_batch_280(vu, tops, start, mesh)
-                                          : take_batch(vu, tops, start, mesh, fmt == RD_VF_SILHOUETTE))) {
+            if (!(fmt == RD_VF_FLOAT_SKIN ? take_batch_280(vu, tops, start)
+                                          : take_batch(vu, tops, start, fmt == RD_VF_SILHOUETTE))) {
                 return false;
             }
             // (VIF1 flips TOPS at each run; what the block writes next goes to the other buffer)
@@ -522,10 +600,19 @@ bool parse_block(const uint8_t *bytes, uint32_t qwords, RdMeshData &mesh, RdVert
             return false;
         }
     }
-    if (mesh.batches.empty()) {
+    if (making.batches.empty()) {
         why_refused = "no MSCAL or MSCNT";
         return false;
     }
+    return true;
+}
+
+bool parse_block(const uint8_t *bytes, uint32_t qwords, RdMeshData &mesh, RdVertexFormat fmt = RD_VF_PACKED16) {
+    making.begin();
+    if (!parse_blocks_batches(bytes, qwords, fmt)) {
+        return false;
+    }
+    making.finish(mesh);
     return true;
 }
 
@@ -795,7 +882,9 @@ void dump_mesh(const RdMeshData &m) {
         }
         fprintf(f, "\nV");
         for (uint32_t k = 0; k < b.count; k++) {
-            const int32_t *v = &m.vertices[size_t(b.first + k) * rd_vertex_words(m.format)];
+            int32_t room[32];
+            const uint32_t words = rd_vertex_words(m.format);
+            const int32_t *v = m.vertices.words(size_t(b.first + k) * words, words, room);
             fprintf(f, " %d %d %d %d %d", v[0], v[1], v[2], v[3], v[m.format == RD_VF_GS_STRIP ? 3 : 15]);
         }
         fprintf(f, "\nT");
@@ -974,7 +1063,14 @@ static RdMesh mesh_from_block(const uint8_t *bytes, uint32_t qwords, uint32_t ke
         }
         return 0;
     }
-    mesh->block.assign(bytes, bytes + size_t(qwords) * 16);
+#ifdef __vita__
+    static const bool keep_block = getenv("KF4_GS_CAPTURE") != nullptr;
+#else
+    const bool keep_block = true;
+#endif
+    if (keep_block) {
+        mesh->block.assign(bytes, bytes + size_t(qwords) * 16);
+    }
     mesh->format = uint32_t(fmt);
     mesh->id = next_id++;
     if (next_id == 0) {
@@ -1203,7 +1299,12 @@ bool rd_batch_280_from_vu(const uint32_t (*mem)[4], uint32_t top, uint32_t start
     memcpy(vu.mem, mem, sizeof(vu.mem));
     memset(vu.written, 1, sizeof(vu.written));
     mesh.format = RD_VF_FLOAT_SKIN;
-    return take_batch_280(vu, top % VU_QWORDS, start, mesh);
+    making.begin();
+    const bool taken = take_batch_280(vu, top % VU_QWORDS, start);
+    if (taken) {
+        making.finish(mesh);
+    }
+    return taken;
 }
 
 bool rd_batch_from_vu(const uint32_t (*mem)[4], uint32_t top, uint32_t start, RdMeshData &mesh) {
@@ -1212,7 +1313,12 @@ bool rd_batch_from_vu(const uint32_t (*mem)[4], uint32_t top, uint32_t start, Rd
     memset(vu.written, 1, sizeof(vu.written));
     memset(vu.ever, 1, sizeof(vu.ever));
     mesh.format = RD_VF_PACKED16;
-    return take_batch(vu, top % VU_QWORDS, start, mesh);
+    making.begin();
+    const bool taken = take_batch(vu, top % VU_QWORDS, start);
+    if (taken) {
+        making.finish(mesh);
+    }
+    return taken;
 }
 
 bool rd_batch_5a0_from_vu(const uint32_t (*mem)[4], uint32_t top, uint32_t start, RdMeshData &mesh) {
@@ -1221,7 +1327,12 @@ bool rd_batch_5a0_from_vu(const uint32_t (*mem)[4], uint32_t top, uint32_t start
     memset(vu.written, 1, sizeof(vu.written));
     memset(vu.ever, 1, sizeof(vu.ever));
     mesh.format = RD_VF_SILHOUETTE;
-    return take_batch(vu, top % VU_QWORDS, start, mesh, true);
+    making.begin();
+    const bool taken = take_batch(vu, top % VU_QWORDS, start, true);
+    if (taken) {
+        making.finish(mesh);
+    }
+    return taken;
 }
 
 extern "C" int rd_mesh_runs_program(RdMesh mesh, uint32_t program) {
@@ -1331,10 +1442,7 @@ extern "C" uint64_t rd_begin_frame(void) {
         rd_stats.meshes_held = by_id.size();
         uint64_t bytes = 0;
         for (const auto &m : by_id) {
-            bytes += m.second->vertices.capacity() * sizeof(int32_t) + m.second->block.capacity() + sizeof(RdMeshData);
-            for (const RdBatch &b : m.second->batches) {
-                bytes += sizeof(RdBatch) + b.ad.capacity() * sizeof(b.ad[0]);
-            }
+            bytes += m.second->store_bytes + m.second->block.capacity() + sizeof(RdMeshData);
         }
         rd_stats.mesh_bytes = bytes;
     }

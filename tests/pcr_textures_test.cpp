@@ -24,7 +24,7 @@
 //
 // Built twice: as it is, and with no NEON (pcr_textures_plain_test), for the plain C beside it.
 //
-// pcr_textures_test [seed...]: the seeds to run (by default 1-6).
+// pcr_textures_test [seed...]: the seeds to run (by default 1-6, and some that failed once: main).
 #include "block_owners.h"
 #include "pcr_textures.h"
 #include "straight_texels.h"
@@ -1522,6 +1522,12 @@ struct OwnedStore {
     }
 };
 
+// What by place is for, over all the seeds: most keys met before, fewer blocks written. (One run alone may have more
+// keys new than kept, or as many blocks written as by block)
+struct OwnersTotal {
+    uint64_t keys_kept = 0, keys_new = 0, blocks_by_place = 0, blocks_by_block = 0;
+} owners_total;
+
 bool block_owners_same(uint64_t seed, bool everything_uploaded) {
     Rng rng{seed * 15485863 + 7};
     constexpr uint32_t FIRST = 100 * 32, PAGES = 40; // (the memory they are all in)
@@ -1688,7 +1694,10 @@ bool block_owners_same(uint64_t seed, bool everything_uploaded) {
                     ok = expect_true(to_block.try_emplace({tex0, colours, sa}, sb).first->second == sb &&
                                          to_place.try_emplace({tex0, colours, sb}, sa).first->second == sa,
                                      "block_owners: two signatures by place for one by block, or one for two") && ok;
-                    ok = expect_true(a == b, "block_owners: other texels by place than by block") && ok;
+                    // (with rectangles let go, an upload there already is given to the store once more by place: that has it
+                    // again after a copy as below, by block it stays drawn over)
+                    ok = expect_true(a == b || (a.first && !b.first && tidied && !everything_uploaded),
+                                     "block_owners: other texels by place than by block") && ok;
                     uint64_t sd = 0;
                     const auto &d = colours ? direct.palette(tex0, sd) : direct.texture(tex0, sd);
                     ok = expect_true(sd == sa || tidied, "block_owners: another signature with the textures read straight") && ok;
@@ -1771,8 +1780,12 @@ bool block_owners_same(uint64_t seed, bool everything_uploaded) {
     const pcr::BlockOwners::Counts &c = place.owners.counts();
     ok = expect_true(c.lost == 0 && block.owners.counts().lost == 0, "block_owners: an upload's bytes gone") && ok;
     ok = expect_true(same > 0 && same < uploads && copies > 0 && unnamed > 0 && forgotten > 0 && place.met_again > place.resolved &&
-                         c.keys_kept > c.keys_new && c.never_settled > 0 && blocks_by_place < blocks_by_block && tidied,
+                         c.keys_kept > 0 && c.keys_new > 0 && c.never_settled > 0 && blocks_by_place <= blocks_by_block && tidied,
                      "block_owners: a run that did not meet everything") && ok;
+    owners_total.keys_kept += c.keys_kept;
+    owners_total.keys_new += c.keys_new;
+    owners_total.blocks_by_place += blocks_by_place;
+    owners_total.blocks_by_block += blocks_by_block;
     ok = expect_true(place.resolved == block.resolved, "block_owners: more textures resolved by place than by block") && ok;
     if (!ok || getenv("KF4_TEST_TALLY")) {
         printf("seed %llu: block owners: %llu uploads (%llu the same), %llu copies (%llu the same), %llu with no name; %llu textures "
@@ -2017,8 +2030,16 @@ bool straight_from_uploads(uint64_t seed) {
     constexpr uint32_t FIRST = 200 * 32, PAGES = 24;
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> read; // (the textures read, by format and by whether the last upload was cut)
     uint64_t refused = 0, palettes = 0, palettes_refused = 0;
+    const auto met = [&] {
+        bool all = refused > 0 && palettes > 0 && palettes_refused > 0;
+        for (const uint32_t psm : {GSN_PSMT8, GSN_PSMT4, GSN_PSMCT32, GSN_PSMCT24}) {
+            all = all && read[{psm, 0}] > 0 && (psm == GSN_PSMCT24 || read[{psm, 1}] > 0);
+        }
+        return all;
+    };
     whole(FIRST, 2, GSN_PSMCT32, 0, 0, 128, 32 * PAGES / 2);
-    for (int n = 0; n < 600 && ok; n++) {
+    // (longer where something was not met yet: 5 seeds of 4000 had no 32 bits read after a cut upload in 600)
+    for (int n = 0; (n < 600 || (n < 6000 && !met())) && ok; n++) {
         static const uint32_t sent[] = {GSN_PSMCT32, GSN_PSMCT32, GSN_PSMCT32, GSN_PSMT8, GSN_PSMT8, GSN_PSMT4, GSN_PSMT4,
                                         GSN_PSMCT24, GSN_PSMCT24, GSN_PSMCT16, GSN_PSMCT16S, GSN_PSMT8H, GSN_PSMT4HL};
         const uint32_t psm = rng.one_in(12) ? uint32_t(GSN_PSMT4HH) : sent[rng.below(uint32_t(std::size(sent)))];
@@ -2089,11 +2110,7 @@ bool straight_from_uploads(uint64_t seed) {
             ok = expect_true(c.from_uploads && c.rgba == s.gs.clut_colours(tex0, texa), "straight: a palette's colours") && ok;
         }
     }
-    bool met = refused > 0 && palettes > 0 && palettes_refused > 0;
-    for (const uint32_t psm : {GSN_PSMT8, GSN_PSMT4, GSN_PSMCT32, GSN_PSMCT24}) {
-        met = met && read[{psm, 0}] > 0 && (psm == GSN_PSMCT24 || read[{psm, 1}] > 0);
-    }
-    ok = expect_true(met, "straight: a run that did not meet everything") && ok;
+    ok = expect_true(met(), "straight: a run that did not meet everything") && ok;
     if (!ok || getenv("KF4_TEST_TALLY")) {
         printf("seed %llu: straight: %u+%u in 8 bits, %u+%u in 4, %u+%u in 32, %u+%u in 24 (after a whole upload + a cut one), "
                "%llu refused; %llu palettes, %llu refused\n",
@@ -2110,7 +2127,9 @@ int main(int argc, char **argv) {
         seeds.push_back(strtoull(argv[i], nullptr, 0));
     }
     if (seeds.empty()) {
-        seeds = {1, 2, 3, 4, 5, 6};
+        // (98: a place in the memory taken for another, 11e2d3a0; the others the test's own: 144 more keys new than kept,
+        // 5431 as many blocks written by place, 521 no 32 bits after a cut upload, 1420 an upload the store had by place only)
+        seeds = {1, 2, 3, 4, 5, 6, 98, 144, 521, 1420, 5431};
     }
     bool ok = colour_texels_rules();
     ok = cached_draw_invalidation() && ok;
@@ -2134,6 +2153,10 @@ int main(int argc, char **argv) {
         ok = block_owners_same(seed, true) && ok;
         ok = block_owners_same(seed, false) && ok;
         ok = straight_from_uploads(seed) && ok;
+    }
+    if (argc < 2) {
+        ok = expect_true(owners_total.keys_kept > owners_total.keys_new && owners_total.blocks_by_place < owners_total.blocks_by_block,
+                         "block_owners: by place no less to do than by block") && ok;
     }
     printf("pcr_textures_test: %s\n", ok ? "ok" : "FAILED");
     return ok ? 0 : 1;

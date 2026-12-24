@@ -17,6 +17,7 @@
      RD_VF_SILHOUETTE: the parser's 0x5A0 batches, render.cpp) with the part's matrix (the model's by the
      part's) and the fixed block's values by value; the renderer draws it with the program 0x000 shader
      (pcr_nd000.vert), the lights and the fog taken out, as VU1's program 0x5A0 would.
+   A shadow wholly out of the camera's view queues nothing (out_of_view).
    Model_DrawPosed queues no GS registers of its own, so neither does this: ALPHA_2 and the rest stay the
    caller's, in the chain where they were.
 
@@ -27,13 +28,14 @@
 #include "map/map.h"
 #include "entity/entity.h"
 #include "gfx/gs.h"
+#include "nd_products.h"
+#include "nd_skinned.h"
 #include "port/render.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-void Matrix_Multiply(void *dst, void *matrix, void *src);
 void ModelMatrix_BuildDrawMatrices(ModelInstance *, sptr, sptr, void *, void *);
 void Model_DrawPosed(ModelInstance *model);
 void Packet_BeginGsRegisters(void);
@@ -77,12 +79,51 @@ static int declined(ModelInstance *model, const char *why) {
     return 0;
 }
 
+/* No part of the shadow can be in the view (as NativeDraw_SkinnedOutOfView for the creature itself: the renderer would
+   leave each of its draws out). meshes: every part's, one part after another. Program 0x5A0 kicks no register but
+   FOGCOL, the map's, as every model after it does for itself; a room with no creature has no shadow either. */
+static int out_of_view(ModelInstance *model, const RdMesh *meshes) {
+    static u8 seen[64]; /* (nd_entities.c's: the part last found in view, looked at first) */
+    NdView views[2];
+    float box[2][6];
+    float w;
+    u32 place = (u32)EE_WORD(model) * 2654435761u >> 26;
+    int count = NativeDraw_Views(views, model->model_matrix, 0, 3);
+    int turn;
+    int i;
+
+    if (count == 0) {
+        return 0;
+    }
+    /* (the part seen last, then all) */
+    for (turn = 0; turn < 2; turn++) {
+        ModelPart *part = model->parts;
+        u32 used = 0;
+
+        for (i = 0; i < model->part_count; i++, part++) {
+            const RdMesh *these = meshes + used;
+
+            used += part->data_count;
+            if ((MODEL_PART_FLAG_WORD(part) & MODEL_PART_BIT40) || part->data_count == 0 || (turn == 0 && i != seen[place])) {
+                continue;
+            }
+            if (rd_skin_box_get(these, part->data_count, box, &w) != 1 ||
+                !NativeDraw_BoxUnseen(views, count, part->matrix, box[0], w)) {
+                seen[place] = (u8)i;
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 /* model->draw_parts(model) for a shadow (Entity_DrawPoolModels), natively: 1 if drawn (or nothing to draw), 0
    if the caller is to draw it the PS2 way (its draw_parts is not Model_DrawPosed, or a block the core cannot
    draw); owner: the entity's own model, the draws' identity. */
 int NativeDraw_Shadow(ModelInstance *model, const void *owner) {
     static RdMesh meshes[ND_MODEL_MESHES];
     static RdMesh scratch[ND_MAX_MESHES];
+    f32 products[ND_PRODUCTS][16] __attribute__((aligned(16)));
     f32 (*matrix_a)[4] = MODEL_DRAW_MATRIX_A;
     f32 (*matrix_b)[4] = MODEL_DRAW_MATRIX_B;
     ModelPart *part;
@@ -111,6 +152,9 @@ int NativeDraw_Shadow(ModelInstance *model, const void *owner) {
         }
         used += part->data_count;
     }
+    if (kept && out_of_view(model, meshes)) {
+        return 1;
+    }
     ModelMatrix_BuildDrawMatrices(model, model->light_block, model->light_block + 0x40, matrix_a, matrix_b);
     NativeDraw_QueueFixedBlock(model, matrix_a, matrix_b);
     ee_word_try(owner, &id);
@@ -133,7 +177,7 @@ int NativeDraw_Shadow(ModelInstance *model, const void *owner) {
     part = model->parts;
     used = 0;
     for (i = 0; i < model->part_count; i++, part++) {
-        f32 matrix[4][4] __attribute__((aligned(16)));
+        const f32 *matrix = NativeDraw_PartProduct(products, model, i);
         RdMesh *these = kept ? meshes + used : scratch;
         u64 value;
 
@@ -144,7 +188,6 @@ int NativeDraw_Shadow(ModelInstance *model, const void *owner) {
         if (!kept) {
             part_meshes(part, scratch); /* (found again in the cache) */
         }
-        Matrix_Multiply(matrix, model->model_matrix, part);
         memcpy(d.model, matrix, sizeof(d.model));
         d.id[1] = (u32)i;
         value = rd_draw(&d, these, part->data_count);

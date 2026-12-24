@@ -691,8 +691,8 @@ the textures sent again (0.6) and the skinned models' walk (0.4).
   game's thread tests every drawn part's box, by the part's matrix and its parent's, against the camera's matrix and
   that window (2 pixels and 2% more), and leaves the creature out when all are outside. Any part with no box yet, or
   no window yet, and it is drawn. In the main camera with pictures between it must be outside the frame before's
-  camera too (they move the frame's vertices toward it). `KF4_SKIN_SKIP`: 0 off, 1 the mirror only, 2 both (the
-  default).
+  camera too (they move the frame's vertices toward it). `KF4_SKIN_SKIP`: 0 off, 1 the mirror only, 2 both, 3 (the
+  default) the shadows too ("Fewer matrix products").
 - **The water looked down at.** Looking down at the water at one's feet, every triangle of the water near the eye has a
   point past the GS's range and is not drawn (as on the PS2), and now and then none of those in the frame is: both of
   `water_unseen`'s rules then said the water was not seen, and after 3 frames the mirrored world was left out, to come
@@ -1030,6 +1030,59 @@ paths, the packets and VU1's memory. How much of this shows on a Vita is not mea
 
 Left: `rd_draw` writes a record of 624 bytes for each of 370 draws into a ring of 8 frames, always out of the cache
 (9,300 lines a frame: the largest single thing now); the register packets (2,900 registers a frame in 760 lists, 0.6 ms).
+
+### Fewer matrix products (2026-12-24)
+
+In a nest of a dozen creatures (map 43 place 1, map 36 place 1) the game's thread was at 23 to 31 ms of a game frame's 33,
+and the matrices of the creatures were the most of it: `Matrix_Multiply` 2.2 ms a game frame at map 43, the turns that make
+a part's matrix (`rotate`, `turn_by_zero`, `ecossin`, `sceVu0CopyMatrix` ...) 2.4, the poses 0.8, the tests for being out
+of view 0.9. Loading and storing the products' values another way gained nothing. So there are fewer of them:
+
+Calls a game frame before and now (100 game frames stood through, counted on a computer with one camera's test):
+
+| | map 43 place 1 | map 36 place 1 | map 0 |
+|---|---|---|---|
+| products of two matrices (`Matrix_Multiply`, `multiply_by_parent`) | 3093 to 46 | 3012 to 85 | 1331 to 60 |
+| in their place, products of 36 multiplications for 64 | about 790 | about 860 | about 900 |
+| turns of a matrix (`rotate`) | 4046 to 120 | 3893 to 168 | 3049 to 311 |
+| in their place, matrices made in one go | 1309 | 1242 | 914 |
+| angles whose cosine and sine are worked out | 1457 to 1612 | 1390 to 1733 | 859 to 1357 |
+| copies of a matrix (`sceVu0CopyMatrix`) | 1678 to 343 | 1602 to 309 | 1365 to 446 |
+| curves (`Vector_Hermite`) | 1049 to 108 | 1506 to 0 | 463 to 9 |
+| in their place, poses in one go (two curves each) | 470 | 753 | 227 |
+| boxes held against the view, now the shadows' too | 922 to 1419 | 688 to 1467 | 188 to 263 |
+| lists of GS registers opened | 655 to 167 | 982 to 229 | 667 to 574 |
+
+The angles are more since a part that turns about any of x and z has all three taken; on the Vita that is one run of
+instructions for the three.
+
+- **A part's matrix in one go** (`port_part_matrix`, port/math/model_maths.c). `ModelMatrix_BuildPartLocal` made it by three
+  turns, each a copy and two rows' products, most of them with zeros. It is now written out: the three cosines and sines
+  together, then the 21 products that are not with a zero. A part turned about y alone, or not at all, takes 4 or none;
+  the last 256 angles' cosines and sines are kept, as the things of a map stand at the same ones. `ModelMatrix_Build` the
+  same for a model's.
+- **Products of matrices that turn, scale and move** (`port_affine_products`): the last column is 0, 0, 0, 1, so 36 of the
+  64 multiplications are left, and a model's parts are done together, the operands looked at once for all.
+- **A pose in one go** (`port_pose`): the curve's four weights once for a part's turn and place, not twice, and no
+  division for an angle within pi.
+- **Out of view** (`NativeDraw_BoxUnseen`, game/native_draw/nd_entities.c): the edges of the view are taken into the
+  model's space once and each part's box is held against the edge the last one was outside of. It took two matrix
+  products a box. The part last found in view is looked at first, and both cameras' views in one pass, so that a part's
+  meshes and box are found once.
+- **Shadows out of view are not sent** (`NativeDraw_Shadow`), by the same test: the renderer threw them away, after the
+  game had made and sent a draw for each part. It tells their boxes as it does the creatures' (`tell_box`).
+  `KF4_SKIN_SKIP=2`: they are sent.
+- A model's meshes are found once for the check that it can be drawn and the draws, not twice.
+
+The bits are the same. What is done in one go is checked against the operands' sizes first (an angle within pi, no value
+of 2^62 or more, a last column of 0, 0, 0, 1) and else done the long way, which `KF4_MODEL_MATHS=0` takes always.
+`model_maths_test` holds each against the calls it stands for, over 5.7 million random and awkward cases, here and as ARM
+code. A build with `-DKF4_MATRIX_CHECK=ON` does the long way too while the game plays, compares, and ends the program at the
+first bit that differs; it also makes nonsense of what the long way would have left in VU0's registers (vf1 to vf4, vf16,
+vf22 to vf25, ACC) and the scratchpad, to show that nothing reads it. `KF4_ND_HASH=FILE` (not on a Vita) writes hashes for each
+frame of all that the native draws hand over, and `KF4_ND_BOXES=1` gives the out-of-view tests the boxes with nothing
+drawn: the files of a build before and after are the same, but for the shadows left out, and so are the 32-bit ARM build's
+and a 64-bit one's. The Vita's time for any of it is not measured yet.
 
 ### Pictures between the game's frames (2026-12-14)
 
@@ -2370,6 +2423,9 @@ as `NAME=value` options of `vita_run.sh`:
 - `KF4_VITA_GS_LOG=N`, `KF4_VITA_GS_LOG2=N`, `KF4_VITA_GS_LOG_COPIES=N`: from scene N, the primitives' batches; the
   uploads and the textures the store was asked for; the copies inside the GS's memory.
 - `KF4_ND_LISTS=0`: every block of a model part looked up at every call (the parts' lists off).
+- `KF4_MODEL_MATHS=0` (any host): the models' matrices and poses the long way ("Fewer matrix products").
+  `KF4_ND_HASH=FILE`, `KF4_ND_BOXES=1` (not on a Vita, `--headless --native-draw on`): the native draws' hashes, and the
+  creatures out of view left out.
 - `KF4_PACKET_CHECK=1` (any host): the packet buffer looked at whole after each clear. `KF4_ND_VU1_STATE=1`: native
   draws send VU1 what the near cut reads ("What the game's thread touches").
 - `KF4_VITA_GS_CULL=0`: meshes out of view drawn too ("Out of view").

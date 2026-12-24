@@ -17,6 +17,8 @@
 #include "map/map.h"
 #include "entity/entity.h"
 #include "gfx/gs.h"
+#include "nd_products.h"
+#include "port/model_maths.h"
 #include "port/render.h"
 
 #include <stdio.h>
@@ -40,6 +42,9 @@ extern f32 view_screen_matrix[16];
    more blocks the PS2 way without a word, the lava and most big floors among them: the stats' "refused"
    counts blocks that do not parse, not this.) */
 #define ND_MAX_MESHES 2048
+/* the meshes of all a model's parts, kept from the check that every block parses to the draws; a model of more blocks
+   has its parts' meshes found again part by part (as nd_shadows.c) */
+#define ND_MODEL_MESHES 8192
 
 /* (nd_water.c: a wave record's meshes and offsets, the wave UVs on the GPU, P6-2) */
 const u32 *NativeDraw_WaveOffsets(const ModelInstance *model, const MapDrawRecord *record);
@@ -202,6 +207,17 @@ static void queue_fixed_block(ModelInstance *model, const void *matrix_a, const 
     Packet_AppendToChain(packet_start, packet);
 }
 
+void NativeDraw_PartProducts(f32 (*out)[16], void *m, ModelPart *parts, int count) {
+    int i;
+
+    if (port_affine_products(out[0], sizeof(out[0]), m, (const f32 *)parts->matrix, sizeof(ModelPart), count)) {
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        Matrix_Multiply(out[i], m, parts + i);
+    }
+}
+
 /* The two ways model/model.c queues a posed model's parts that are drawn natively so far:
    Model_DrawPosed (the map records' draw_parts, map objects ...) and Model_DrawPosedDepthByPart (items,
    gold: parts scaled to nothing left out, each part's ZBUF and TEST queued before it). */
@@ -213,13 +229,17 @@ enum { FORM_POSED, FORM_DEPTH_BY_PART };
    queued: the caller draws it the PS2 way. flags: RD_DRAW_* the draws carry besides (the modern sky's
    RD_DRAW_FAR_Z). */
 static int posed_model(ModelInstance *model, int form, int kind, const void *owner, u32 flags) {
-    static RdMesh meshes[ND_MAX_MESHES];
+    static RdMesh meshes[ND_MODEL_MESHES];
+    static RdMesh scratch[ND_MAX_MESHES];
+    f32 products[ND_PRODUCTS][16] __attribute__((aligned(16)));
     f32 (*matrix_a)[4] = MODEL_DRAW_MATRIX_A;
     f32 (*matrix_b)[4] = MODEL_DRAW_MATRIX_B;
     ModelPart *part;
     RdDraw d;
     u32 camera;
     const u32 *wave;
+    int kept = 1; /* every part's meshes are in meshes[], one part after another */
+    u32 used = 0;
     int i;
 
     if (model->parts == NULL || model->part_count == 0) {
@@ -230,9 +250,15 @@ static int posed_model(ModelInstance *model, int form, int kind, const void *own
     /* every part's blocks first: a model is drawn one way or the other, whole */
     part = model->parts;
     for (i = 0; i < model->part_count; i++, part++) {
-        if (!(wave ? NativeDraw_WaveMeshes(model, i, part, meshes) : part_meshes(part, meshes))) {
+        RdMesh *into = kept && used + part->data_count <= ND_MODEL_MESHES ? meshes + used : scratch;
+
+        if (into == scratch) {
+            kept = 0;
+        }
+        if (!(wave ? NativeDraw_WaveMeshes(model, i, part, into) : part_meshes(part, into))) {
             return 0;
         }
+        used += part->data_count;
     }
     ModelMatrix_BuildDrawMatrices(model, model->light_block, model->light_block + 0x40, matrix_a, matrix_b);
     queue_fixed_block(model, matrix_a, matrix_b);
@@ -279,25 +305,27 @@ static int posed_model(ModelInstance *model, int form, int kind, const void *own
         rd_dump_note(line);
     }
     part = model->parts;
+    used = 0;
     for (i = 0; i < model->part_count; i++, part++) {
-        f32 matrix[4][4] __attribute__((aligned(16)));
+        const f32 *matrix = NativeDraw_PartProduct(products, model, i);
+        RdMesh *these = kept ? meshes + used : scratch;
         u64 value;
 
+        used += part->data_count;
         if (MODEL_PART_FLAG_WORD(part) & MODEL_PART_BIT40) {
             continue;
         }
         if (form == FORM_DEPTH_BY_PART && part->scale[0] == 0.0f && part->scale[1] == 0.0f && part->scale[2] == 0.0f) {
             continue;
         }
-        if (wave) {
-            NativeDraw_WaveMeshes(model, i, part, meshes); /* (found again in the cache) */
-        } else {
-            part_meshes(part, meshes); /* (found again in the cache) */
+        if (!kept && wave) {
+            NativeDraw_WaveMeshes(model, i, part, scratch); /* (found again in the cache) */
+        } else if (!kept) {
+            part_meshes(part, scratch); /* (found again in the cache) */
         }
-        Matrix_Multiply(matrix, model->model_matrix, part);
         memcpy(d.model, matrix, sizeof(d.model));
         d.id[1] = (u32)i;
-        value = rd_draw(&d, meshes, part->data_count);
+        value = rd_draw(&d, these, part->data_count);
         Packet_BeginGsRegisters();
         if (form == FORM_DEPTH_BY_PART) {
             if (MODEL_PART_FLAG_WORD(part) & MODEL_PART_BIT41) {

@@ -2082,6 +2082,7 @@ struct DrawList {
     uint32_t drawn = 0;             // the times it was asked for, until it is merged or cannot be
     const Merged *merged = nullptr; // its meshes as one, or null
     uint32_t used = 0; // the scene it was last asked for in
+    uint32_t told = 0; // (a shadow) the scene its box was last told in (tell_box)
     std::vector<std::shared_ptr<const RdMeshData>> meshes; // (held: their addresses are theirs while they are)
     std::vector<ListMesh> gpu;
     float box[6] = {0, 0, 0, 0, 0, 0}, w = 0.0f;
@@ -8892,6 +8893,9 @@ private:
         }
         PORT_STAGE(ST_CULL);
         if (list->whole && cull_ && !effect) {
+            if (shadow && (list->told == 0 || uint32_t(counts_.scenes) - list->told > 600)) { // (as a skinned list's)
+                tell_box(*list);
+            }
             // (every mesh of the draw out of view at once: the box around them all outside a plane. A shadow: or its
             // model hidden behind walls, occl_ above)
             bool out = unseen;
@@ -10220,6 +10224,17 @@ private:
             ids[i] = l.meshes[i]->id;
         }
         rd_skin_box_put(ids.data(), uint32_t(ids.size()), l.sets, l.box, l.w);
+        l.told = uint32_t(counts_.scenes);
+    }
+    // ... and shadows (NativeDraw_Shadow): the one box around all the list's meshes
+    void tell_box(DrawList &l) {
+        std::vector<RdMesh> ids(l.meshes.size());
+        for (size_t i = 0; i < ids.size(); i++) {
+            ids[i] = l.meshes[i]->id;
+        }
+        float box[2][6] = {};
+        memcpy(box[0], l.box, sizeof(l.box));
+        rd_skin_box_put(ids.data(), uint32_t(ids.size()), 1, box, l.w);
         l.told = uint32_t(counts_.scenes);
     }
 

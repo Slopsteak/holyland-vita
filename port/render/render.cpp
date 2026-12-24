@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -1371,6 +1372,81 @@ extern "C" uint32_t rd_mesh_program(RdMesh mesh) {
     return it == by_id.end() || it->second->batches.empty() ? RD_PROGRAM_CONTINUE : it->second->batches[0].start;
 }
 
+#ifndef __vita__
+// KF4_ND_HASH=FILE (debug only, not on a Vita): a line for each of the game's frames with the count of the draws handed
+// over and two hashes of them: of all but the turns (RdDraw.turn), cameras and meshes with it, and of the turns; then the
+// count and hash of the shadows' (those wholly out of view are left out: KF4_ND_BOXES, KF4_SKIN_SKIP). Two
+// builds whose files are the same drew the same: what `tools/arm32/compare.py` does for the VU1 path, which the native
+// draws do not take. The meshes go in by their blocks' bytes, as their ids are by the order of the look-ups. A 32-bit
+// build's file is a 64-bit one's too.
+struct DrawHash {
+    FILE *f = nullptr;
+    bool checked = false;
+    uint32_t draws = 0, shadows = 0;
+    uint64_t rest = 0, turns = 0, shadow = 0;
+    std::unordered_map<uint32_t, uint64_t> blocks;
+    std::vector<uint32_t> models[2]; // (id[0] of the draws so far; the shadows')
+    bool on() {
+        if (!checked) {
+            checked = true;
+            const char *path = getenv("KF4_ND_HASH");
+            f = path && *path ? fopen(path, "w") : nullptr;
+        }
+        return f != nullptr;
+    }
+    static void add(uint64_t &h, const void *data, size_t size) {
+        const uint8_t *at = static_cast<const uint8_t *>(data);
+        for (; size >= 4; size -= 4, at += 4) {
+            uint32_t word;
+            memcpy(&word, at, 4);
+            h = (h ^ word) * 0x100000001B3ull;
+            h ^= h >> 31;
+        }
+    }
+    void frame() {
+        if (on()) {
+            fprintf(f, "%u %u %016llx %016llx %u %016llx\n", serial, draws, (unsigned long long)rest, (unsigned long long)turns,
+                    shadows, (unsigned long long)shadow);
+            fflush(f);
+        }
+        draws = shadows = 0;
+        rest = turns = shadow = 0;
+        models[0].clear();
+        models[1].clear();
+    }
+    void draw(const RdDraw &d, const RdCamera &camera, const std::vector<const RdMeshData *> &meshes) {
+        RdDraw other = d;
+        uint64_t &rest = d.kind == RD_KIND_SHADOW ? shadow : this->rest;
+        if (d.kind != RD_KIND_SHADOW) { // (it has none)
+            add(turns, d.turn, sizeof(d.turn));
+        }
+        memset(other.turn, 0, sizeof(other.turn));
+        other.mesh_count = 0;
+        // (whose draw it is: an address, another in another build. Its number among the frame's instead)
+        std::vector<uint32_t> &ids = models[d.kind == RD_KIND_SHADOW];
+        size_t whose = 0;
+        while (whose < ids.size() && ids[whose] != d.id[0]) {
+            whose++;
+        }
+        if (whose == ids.size()) {
+            ids.push_back(d.id[0]);
+        }
+        other.id[0] = uint32_t(whose);
+        add(rest, &other, sizeof(other));
+        add(rest, &camera, sizeof(camera));
+        for (const RdMeshData *m : meshes) {
+            uint64_t &h = blocks[m->id]; // (m->gen is another number in 32 bits)
+            if (h == 0) {
+                h = m->format;
+                add(h, m->block.data(), m->block.size());
+            }
+            add(rest, &h, sizeof(h));
+        }
+        (d.kind == RD_KIND_SHADOW ? shadows : draws)++;
+    }
+} draw_hash;
+#endif
+
 extern "C" uint64_t rd_begin_frame(void) {
     // The slot this frame takes was a frame's SLOTS ago: if the consumer has not got that far (its
     // pictures between are drawn a frame after it), wait for it. (The GS's ring of 64 MB holds some 50
@@ -1389,6 +1465,9 @@ extern "C" uint64_t rd_begin_frame(void) {
         }
     }
     std::lock_guard<SlotsLock> g(slots_lock);
+#ifndef __vita__
+    draw_hash.frame(); // (KF4_ND_HASH: the frame before's)
+#endif
     serial = next;
     frame_count++;
     if (dump.file()) { // (KF4_ND_DUMP: the frame before's counts, then this frame's serial)
@@ -1525,6 +1604,11 @@ extern "C" uint64_t rd_draw(const RdDraw *d, const RdMesh *meshes, uint32_t coun
     s.first_mesh.push_back(uint32_t(s.meshes.size()));
     s.meshes.insert(s.meshes.end(), found.begin(), found.end());
     rd_stats.draws++;
+#ifndef __vita__
+    if (draw_hash.on()) { // (KF4_ND_HASH)
+        draw_hash.draw(*d, s.cameras[d->camera], found);
+    }
+#endif
     if (dump.file()) { // (KF4_ND_DUMP)
         for (uint32_t i = 0; i < count; i++) {
             if (!dump.written[meshes[i]]) {
@@ -2012,19 +2096,117 @@ extern "C" void rd_skin_box_put(const RdMesh *meshes, uint32_t count, uint32_t s
     b.w = w;
 }
 
-extern "C" uint32_t rd_skin_box_get(const RdMesh *meshes, uint32_t count, float box[2][6], float *w) {
+#ifndef __vita__
+// KF4_ND_BOXES=1 (debug only, not on a Vita): the boxes and the window a Vita's renderer would have given, worked out here
+// when first asked for, so that the test of the creatures out of view runs with nothing drawn (--headless --native-draw
+// on). As vita_gs.cpp's make_skin_list and publish_window have them; the window is the 640 by 448 picture's.
+static bool boxes_here() {
+    static const bool on = getenv("KF4_ND_BOXES") && atoi(getenv("KF4_ND_BOXES")) != 0;
+    return on;
+}
+static void skin_box_work_out(const RdMesh *meshes, uint32_t count) {
+    float box[2][6] = {};
+    float w = 0.0f;
+    uint32_t sets = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const RdMeshData *m = mesh_by_id(meshes[i]);
+        if (m && m->format == RD_VF_SILHOUETTE) { // (a shadow's: vita_gs.cpp's make_list)
+            for (const RdBatch &b : m->batches) {
+                for (uint32_t j = 0; j < b.count; j++) {
+                    int32_t room[16];
+                    const int32_t *v = m->vertices.words(size_t(b.first + j) * 16, 16, room);
+                    for (int k = 0; k < 3; k++) {
+                        box[0][k] = sets ? std::min(box[0][k], float(v[k])) : float(v[k]);
+                        box[0][k + 3] = sets ? std::max(box[0][k + 3], float(v[k])) : float(v[k]);
+                    }
+                    w = sets ? w : float(v[3]);
+                    sets = 1;
+                    if (float(v[3]) != w || !(w > 0.0f)) {
+                        return;
+                    }
+                }
+            }
+            continue;
+        }
+        if (!m || m->format != RD_VF_FLOAT_SKIN) {
+            return;
+        }
+        for (const RdBatch &b : m->batches) {
+            std::vector<std::array<float, 5>> points;
+            bool nothing = true;
+            for (uint8_t t : b.triangles) {
+                int32_t room[32];
+                const int32_t *v = m->vertices.words(size_t(b.first + t) * 20, 20, room);
+                std::array<float, 5> o;
+                memcpy(o.data(), v, 16);
+                o[4] = (uint32_t(v[11]) & 0xFFFF) != 0 ? 1.0f : 0.0f;
+                nothing = nothing && o[0] == 0.0f && o[1] == 0.0f && o[2] == 0.0f && o[3] == 0.0f;
+                points.push_back(o);
+            }
+            for (const auto &o : points) {
+                if (nothing) {
+                    break;
+                }
+                const int set = o[4] != 0.0f;
+                for (int k = 0; k < 3; k++) {
+                    box[set][k] = sets & (1u << set) ? std::min(box[set][k], o[k]) : o[k];
+                    box[set][k + 3] = sets & (1u << set) ? std::max(box[set][k + 3], o[k]) : o[k];
+                }
+                sets |= 1u << set;
+                w = w == 0.0f ? o[3] : w;
+                if (o[3] != w || !(o[3] > 0.0f)) {
+                    return; // (no box says where they are)
+                }
+            }
+        }
+    }
+    for (int set = 0; set < 2; set++) {
+        for (int k = 0; k < 3; k++) {
+            const float least = box[set][k], most = box[set][k + 3];
+            box[set][k] = (least + most) * 0.5f;
+            box[set][k + 3] = (most - least) * 0.5f;
+        }
+    }
+    if (sets) {
+        rd_skin_box_put(meshes, count, sets, box, w);
+    }
+}
+#endif
+
+static uint32_t skin_box_known(const RdMesh *meshes, uint32_t count, float box[2][6], float *w) {
     const uint64_t h = skin_box_hash(meshes, count);
+    // (the boxes this thread, the game's, was given before: it asks for those of some thousand parts a frame. No lock, one
+    // place to look. A set of meshes has one box for good, and a mesh's number is never another's)
+    static SkinBox given[1024];
+    SkinBox &own = given[(h >> 20 ^ h) & 1023];
+    if (own.hash == h && own.count == count) {
+        memcpy(box, own.box, sizeof(own.box));
+        *w = own.w;
+        return own.sets;
+    }
     std::lock_guard<std::mutex> lock(skin_boxes_lock);
     const SkinBox *const set = skin_box_set(h);
     for (uint32_t i = 0; i < SKIN_BOX_WAYS; i++) {
         const SkinBox &b = set[i];
         if (b.hash == h && b.count == count) {
+            own = b;
             memcpy(box, b.box, sizeof(b.box));
             *w = b.w;
             return b.sets;
         }
     }
     return 0;
+}
+
+extern "C" uint32_t rd_skin_box_get(const RdMesh *meshes, uint32_t count, float box[2][6], float *w) {
+    uint32_t sets = skin_box_known(meshes, count, box, w);
+#ifndef __vita__
+    if (sets == 0 && boxes_here()) {
+        skin_box_work_out(meshes, count);
+        sets = skin_box_known(meshes, count, box, w);
+    }
+#endif
+    return sets;
 }
 
 extern "C" void rd_view_window_put(uint32_t mode, const float window[4]) {
@@ -2040,6 +2222,15 @@ extern "C" void rd_view_window_put(uint32_t mode, const float window[4]) {
 }
 
 extern "C" int rd_view_window_get(uint32_t mode, float window[4]) {
+#ifndef __vita__
+    if (mode <= 1 && boxes_here()) { // (KF4_ND_BOXES)
+        window[0] = 1726.0f;
+        window[1] = 1822.0f;
+        window[2] = 2370.0f;
+        window[3] = 2274.0f;
+        return 1;
+    }
+#endif
     if (mode > 1 || !window_known[mode].load(std::memory_order_acquire)) {
         return 0;
     }

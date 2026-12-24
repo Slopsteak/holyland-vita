@@ -28,6 +28,7 @@
 #include "gfx/gs.h"
 #include "math/vu0.h"
 #include "libvu0.h"
+#include "nd_products.h"
 #include "port/render.h"
 
 #include <string.h>
@@ -135,9 +136,14 @@ static void skinned_without_data(ModelInstance *model) {
     ModelMatrix_BuildDrawMatrices(model, model->light_block, model->light_block + 0x40, MODEL_TURN_MATRIX_A, MODEL_TURN_MATRIX_B);
     part_count = model->part_count;
     part = model->parts;
-    for (; i < part_count; i++, part++) {
-        Matrix_Multiply(part_matrices[i], model->model_matrix, part);
-        Matrix_Multiply(part_turns[i], MODEL_TURN_SCRATCH, part);
+    if (part_count <= ND_TURN_PARTS) {
+        NativeDraw_PartProducts(part_matrices, model->model_matrix, part, part_count);
+        NativeDraw_PartProducts(part_turns, MODEL_TURN_SCRATCH, part, part_count);
+    } else {
+        for (; i < part_count; i++, part++) {
+            Matrix_Multiply(part_matrices[i], model->model_matrix, part);
+            Matrix_Multiply(part_turns[i], MODEL_TURN_SCRATCH, part);
+        }
     }
     if (NativeDraw_Vu1Unread()) {
         return;

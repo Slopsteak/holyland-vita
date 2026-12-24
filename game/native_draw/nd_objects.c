@@ -29,6 +29,7 @@
 #include "map/map.h"
 #include "entity/entity.h"
 #include "gfx/gs.h"
+#include "nd_products.h"
 #include "port/render.h"
 #include "nd_skinned.h"
 
@@ -39,7 +40,6 @@
 void Packet_BeginGsRegisters(void);
 void Packet_AddGsRegister(int reg, s64 value);
 void Packet_EndGsRegisters(void);
-void Matrix_Multiply(void *dst, void *matrix, void *src);
 void ModelMatrix_BuildDrawMatrices(ModelInstance *, sptr, sptr, void *, void *);
 
 /* native_draw.c's helpers (its "For the other adapter files") */
@@ -60,6 +60,7 @@ extern f32 world_view_matrix[16];
 int NativeDraw_PosedWithAlpha(ModelInstance *model) {
     static RdMesh meshes[ND_MODEL_MESHES];
     static RdMesh scratch[ND_MAX_MESHES];
+    f32 products[ND_PRODUCTS][16] __attribute__((aligned(16)));
     f32 (*matrix_a)[4] = MODEL_DRAW_MATRIX_A;
     f32 (*matrix_b)[4] = MODEL_DRAW_MATRIX_B;
     ModelPart *part;
@@ -113,7 +114,7 @@ int NativeDraw_PosedWithAlpha(ModelInstance *model) {
     part = model->parts;
     used = 0;
     for (i = 0; i < model->part_count; i++, part++) {
-        f32 matrix[4][4] __attribute__((aligned(16)));
+        const f32 *matrix = NativeDraw_PartProduct(products, model, i);
         ModelPartData *data;
         RdMesh *these = kept ? meshes + used : scratch;
         u64 value;
@@ -128,7 +129,6 @@ int NativeDraw_PosedWithAlpha(ModelInstance *model) {
         if (!kept) {
             NativeDraw_PartMeshes(part, scratch); /* (found again in the cache) */
         }
-        Matrix_Multiply(matrix, model->model_matrix, part);
         memcpy(d.model, matrix, sizeof(d.model));
         d.id[1] = (u32)i;
         value = rd_draw(&d, these, part->data_count);

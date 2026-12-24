@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "libvu0.h"
+#include "port/model_maths.h"
 #include "port/vu_float.h"
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
@@ -246,6 +247,10 @@ static void ecossin(float angle, float *cos_out, float *sin_out) {
     root = Vu_FAddIn(0.0f, Vu_FSqrtIn(root));
     *cos_out = sum;
     *sin_out = angle < 0.0f ? Vu_FSubIn(0.0f, root) : Vu_FAddIn(0.0f, root);
+}
+
+void port_cos_sin(float angle, float *cos_out, float *sin_out) {
+    ecossin(angle, cos_out, sin_out);
 }
 
 /* The rotation matrix the SDK builds in vf6-vf9 from the unit rows (the ones vaddw from vf0w, the

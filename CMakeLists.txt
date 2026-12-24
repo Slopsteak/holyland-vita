@@ -183,6 +183,7 @@ add_library(kf4_port STATIC
     port/platform/host_load.c
     port/platform/int_divide.c
     port/math/libvu0.c
+    port/math/model_maths.c
     port/sdk/libcdvd.c
     port/sdk/libdma.c
     port/sdk/libgraph.c
@@ -303,7 +304,7 @@ target_compile_options(kf4_port PRIVATE $<$<COMPILE_LANGUAGE:C>:${KF4_GAME_FLAGS
 # VU1 rounds toward zero, which it sets with fesetround: the compiler must not fold float maths
 # across that
 set_source_files_properties(port/platform/vu1.c port/platform/vu1_hle.c port/platform/vu1_hle_280.c port/platform/vu1_hle_5a0.c port/platform/vu1_hle_700.c PROPERTIES COMPILE_OPTIONS "-frounding-math;-falign-functions=64;-falign-loops=64")
-set_source_files_properties(port/sdk/libm_ps2.c port/math/libvu0.c PROPERTIES COMPILE_OPTIONS "${KF4_EE_FLOAT_FLAGS}")
+set_source_files_properties(port/sdk/libm_ps2.c port/math/libvu0.c port/math/model_maths.c PROPERTIES COMPILE_OPTIONS "${KF4_EE_FLOAT_FLAGS}")
 # 32-bit ARM: the VU's float maths by the float unit, in the code that runs in the EE's float mode (port/vu_float.h);
 # KF4_VU_FLOAT_CHECK checks each result against the exact way's
 option(KF4_VU_FLOAT_CHECK "Check the VU float maths made by the host's float unit (slow)" OFF)
@@ -313,7 +314,13 @@ if(KF4_ARM32)
     if(KF4_VU_FLOAT_CHECK)
         list(APPEND KF4_EE_FLOAT_DEFINITIONS KF4_VU_FLOAT_CHECK)
     endif()
-    set_source_files_properties(port/math/libvu0.c PROPERTIES COMPILE_DEFINITIONS "${KF4_EE_FLOAT_DEFINITIONS}")
+    set_source_files_properties(port/math/libvu0.c port/math/model_maths.c PROPERTIES COMPILE_DEFINITIONS "${KF4_EE_FLOAT_DEFINITIONS}")
+endif()
+# The models' matrices made in one go (port/math/model_maths.c), and the products left out, against the game's own way
+# each time (port/include/port/model_maths.h)
+option(KF4_MATRIX_CHECK "Work the models' matrices out the long way too and compare (slow)" OFF)
+if(KF4_MATRIX_CHECK)
+    add_compile_definitions(KF4_MATRIX_CHECK)
 endif()
 # The fibers switch stacks by hand (port/platform/fiber.c), which a shadow stack would refuse
 if(NOT KF4_ARM32)
@@ -569,7 +576,7 @@ if(KF4_VITA AND KF4_VITA_PROFILE)
         foreach(target ${KF4_GAME_TARGETS} game_host)
             target_compile_options(${target} PRIVATE ${KF4_PROFILE_FLAGS})
         endforeach()
-        set_property(SOURCE port/math/libvu0.c port/sdk/libm_ps2.c port/audio/output.c port/audio/fsiopsnd.c
+        set_property(SOURCE port/math/libvu0.c port/math/model_maths.c port/sdk/libm_ps2.c port/audio/output.c port/audio/fsiopsnd.c
             port/audio/modhsyn.c port/audio/sd.c APPEND PROPERTY COMPILE_OPTIONS ${KF4_PROFILE_FLAGS})
     endif()
     set_property(SOURCE port/platform/vita.c APPEND PROPERTY COMPILE_DEFINITIONS KF4_VITA_PROFILE)
@@ -706,6 +713,18 @@ if(NOT KF4_VITA)
     target_link_libraries(libvu0_test PRIVATE m)
     if(KF4_TESTS)
         add_test(NAME libvu0 COMMAND libvu0_test)
+    endif()
+endif()
+
+# The models' matrices made in one go against the calls they stand for, bit for bit (port/math/model_maths.c)
+if(NOT KF4_VITA)
+    add_executable(model_maths_test tests/model_maths_test.c)
+    target_include_directories(model_maths_test PRIVATE port/include)
+    target_compile_options(model_maths_test PRIVATE ${KF4_GAME_FLAGS} ${KF4_EE_FLOAT_FLAGS})
+    target_compile_definitions(model_maths_test PRIVATE ${KF4_EE_FLOAT_DEFINITIONS})
+    target_link_libraries(model_maths_test PRIVATE m)
+    if(KF4_TESTS)
+        add_test(NAME model_maths COMMAND model_maths_test)
     endif()
 endif()
 

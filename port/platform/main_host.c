@@ -255,6 +255,7 @@
 #include "port/thread_name.h"
 #include "port/version.h"
 #include "port/mods.h"
+#include "port/model_maths.h"
 #include "port/mod_api.h"
 #include "port/frame_profiler.h"
 #include "port/profile_run.h"
@@ -1200,6 +1201,9 @@ static void print_stats(void) {
         fprintf(stderr, "[stats] VU1 check: %llu runs compared, %llu differ\n",
                 (unsigned long long)port_vu1_check_runs, (unsigned long long)port_vu1_check_differ);
     }
+#ifdef KF4_MATRIX_CHECK
+    port_matrix_check_print();
+#endif
     fprintf(stderr, "[stats] GIF hand-off %.3f s, vsync %.3f s\n", (double)port_stats.gif_ticks / per_second,
             (double)port_stats.vsync_ticks / per_second);
     fprintf(stderr, "[stats] VU1 cycles %llu, PATH1 hash %016llx\n",

@@ -1082,7 +1082,14 @@ first bit that differs; it also makes nonsense of what the long way would have l
 vf22 to vf25, ACC) and the scratchpad, to show that nothing reads it. `KF4_ND_HASH=FILE` (not on a Vita) writes hashes for each
 frame of all that the native draws hand over, and `KF4_ND_BOXES=1` gives the out-of-view tests the boxes with nothing
 drawn: the files of a build before and after are the same, but for the shadows left out, and so are the 32-bit ARM build's
-and a 64-bit one's. The Vita's time for any of it is not measured yet.
+and a 64-bit one's. 
+
+On a Vita, ms a game frame, the camera turning in the two nests (the build before, and this one):
+
+| | game's thread | drawing thread |
+| --- | --- | --- |
+| map 43, place 1 | 23.8 to 16.6 (20.5 with `KF4_MODEL_MATHS=0 KF4_SKIN_SKIP=2`) | 14.6 to 11.5 (15.4) |
+| map 36, place 1 | 23.9 to 15.6 (20.8) | 18.1 to 12.2 (19.0) |
 
 ### Only the triangles near enough to be hit (2026-12-24)
 
@@ -1128,7 +1135,8 @@ the boxes' own arrays aside. So is the scratchpad at the first three; at 13:0 th
 (`COLLISION_WORLD_POINTS` 124 to 126) differ, the old way's leftovers. The check at 2 spoils such points as well, and
 map 13 played the same. `collision_near_test` asks both ways about made meshes, slivers and corners on one spot among
 them; `reach_test` does the distances. On an M4 Max these loops take a sixth of the time they did (sampled at 43:1, 52
-samples for 318). What it saves on a Vita is not measured yet.
+samples for 318). On a Vita, ms of the game's thread a game frame: map 43's nest 16.6 to 12.1, map 36's 15.9 to 12.5
+(`KF4_COLLISION_NEAR=0` against the default).
 
 ### Pictures between the game's frames (2026-12-14)
 
@@ -2472,7 +2480,6 @@ as `NAME=value` options of `vita_run.sh`:
 - `KF4_MODEL_MATHS=0` (any host): the models' matrices and poses the long way ("Fewer matrix products").
   `KF4_ND_HASH=FILE`, `KF4_ND_BOXES=1` (not on a Vita, `--headless --native-draw on`): the native draws' hashes, and the
   creatures out of view left out.
-
 - `KF4_COLLISION_NEAR=0` (any host): every triangle of a collision mesh tested. `KF4_COLLISION_CHECK=1`, `=2`: those
   passed over tested too, and what they leave behind spoilt ("Only the triangles near enough to be hit").
 - `KF4_PACKET_CHECK=1` (any host): the packet buffer looked at whole after each clear. `KF4_ND_VU1_STATE=1`: native

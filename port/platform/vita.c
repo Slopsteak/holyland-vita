@@ -82,8 +82,45 @@ static int read_args(void) {
     return count;
 }
 
+#ifdef KF4_BRANCH_COUNTS
+/* How often each branch was taken, for the compiler (cmake/vita_branch_profile.cmake; docs/port/VITA.md, "Compiled by what
+   runs"): every file's counters, one after the other, as gcov-tool merge-stream reads them */
+struct gcov_info;
+extern const struct gcov_info *const __start_kf4_gcov[], *const __stop_kf4_gcov[];
+void __gcov_info_to_gcda(const struct gcov_info *info, void (*filename)(const char *, void *),
+                         void (*dump)(const void *, unsigned, void *), void *(*allocate)(unsigned, void *), void *arg);
+void __gcov_filename_to_gcfn(const char *name, void (*dump)(const void *, unsigned, void *), void *arg);
+
+static void counts_write(const void *data, unsigned bytes, void *file) {
+    fwrite(data, 1, bytes, file);
+}
+static void counts_name(const char *name, void *file) {
+    __gcov_filename_to_gcfn(name, counts_write, file);
+}
+static void *counts_allocate(unsigned bytes, void *file) {
+    (void)file;
+    return malloc(bytes);
+}
+static void counts_print(void) {
+    const struct gcov_info *const *info;
+    FILE *file = fopen("ux0:data/holyland/branch_counts.bin", "wb");
+
+    if (file == NULL) {
+        return;
+    }
+    for (info = __start_kf4_gcov; info != __stop_kf4_gcov; info++) {
+        __gcov_info_to_gcda(*info, counts_name, counts_write, counts_allocate, file);
+    }
+    fclose(file);
+    fprintf(stderr, "[vita] the branches' counts of %d files written\n", (int)(__stop_kf4_gcov - __start_kf4_gcov));
+}
+#endif
+
 /* (the last line of log.txt: tools/vita_run.sh waits for it) */
 static void print_end(void) {
+#ifdef KF4_BRANCH_COUNTS
+    counts_print();
+#endif
 #ifdef KF4_VITA_PROFILE
     profile_print();
 #endif

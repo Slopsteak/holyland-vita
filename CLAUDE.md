@@ -27,6 +27,8 @@ ctest --test-dir out/mac-tests -j8                      # the unit tests (names:
   `tools/vita_run.sh --quit`.
 - Speed: `tools/vita_session.py` plays the player's recorded session again on a build; `tools/vita_survey.py` measures every
   map, place and heading.
+- The `vita` preset compiles by branch counts taken in play (`cmake/vita_branch_counts.tar.xz`); after larger changes take
+  them again: `tools/vita_branch_counts.sh SESSION...` (VITA.md, "Compiled by what runs").
 - `tools/vita_tour.py` pictures every map on the Vita beside a computer's pictures. That side needs a PC build from `main`
   (`--exe`): the one here draws nothing. `tools/vita_dump.py` reads crash dumps.
 - 32-bit ARM Linux in a container (`tools/arm32/run.sh`, the `arm32-linux` preset; `tools/arm32/compare.py` against

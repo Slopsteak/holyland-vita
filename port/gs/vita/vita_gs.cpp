@@ -1458,15 +1458,16 @@ std::atomic<uint64_t> dynres_steps_down{0}, dynres_steps_up{0}, dynres_pictures[
 // KF4_VITA_SIZE_LOG=1: what `seen` was told of each picture, said at the end (what a rule for the size would have done)
 struct SizeLog {
     static constexpr uint32_t N = 1u << 16;
-    uint16_t *at = nullptr;
+    uint32_t *at = nullptr; // (10 us waited: 12 bits; the size: 2; for two vblanks or more: 1; the vblank: 17)
     std::atomic<uint32_t> n{0};
     void add(uint64_t waited_us, int vblanks, int want) {
         static const bool on = getenv("KF4_VITA_SIZE_LOG") != nullptr;
         if (on && !at) {
-            at = static_cast<uint16_t *>(calloc(N, 2));
+            at = static_cast<uint32_t *>(calloc(N, 4));
         }
         if (at && n < N) {
-            at[n] = uint16_t(std::min<uint64_t>(waited_us / 10, 4095) | uint64_t(want & 3) << 12 | uint64_t(vblanks > 1) << 14);
+            at[n] = uint32_t(std::min<uint64_t>(waited_us / 10, 4095)) | uint32_t(want & 3) << 12 | uint32_t(vblanks > 1) << 14 |
+                    flow.vblank.load(std::memory_order_relaxed) << 15;
             n++;
         }
     }
@@ -1506,7 +1507,13 @@ struct DynRes {
         // going down a step for each three late. KF4_VITA_SIZE_FAST=0: as it was)
         static const bool fast = at_once && (!getenv("KF4_VITA_SIZE_FAST") || atoi(getenv("KF4_VITA_SIZE_FAST")) != 0);
         const bool far_too_much = fast && waited_us * 2 > uint64_t(16683 * vblanks) * 3;
-        late += far_too_much ? 3 : fast && waited_us > uint64_t(16683 * vblanks) ? 2 : late_now;
+        const bool missed = waited_us > uint64_t(16683 * vblanks);
+        // (from the middle size on only those count that the chip did miss their vblank with, and two of them: most that came
+        // close to it did as often at the smallest size, by how the pictures lay to the screen, and half of a session was
+        // drawn at it. KF4_VITA_SIZE_LAST=0: as before)
+        static const bool last = fast && (!getenv("KF4_VITA_SIZE_LAST") || atoi(getenv("KF4_VITA_SIZE_LAST")) != 0);
+        const bool middle = last && dynres_want.load(std::memory_order_relaxed) == NSIZES - 2;
+        late += far_too_much ? 3 : fast && missed ? 2 : late_now && !middle;
         dynres_late_total.fetch_add(late_now, std::memory_order_relaxed);
         if (!on) {
             late = 0;
@@ -10525,7 +10532,8 @@ private:
         }
         const uint64_t past = now_us() - vsync_began_us_;
         const bool starved = ahead_starved_ > 20; // (vblanks with no room for any: one, whatever the time)
-        if (!starved && past + ahead_.front().us + 700 > 16683) {
+        // (a list of more than a thousand blocks is reckoned longer than any vblank has room for: begun with most of one left)
+        if (!starved && past + std::min(ahead_.front().us, 13000u) + 700 > 16683) {
             return false;
         }
         ahead_starved_ = 0;

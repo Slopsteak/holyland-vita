@@ -104,6 +104,31 @@ if(KF4_SANITIZE)
     message(STATUS "Sanitizers: ${KF4_SANITIZE}")
 endif()
 
+# ---- Compiled by what runs (docs/port/VITA.md, "Compiled by what runs") ------------------------------
+# How often each branch is taken in play, counted on a Vita by tools/vita_branch_counts.sh, tells the compiler what to
+# lay out and inline for. A function changed since is compiled without; another gcc's counts cannot be read.
+option(KF4_BRANCH_COUNTS "Vita: count how often each branch is taken (tools/vita_branch_counts.sh)" OFF)
+option(KF4_BRANCH_USE "Vita: compile by the branches' counts, cmake/vita_branch_counts.tar.xz" ON)
+if(KF4_VITA AND KF4_BRANCH_COUNTS)
+    # (the functions known by their number in the file: by name, a static one is known by its file's path and its line)
+    add_compile_options(-fprofile-arcs -fprofile-info-section=kf4_gcov --param=profile-func-internal-id=1)
+    add_compile_definitions(KF4_BRANCH_COUNTS)
+    link_libraries(gcov)
+elseif(KF4_VITA AND KF4_BRANCH_USE AND NOT KF4_VITA_PROFILE AND EXISTS ${CMAKE_SOURCE_DIR}/cmake/vita_branch_counts.tar.xz)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/cmake/vita_branch_counts.tar.xz)
+    file(STRINGS ${CMAKE_SOURCE_DIR}/cmake/vita_branch_counts.gcc KF4_COUNTS_GCC LIMIT_COUNT 1)
+    if(KF4_COUNTS_GCC STREQUAL CMAKE_C_COMPILER_VERSION)
+        # beside the objects, where gcc looks for them; their hash in every command, so that new counts compile it all
+        file(ARCHIVE_EXTRACT INPUT ${CMAKE_SOURCE_DIR}/cmake/vita_branch_counts.tar.xz DESTINATION ${CMAKE_BINARY_DIR})
+        file(MD5 ${CMAKE_SOURCE_DIR}/cmake/vita_branch_counts.tar.xz KF4_COUNTS_HASH)
+        add_compile_options(-fprofile-use -fprofile-partial-training -fprofile-correction
+            --param=profile-func-internal-id=1 -Wno-missing-profile -Wno-coverage-mismatch)
+        add_compile_definitions(KF4_COUNTS_${KF4_COUNTS_HASH})
+    else()
+        message(STATUS "The branches' counts are gcc ${KF4_COUNTS_GCC}'s, this is ${CMAKE_C_COMPILER_VERSION}: compiled without")
+    endif()
+endif()
+
 # ---- Player builds ----------------------------------------------------------------------------------
 # KF4_PLAYER_BUILD: the build players get:
 # choices still being tried are fixed for them (port/include/port/platform.h: the draw distance, the player

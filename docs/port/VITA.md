@@ -1298,6 +1298,46 @@ C heap is nearly full; the log then says so.
 `KF4_VITA_LET_GO=MB`: with so much used, for 20; 0: never, as before. `KF4_VITA_LET_GO_LOG=1`: a line each time. Checked with
 1 MB, which has something let go every three seconds: the walk's 22 pictures the same to the last bit as with 0.
 
+### Compiled by what runs (2026-12-24)
+
+The program is 4.6 MB of code, run through an instruction cache of 32 KB. `tools/vita_branch_counts.sh SESSION...` builds
+one that counts how often each branch is taken (`KF4_BRANCH_COUNTS`, `out/vita-counts`; it still plays at 57 pictures a
+second), plays recorded sessions and the menus with it on a Vita, and keeps the counts in `cmake/vita_branch_counts.tar.xz`
+(130 KB, numbers only). The `vita` preset compiles by them (gcc's `-fprofile-use`): what runs is laid out together, calls in
+it are inlined, what never ran is compiled as before (`-fprofile-partial-training`). `-DKF4_BRANCH_USE=OFF`: without.
+
+| ms a game frame | game's thread | drawing thread |
+| --- | --- | --- |
+| the 186 s session, which was not counted | 9.74 to 9.58 | 9.21 to 8.40 |
+| the walk | 13.50 to 13.22 | 17.40 to 15.94 |
+| the creatures' nest of map 43 | 23.98 to 23.76 | 16.49 to 14.60 |
+| ... and of map 36 | 23.94 to 23.88 | 19.35 to 18.13 |
+
+- The pictures are the same: 22 of the walk and 16 of the two nests (one of these differs by a value of 8 in places, as it
+  does by 21 between two runs of one build).
+- The vitasdk's libgcov has no files of its own: the counters' places are gathered in a section (`-fprofile-info-section`),
+  written out at the run's end by `counts_print` (`port/platform/vita.c`) and read by `gcov-tool merge-stream`. It has not
+  the counters of values either, so branches alone are counted (`-fprofile-arcs`).
+- **Again after larger changes.** A function that changed is compiled without its counts, and so are those after it in the
+  file when one was put in between (they go by their number in it). Another gcc's counts cannot be read: the build then
+  says so and does without.
+
+### The smallest size only where it helps (2026-12-24)
+
+Half of the 530 s session was drawn at 640x368, the walk 71% (`KF4_VITA_SIZE_LOG=1` over runs held at each size, and the rule
+played over them on a computer). Three pictures in a second that the chip had ready less than 4 ms before their vblank took
+the size down, and from 720x408 that was seldom the size's doing: there were as many at 640x368 (138 on the walk, 87 at
+720x408), by how the pictures lay to the screen. From the middle size on, only pictures that did miss their vblank count, and
+two of them are needed. (`KF4_VITA_SIZE_LAST=0`: as before.)
+
+| of the time, on a Vita | full size | 720x408 | 640x368 |
+| --- | --- | --- | --- |
+| the walk | 16% to 22% | 45% to 73% | 39% to 4% |
+| the 186 s session | 61% to 51% | 29% to 46% | 10% to 3% |
+
+Pictures a second, and those that stayed too long, as they were (59.7 and 59.8 while moving). By the computer's reckoning one
+more picture misses a vblank every 40 s.
+
 ### Back at 60 sooner, and the size down at once (2026-12-24)
 
 What the survey still found under 60 were mostly rules that waited too long, in places like the passage of map 43:
@@ -1639,8 +1679,9 @@ renderer's having been worked on at 60 since:
   the game's buffers were in use, and the DMA thread waited up to 33 ms for one in every other frame (`KF4_VITA_FLOW`). The
   two for the pictures between are lent to the game's frames while no such pictures are made: at 30, in a rest, with a still
   camera (`between_making`; `KF4_VITA_LEND=0`: not).
-- **Frames as they came.** They were held for their turn only in a rest of the pictures between. Now also after 8 frames that
-  wanted none: at 30, and at 60 while no camera moves (someone spoken to; `KF4_VITA_EVEN_STILL=0`: not). In the 530 s
+- **Frames as they came.** They were held for their turn only in a rest of the pictures between. Now also while none
+  are wanted: at 30, and at 60 while no camera moves (someone spoken to; `KF4_VITA_EVEN_STILL=0`: not). It began at the
+  eighth such frame at first, at the first since ("Frames held from the first still one"). In the 530 s
   session, 182 to 184 s, beside a shopkeeper: 12 pictures that stayed three vblanks before, 1 now.
 
 | the walk at 30 | before | now |
@@ -1714,8 +1755,9 @@ kept.
 
 The frames' depth buffer is in video memory (`KF4_VITA_DEPTH_CDRAM=0`: the main memory's, as it falls back to when
 there is no room). The pictures between frames' depth buffer, never loaded or stored, is in the main memory's contiguous part
-(10 MB of it with 4x MSAA), where the main memory's own was too short for the replacement movies' player at 60 fps. It is
-loaded and stored whole at every scene, four times the bytes with MSAA. ms a vblank at real speed, `--frame-rate 60`,
+(10 MB of it with 4x MSAA), where the main memory's own was too short for the replacement movies' player at 60 fps. The frames'
+was loaded and stored whole at every scene when this was measured, four times the bytes with MSAA; since 2026-12-24 a frame's
+first scene does not load it ("The frame's depth not read back"). ms a vblank at real speed, `--frame-rate 60`,
 the walk of `walk_tour.pad` from the tour's quick saves (four stretches of 300; 16.68 is full speed):
 
 | map | depth in main memory | with 4x MSAA | depth in video memory | with 4x MSAA |
@@ -1844,7 +1886,8 @@ Killzone: Mercenary and WipEout 2048 did, and the HUD, the menus and the text st
   it at map 9 2.8 ms against 3.8) and neither reads nor writes the world's depth (10 MB each way with 4x).
 - **The choice** (`DynRes`, on the display's thread): a picture is late when the chip still drew it to within 4 ms of
   the vblank it was due at (it is queued once all of it is sent, so only the chip holds it). Three late in a second: a
-  size smaller, at the third (at the second's end until 2026-12-23). A second with none, for 5 seconds while the pictures between are drawn: a size bigger tried, and if
+  size smaller, at the third (at the second's end until 2026-12-23; to the smallest size by another rule, "The smallest size
+  only where it helps"). A second with none, for 5 seconds while the pictures between are drawn: a size bigger tried, and if
   that is late again at once, the next try waits twice as long (up to a minute).
 - Map 9 at 720x408: the chip's time for a frame 13.0 ms against 15.5 at the whole size (the world 10.2, the rest 2.8,
   of which 0.5 the scaling up). With the pictures between always drawn (`KF4_VITA_BETWEEN_ALWAYS=1`), map 0's pictures
@@ -2337,8 +2380,8 @@ as `NAME=value` options of `vita_run.sh`:
 - `KF4_VITA_EFFECTS_TOGETHER=0`: each small effect in its own draw. `KF4_VITA_AHEAD=us`: the time a frame for making models
   ready ahead (by what is left of the frame when not given; 0: none); `KF4_AHEAD_LOG=1` says when a map is done.
 - `KF4_VITA_FLOW=FROM,TO`: between two vblanks, a line for each step of a frame on each thread, and for the moment the chip is
-  done with each scene (`chip:`). `KF4_ENTER_LOG=1`: what a map's entry had to make. `KF4_VITA_SIZE_LOG=1`: the picture size
-  control's changes and why.
+  done with each scene (`chip:`). `KF4_ENTER_LOG=1`: what a map's entry had to make. `KF4_VITA_SIZE_LOG=1`: for
+  each picture its vblank, size and the chip's time past its turn (`SizeLog`).
 - `KF4_VITA_GS_LEAVE=bits`: 1 the effects, 2 the shadows left out. `KF4_VITA_GS_REFLECTION=1`: the mirrored world
   drawn whether its water is seen or not.
 - `KF4_VITA_GS_DUMP_BUFFERS=1`: with a picture, the small buffers the game draws into, as raw files.

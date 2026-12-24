@@ -39,6 +39,7 @@ enum {
     ST_STORE,    /* the texture store given uploads, copies and palettes (the GS's memory written) */
     ST_DECODE,   /* a texture not seen before: its texels read out of the uploads */
     ST_KEEP,     /* ... and put into the chip's memory */
+    ST_WATER,    /* the reflection's water: its corners worked out (draw_ripple) */
     ST_COUNT
 };
 

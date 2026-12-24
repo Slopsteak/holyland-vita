@@ -8904,12 +8904,32 @@ private:
         }
     }
 
+    // A float's whole part, held within an int's range (the chip's own conversion does; C leaves it open)
+    static int32_t whole_of(float f) { return f >= 2147483648.0f ? INT32_MAX : f <= -2147483648.0f ? INT32_MIN : int32_t(f); }
+
     // The reflection's rippled water (RD_PROGRAM_RIPPLE: port/render/ripple.hpp says what the game's
     // Wobble_DrawRippledModel does): each block of the part a strip as the EE sends it, its vertices made here, on
     // the CPU, in the EE's arithmetic for the places and plain floats for S and T, and given to the packet reader:
     // PRIM 0x54, then S, T and Q, and XYZ2 with its ADC, a vertex. The strip reads the reflection's buffer by where
     // on the screen the water's point, lifted by the frame's sine, is.
     void draw_ripple(const RdDraw &d, const RdCamera &cam, const TapeCamera *tc) {
+        Stage stage(ST_WATER);
+        // (a place in plain floats: the EE's, bit by bit, took 8 to 9 ms of a frame at map 14's pond. It is at most a
+        // sixteenth of a pixel from it. KF4_VITA_WATER_EXACT=1: the EE's)
+        static const bool exact = getenv("KF4_VITA_WATER_EXACT") != nullptr;
+        auto place = [](const RippleRecord &r, float x, float y, float z) {
+            if (exact) {
+                return ripple_place(r, x, y, z);
+            }
+            const float *m = r.vertex;
+            const float w = m[3] * x + m[7] * y + m[11] * z + m[15];
+            const float q = (w != 0.0f ? 1.0f / w : 3.0e38f) * 16.0f;
+            RipplePlace at;
+            at.x = whole_of((m[0] * x + m[4] * y + m[8] * z + m[12]) * q);
+            at.y = whole_of((m[1] * x + m[5] * y + m[9] * z + m[13]) * q);
+            at.z = whole_of((m[2] * x + m[6] * y + m[10] * z + m[14]) * q) >> 4;
+            return at;
+        };
         counts_.draws++;
         counts_.ripples++;
         RippleRecord k = ripple_record(d, cam);
@@ -8996,7 +9016,7 @@ private:
             bool past = false;
             for (uint32_t v = 0; v < n; v++) {
                 const int32_t *q = &mesh->vertices[size_t(v) * 16];
-                RipplePlace at = ripple_place(k, float(q[0]), float(q[1]), float(q[2]));
+                RipplePlace at = place(k, float(q[0]), float(q[1]), float(q[2]));
                 ripple_places_[v] = at;
                 const bool out = uint32_t(at.z) > 0xFFFF0u || ((at.x | at.y) & int32_t(0xFFFF0000u)) != 0;
                 past = past || out;
@@ -9031,7 +9051,7 @@ private:
                 int32_t i = int32_t(uint32_t(q[0]) + uint32_t(q[2]));
                 uint32_t cube = uint32_t(i) * uint32_t(i) * uint32_t(i);
                 uint32_t sine = (int32_t(cube) < 0 ? 0u - cube : cube) & 31u;
-                RipplePlace lifted = ripple_place(k, float(q[0]), float(q[1]) + k.sines[sine] * 5.0f, float(q[2]));
+                RipplePlace lifted = place(k, float(q[0]), float(q[1]) + k.sines[sine] * 5.0f, float(q[2]));
                 float st[2] = {float(lifted.x - 0x6C00) / 10240.0f, float(lifted.y - 0x7200) / 7168.0f};
                 uint32_t sb, tb, qb = 0x3F800000u;
                 if (kept) {

@@ -357,7 +357,7 @@ static const char *const dma_stage_names[ST_COUNT] = {
     "native: a mesh out of view's registers", "TEX0 written: its palette named", "native: the view's planes",
     "the buffer drawn into, found", "a picture between drawn",
     "uploads: hashed by their bytes", "uploads: the texture store given them",
-    "a new texture: read out of its uploads", "a new texture: put into the chip's memory"};
+    "a new texture: read out of its uploads", "a new texture: put into the chip's memory", "the reflection's water"};
 static const char *const game_stage_names[GST_COUNT] = {"the game's code", "waiting for the DMA thread", "asleep until a vblank",
                                                         "the sound chip", "native: a part's meshes found",
                                                         "native: a mesh made"};

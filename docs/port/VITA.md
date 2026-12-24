@@ -1824,6 +1824,34 @@ renderer's having been worked on at 60 since:
   width in the middle of the screen, and so lay over the game's frames, one and the other by turns. Only the game's
   own buffers had been given the wide view. (The checks of the pictures between had all been at 4:3.)
 
+### The fog, made at the corners (2026-12-24)
+
+In rooms with near, thick fog its edge was a straight line across the floor (map 41, the room with what hangs from its
+ceiling: clear to 450 units, full at 600; map 7's long hall: 1600 to 3200). The renderer made the fog at each pixel from its
+depth, so on a floor it began at one row of the screen. On a PS2, VU1 makes it at a triangle's corners (`A + B / w`, held
+to 0 to 255) and the GS runs it evenly over the screen between them: a large triangle that reaches into the fog grows
+dark from its near corner on, and the edge follows the triangles.
+
+GXM has no fog of its own for either. The vertex programs now make a corner's fog as VU1 does (`vertex_fog_source`) and
+give it times w, and w; the fragment program divides the one by the other, which is even on the screen as the GS's is.
+
+- **Triangles that reach behind the eye.** The game cuts those into 16 on a PS2, each piece's corners with their own fog; the
+  chip draws them whole. Such a corner gives `A w + B / 2` instead, which puts the fog about where the pieces have it, and
+  comes in from twice the range on, so that nothing jumps as the player walks.
+- **Checked** against the game's own way (`--native-draw off`: VU1's code run, every triangle cut as on a PS2), in four views of
+  map 41: the two of the floor differ by at most 2 levels of 255 (by up to 23 with the fog at each pixel); the others differ
+  in a few hundred pixels, most of them the HUD's orb, which moves. Against the fog at each pixel, 13 views of maps 0, 6,
+  7, 13, 17, 41 and 43 and 22 pictures of the Holy Forest walk, water and all, have the same models in the same places, and
+  the fog is up to 11 levels apart in the walk.
+- **The edge has the triangles' shape**, as on a PS2: across the corners of map 41's floor it is a row of low peaks.
+- **vPos is not to be read in a vertex program.** With `fog_of(vPos)` the Vita's compiler made skinned models' places
+  wrong: a door near the eye was gone, another far behind the fog was drawn bright, a knight was missing. With the same dot
+  products written out again for the fog they are right, and views the fog does not reach are the same bytes as before.
+- **The time**: none that can be seen. The Holy Forest walk of 89 s, the picture held at 960x544, twice each: the chip 6.0 and 6.1 ms
+  past its turn on average (5.8 and 6.3 at each pixel), 57.4 to 57.6 pictures a second while moving (57.7). With the size left
+  to itself 59.2 and 59.7 (59.1).
+- `KF4_VITA_FOG=0`: at each pixel, as before.
+
 ### Fewer draw calls for the walls (2026-12-14)
 
 A map is drawn as lists of small meshes, and at map 0 85% of their draw calls had the set-up of the call before.
@@ -2502,6 +2530,7 @@ as `NAME=value` options of `vita_run.sh`:
   uploads and palettes with no name, a picture into a frame not taken.
 - `KF4_VITA_GS_LOG_SCENES=N`: from scene N, each scene's buffer and draws.
 - `KF4_VITA_GS_SLOW=us`: the native draws slower than that, by program and mesh.
+- `KF4_VITA_FOG=0`: the fog made at each pixel, not at the corners.
 - `KF4_VITA_EFFECTS_TOGETHER=0`: each small effect in its own draw. `KF4_VITA_AHEAD=us`: the time a frame for making models
   ready ahead (by what is left of the frame when not given; 0: none); `KF4_AHEAD_LOG=1` says when a map is done.
 - `KF4_VITA_FLOW=FROM,TO`: between two vblanks, a line for each step of a frame on each thread, and for the moment the chip is

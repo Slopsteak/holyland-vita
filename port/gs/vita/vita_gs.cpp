@@ -581,9 +581,37 @@ void patcher_free(void *, void *p) {
 // ---- The shaders (Cg, compiled on the Vita by its own compiler module through vitaShaRK, and kept as files) -----------
 // A native draw of program 0x000: port/render/shaders/vu1_000_maths.h in plain floats. aPos is the vertex's position
 // as VU1 memory has it; uM0-3 the rows of the vertex matrix taken on to the chip's clip space; the lights' dots, the
-// colours and the point lights as lit_colour's. The fog is made per pixel from w (vTex.z), which is right for a
-// triangle the chip cuts at the near plane too. UCOL: program 0x700's (the effects: port/platform/vu1_hle_700.c), whose
-// vertices have no colour of their own: the lights' times the model's colour (VU1 0x64), its alpha the model's.
+// colours and the point lights as lit_colour's. The fog is a corner's (vertex_fog_source). UCOL: program 0x700's (the
+// effects: port/platform/vu1_hle_700.c), whose vertices have no colour of their own: the lights' times the model's colour
+// (VU1 0x64), its alpha the model's.
+//
+// The fog, at the corners as the PS2 has it. VU1 makes a corner's value, A + B / w held to 0 to 1 (1 no fog), and the GS
+// runs it evenly over the screen: a large triangle that reaches into the fog grows dark from its near corner on. Made at
+// each pixel the fog starts at one depth, a straight line across a floor. What the chip carries over a triangle is even in
+// the world, so a corner gives its fog times w, and w: the one over the other is even on the screen (the fragment program).
+// A triangle with a corner behind the eye or out of the range the GS can draw (2048 pixels from the middle) the game cuts
+// into 16 (ModelScreen_CutClippedTriangles), each with its corners' fog. The chip draws it whole: such a corner's number,
+// A w + B / 2, brings the start of the fog to about where those pieces have it, and what it shares with the triangle beside
+// it is that one's. It comes in from twice the range on, so that nothing jumps. fog_of's x, y and w are worked out again
+// for it and not read from vPos: with vPos given to it the Vita's compiler placed the skinned models wrong (doors and
+// knights gone, or small and far away). FOG_PIXEL (KF4_VITA_FOG=0): at each pixel
+const char *const vertex_fog_source = R"(
+#if FOG_PIXEL
+float2 fog_of(float x, float y, float w) {
+    return float2(w, 1.0);
+}
+#else
+uniform float4 uFogAB;
+float2 fog_of(float x, float y, float w) {
+    float own = min(max(uFogAB.x * w + uFogAB.y, 0.0), w);
+    float reach = max(max(abs(x) * 0.15625, abs(y) * 0.109375), 1.0);
+    float outside = saturate(2.0 - w / reach);
+    own = own + outside * max(uFogAB.x * w + uFogAB.y * 0.5 - own, 0.0);
+    return float2(own, w);
+}
+#endif
+)";
+
 const char *const mesh_vertex_source = R"(
 uniform float4 uM0;
 uniform float4 uM1;
@@ -633,7 +661,7 @@ void main(float4 aPos, float4 aNrm, float2 aSt, float4 aCol,
     st = st + uWave[(int)aNrm.w].xy;
     st = st - 65536.0 * floor((st + 32768.0) * 0.0000152587890625);
 #endif
-    vTex = float4(st * uTex.xy, dot(uM3, aPos), 1.0);
+    vTex = float4(st * uTex.xy, fog_of(dot(uM0, aPos), dot(uM1, aPos), dot(uM3, aPos)));
 }
 )";
 
@@ -671,7 +699,7 @@ void main(float4 aPos, float4 aNrm, float4 aSt, float4 aCol,
 #if SPHERE
     vCol = float4(1.0, 1.0, 1.0, min(aSt.w * uScale.w + uBias.w, 255.0) * 0.00392156862745);
     float2 st = float2(dot(uSph[s * 2].xyz, aNrm.xyz), dot(uSph[s * 2 + 1].xyz, aNrm.xyz)) * 0.5 + 0.5;
-    vTex = float4(st * uTex.xy, w, 1.0);
+    vTex = float4(st * uTex.xy, fog_of(dot(uM[s * 4], p), dot(uM[s * 4 + 1], p), w));
 #else
     float3 d = max(float3(dot(uL[s * 3].xyz, aNrm.xyz), dot(uL[s * 3 + 1].xyz, aNrm.xyz), dot(uL[s * 3 + 2].xyz, aNrm.xyz)), 0.0);
     float3 lit = uC0.xyz * d.x + uC1.xyz * d.y + uC2.xyz * d.z + uAmb.xyz;
@@ -685,7 +713,7 @@ void main(float4 aPos, float4 aNrm, float4 aSt, float4 aCol,
     }
 #endif
     vCol = float4(c, min(aSt.z * uScale.w + uBias.w, 255.0)) * 0.00392156862745;
-    vTex = float4(aSt.xy * uTex.xy, w, 1.0);
+    vTex = float4(aSt.xy * uTex.xy, fog_of(dot(uM[s * 4], p), dot(uM[s * 4 + 1], p), w));
 #endif
 }
 )";
@@ -713,13 +741,17 @@ void main(float4 aPos, float4 aNrm, float2 aSt, float4 aCol,
 }
 )";
 
-// The GIF's own primitives: placed on the CPU
+// The GIF's own primitives: placed on the CPU, the fog VU1's (even on the screen: as vertex_fog_source has it)
 const char *const prim_vertex_source = R"(
 void main(float4 aPos, float3 aTex, float4 aCol,
           out float4 vPos : POSITION, out float4 vCol : COLOR0, out float4 vTex : TEXCOORD0) {
     vPos = aPos;
     vCol = aCol;
+#if FOG_PIXEL
     vTex = float4(aTex, 1.0);
+#else
+    vTex = float4(aTex.xy, aTex.z * aPos.w, aPos.w);
+#endif
 }
 )";
 
@@ -735,7 +767,7 @@ void main(float4 aPos, float2 aSt, float4 aCol,
           out float4 vPos : POSITION, out float4 vCol : COLOR0, out float4 vTex : TEXCOORD0) {
     vPos = float4(dot(uM0, aPos), dot(uM1, aPos), dot(uM2, aPos), dot(uM3, aPos));
     vCol = aCol;
-    vTex = float4(aSt * uTex.xy, dot(uM3, aPos), 1.0);
+    vTex = float4(aSt * uTex.xy, fog_of(dot(uM0, aPos), dot(uM1, aPos), dot(uM3, aPos)));
 }
 )";
 
@@ -747,7 +779,9 @@ uniform sampler2D uTexture;
 #endif
 uniform half4 uFogCol;
 uniform half4 uAlpha;
+#if FOG_PIXEL
 uniform float4 uFogAB;
+#endif
 half4 main(half4 vCol : COLOR0, float4 vTex : TEXCOORD0) : COLOR {
     half4 c = vCol;
 #if TME
@@ -782,7 +816,9 @@ half4 main(half4 vCol : COLOR0, float4 vTex : TEXCOORD0) : COLOR {
         discard;
     }
 #endif
-#if FOG == 1
+#if FOG && !FOG_PIXEL
+    c.xyz = lerp(uFogCol.xyz, c.xyz, (half)saturate(vTex.z / vTex.w));
+#elif FOG == 1
     c.xyz = lerp(uFogCol.xyz, c.xyz, (half)saturate(vTex.z));
 #elif FOG == 2
     c.xyz = lerp(uFogCol.xyz, c.xyz, (half)saturate(uFogAB.x + uFogAB.y / vTex.z));
@@ -801,6 +837,12 @@ void shark_log(const char *msg, shark_log_level level, int line) {
 }
 
 bool shark_up = false, shark_failed = false;
+
+// (KF4_VITA_FOG=0, a test: the fog made at each pixel, as before 2026-12-24: vertex_fog_source)
+const char *fog_define() {
+    static const bool pixel = getenv("KF4_VITA_FOG") && atoi(getenv("KF4_VITA_FOG")) == 0;
+    return pixel ? "#define FOG_PIXEL 1\n" : "#define FOG_PIXEL 0\n";
+}
 
 // A shader's program: from its file if this source was compiled before, else compiled now and kept
 const SceGxmProgram *compile(const std::string &source, shark_type type) {
@@ -907,7 +949,7 @@ struct Uniform {
 struct VertexProgram {
     const SceGxmProgram *gxp = nullptr;
     SceGxmVertexProgram *program = nullptr;
-    Uniform m[4], l[3], c[3], amb, tex, pp, pc, wave, col, cut;
+    Uniform m[4], l[3], c[3], amb, tex, pp, pc, wave, col, cut, fogab;
     // (the skinned models': the two sets' matrix rows and light rows, the tint, the sphere matrices' rows)
     Uniform sets, set_lights, scale, bias, sphere;
 };
@@ -4041,6 +4083,7 @@ private:
         v.wave.find(v.gxp, "uWave");
         v.col.find(v.gxp, "uCol");
         v.cut.find(v.gxp, "uCut");
+        v.fogab.find(v.gxp, "uFogAB");
         v.sets.find(v.gxp, "uM");
         v.set_lights.find(v.gxp, "uL");
         v.scale.find(v.gxp, "uScale");
@@ -4074,7 +4117,7 @@ private:
         for (int i = 0; i < 5; i++) { // (the fifth: the effects')
             std::string source = std::string("#define PL ") + ((i & 1) ? "1" : "0") + "\n#define WAVE " +
                                  ((i & 2) ? "1" : "0") + "\n#define UCOL " + ((i & 4) ? "1" : "0") + "\n" +
-                                 mesh_vertex_source;
+                                 fog_define() + vertex_fog_source + mesh_vertex_source;
             if (!make_vertex_program(mesh_programs_[i], source, mesh, mesh_names, 4, MESH_VERTEX)) {
                 return false;
             }
@@ -4091,7 +4134,7 @@ private:
                                                       {0, 48, SCE_GXM_ATTRIBUTE_FORMAT_F32, 4, 0}};
         for (int i = 0; i < 3; i++) {
             std::string source = std::string("#define PL ") + (i == 1 ? "1" : "0") + "\n#define SPHERE " +
-                                 (i == 2 ? "1" : "0") + "\n" + skin_vertex_source;
+                                 (i == 2 ? "1" : "0") + "\n" + fog_define() + vertex_fog_source + skin_vertex_source;
             if (!make_vertex_program(skin_programs_[i], source, skin, mesh_names, 4, SKIN_VERTEX)) {
                 return false;
             }
@@ -4115,8 +4158,9 @@ private:
         // (KF4_VITA_EFFECTS_TOGETHER=0: each a draw of its own)
         const char *together = getenv("KF4_VITA_EFFECTS_TOGETHER");
         effects_together_ = (!together || atoi(together) != 0) &&
-                            make_vertex_program(effect_program_, effect_vertex_source, effect, effect_names, 3, sizeof(EffectVertex));
-        return make_vertex_program(prim_program_, prim_vertex_source, prim, prim_names, 3, PRIM_VERTEX);
+                            make_vertex_program(effect_program_, std::string(fog_define()) + vertex_fog_source + effect_vertex_source,
+                                                effect, effect_names, 3, sizeof(EffectVertex));
+        return make_vertex_program(prim_program_, std::string(fog_define()) + prim_vertex_source, prim, prim_names, 3, PRIM_VERTEX);
     }
 
     // A buffer of a screen's size: its pixels, its surface to draw into and its texture to read
@@ -4730,6 +4774,7 @@ private:
         if (!half) {
             strcat(defines, "#define half float\n#define half4 float4\n");
         }
+        strcat(defines, fog_define());
         s.gxp = compile(std::string(defines) + fragment_source, SHARK_FRAGMENT_SHADER);
         if (!s.gxp || sceGxmShaderPatcherRegisterProgram(patcher_, s.gxp, &s.id) < 0) {
             s.failed = true;
@@ -8147,6 +8192,7 @@ private:
                 set(buffer, effect_program_.m[row], 4, rows[row]);
             }
             set(buffer, effect_program_.tex, 4, tex);
+            set(buffer, effect_program_.fogab, 4, fog_ab_);
             if (effects_move_) {
                 tape_move(effect_program_, effects_camera_, s, effects_ws_, nullptr, false, false);
             }
@@ -8974,6 +9020,7 @@ private:
                 }
                 set(buffer, program.amb, 4, u.amb);
                 set(buffer, program.tex, 4, u.tex);
+                set(buffer, program.fogab, 4, fog_ab_);
                 set(buffer, program.pp, 16, u.pp);
                 set(buffer, program.pc, 16, u.pc);
                 set(buffer, program.wave, 64, u.wave);
@@ -10757,6 +10804,7 @@ private:
             }
             set(buffer, program.amb, 4, d.light_col[3]);
             set(buffer, program.tex, 4, tex);
+            set(buffer, program.fogab, 4, fog_ab_);
             set(buffer, program.scale, 4, scale);
             set(buffer, program.bias, 4, bias);
             set(buffer, program.sphere, 16, &sphere[0][0]);

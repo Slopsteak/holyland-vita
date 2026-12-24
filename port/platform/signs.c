@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #ifdef __vita__
+#include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #endif
 
@@ -284,6 +285,22 @@ int port_sign_finer(uint64_t fingerprint, const uint32_t **rgba, uint32_t *scale
     return found;
 }
 
+#ifdef __vita__
+/* A picture moved out of the C heap into a block of its own, which the renderer can have the chip read where it is
+   (vita_gs.cpp's bind): the hints' is 4 MB, and copied for the chip as the first menu opened it was 50 ms of that frame */
+static uint32_t *chip_block(uint32_t *picture, uint32_t bytes) {
+    void *base = NULL;
+    SceUID block = sceKernelAllocMemBlock("kf4_buttons", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, (bytes + 4095) & ~4095u, NULL);
+
+    if (block < 0 || sceKernelGetMemBlockBase(block, &base) < 0) {
+        return picture;
+    }
+    memcpy(base, picture, bytes);
+    free(picture);
+    return base;
+}
+#endif
+
 /* The controller's buttons the menus show, finer (port/include/port/signs.h): the game's pictures of them in
    menu/menu.tmx, known by the FNV-1a of their indices as port/gs/shared/button_pictures_data.h lists them (the hints'
    only the English discs': their words are drawn in it), or the sheet by its colours as the shortcuts' HUD sends it */
@@ -318,6 +335,9 @@ static void buttons_load(ButtonPicture *b) { /* (with the lock) */
         uint32_t w = 0, h = 0, *p = read_png(path, b->width, b->height, &w, &h);
 
         if (p != NULL) {
+#ifdef __vita__
+            p = chip_block(p, w * h * 4);
+#endif
             b->picture = p;
             b->scale = w / b->width;
             fprintf(stderr, "[buttons] %s: %ux%u, %u times as fine\n", path, w, h, b->scale);

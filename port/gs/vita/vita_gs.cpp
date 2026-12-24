@@ -5864,6 +5864,23 @@ private:
         return blend_of(func, factor(ks_c, ks_1), factor(kd_c, kd_1), mask);
     }
 
+    // A mod's finer picture that is in a block of its own (port/platform/signs.c's chip_block), read by the chip where it is:
+    // null for one in the C heap, which is copied
+    const void *finer_mapped(const uint32_t *picture, uint32_t bytes) {
+        auto known = finer_blocks_.find(picture);
+        if (known == finer_blocks_.end()) {
+            void *base = nullptr;
+            const SceUID block = sceKernelFindMemBlockByAddr(picture, bytes);
+            const bool own = block >= 0 && sceKernelGetMemBlockBase(block, &base) >= 0 && base == picture;
+            const int err = own ? sceGxmMapMemory(base, (bytes + 4095) & ~4095u, SCE_GXM_MEMORY_ATTRIB_READ) : -1;
+            if (own && err < 0) {
+                fprintf(stderr, "[vita gs] a finer picture's block not mapped (0x%08x)\n", unsigned(err));
+            }
+            known = finer_blocks_.emplace(picture, err >= 0).first;
+        }
+        return known->second ? picture : nullptr;
+    }
+
     // The texture TEX0 and its registers name, kept in the chip's memory; null when it is not all uploads'
     const Bound *bind(const GsRegisterFile &r, uint32_t c, uint32_t cols, uint32_t rows) {
         Stage stage(ST_BIND);
@@ -5944,10 +5961,13 @@ private:
                                &finer, &finer_scale)) {
             // (the controller's buttons' sheet as a mod draws it, finer: port/include/port/signs.h)
             const uint32_t w = t.level_width(0) * finer_scale, h = t.level_height(0) * finer_scale;
-            uint8_t *data = static_cast<uint8_t *>(textures_arena_.take(w * h * 4, 16));
+            const void *data = finer_mapped(finer, w * h * 4);
+            if (uint8_t *copy = data ? nullptr : static_cast<uint8_t *>(textures_arena_.take(w * h * 4, 16))) {
+                copy_to_chip(copy, reinterpret_cast<const uint8_t *>(finer), size_t(w) * h * 4);
+                data = copy;
+            }
             SceGxmTexture made;
             if (data && sceGxmTextureInitLinear(&made, data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 1) >= 0) {
-                memcpy(data, finer, size_t(w) * h * 4);
                 Texels kept{made, t.level_width(0), t.level_height(0), false};
                 kept.finer = true;
                 it = texels_.emplace(texels_key, kept).first;
@@ -10279,6 +10299,7 @@ private:
     std::unordered_map<uint64_t, Bound> surface_bound_;
     bool surfaces_failed_ = false, snapshot_valid_ = false;
     Counts scene_from_;
+    std::unordered_map<const uint32_t *, bool> finer_blocks_; // the finer pictures met: mapped for the chip (finer_mapped)
     std::vector<uint8_t> ripple_adc_;
     std::unordered_map<uint64_t, std::array<float, 6>> ripple_boxes_; // the water's blocks' boxes (draw_ripple)
     std::vector<RipplePlace> ripple_places_;

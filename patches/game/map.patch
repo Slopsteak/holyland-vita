@@ -1,5 +1,5 @@
 diff --git a/src/game/map/map.c b/src/game/map/map.c
-index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3ef23a7a0 100644
+index 965bb47ba25a27f088dbea3d51766e4139b20161..a1ceb1462312e48b30bf448826901e3c11ed85a1 100644
 --- a/src/game/map/map.c
 +++ b/src/game/map/map.c
 @@ -17,6 +17,7 @@
@@ -19,9 +19,11 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
  void Packet_BeginGsRegisters(void);
  void Packet_AddGsRegister(int, s64);
  void Packet_EndGsRegisters(void);
-@@ -48,16 +51,19 @@ void Wobble_DrawRippledModel(ModelInstance *, int, int, int, int);
+@@ -47,17 +50,21 @@ void ModelScreen_CutClippedTriangles(ModelInstance *);
+ void Wobble_DrawRippledModel(ModelInstance *, int, int, int, int);
  void Map_SetOffscreenTarget(void);
  void Map_QueueSlotPacket(int, int);
++void NativeDraw_NextMap(int, int); /* PC */
  int Map_ClassifyRecordOnScreen(MapDrawRecord *, ModelInstance *);
 -void *memset(void *, int, u32);
  void Map_InsertRecordBySize(AreaNode *);
@@ -42,7 +44,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
  void Vector_Copy(void *, void *);
  char *Collision_RelocateMesh(char *, ModelInstance *, int);
  void Player_MoveByOffset(f32 *);
-@@ -66,7 +72,7 @@ void Map_OffsetRecords(int, f32 *);
+@@ -66,7 +73,7 @@ void Map_OffsetRecords(int, f32 *);
  void Map_OffsetRecord(MapRecordBounds *, f32 *);
  void Map_PlaceRecordModels(int);
  void MapItem_MoveMap(int, f32 *);
@@ -51,7 +53,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
  int Script_Start(int, int);
  void Player_StopFootstepSound(void);
  void Sound_StopAll(int);
-@@ -100,7 +106,7 @@ void GsDraw_QueueTexturedSprite(void *);
+@@ -100,7 +107,7 @@ void GsDraw_QueueTexturedSprite(void *);
  void TextureTable_QueueAll(TextureTableHeader *);
  void Model_DrawPosed(ModelInstance *);
  void GsDraw_SetDrawTarget(s64, s64, s64);
@@ -60,7 +62,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
  u32 *Packet_Alloc(int);
  void Packet_AppendToChain(u32 *, u32 *);
  void Vu0_LoadMatrix(void *);
-@@ -109,15 +115,17 @@ int Map_TestFlagBlockBit(int, int, int, int);
+@@ -109,15 +116,17 @@ int Map_TestFlagBlockBit(int, int, int, int);
  void Vu0_ProjectToScreen3(int *, int *, int *, f32 *, f32 *, f32 *);
  extern MapSlot map_slots[];
  extern MapDrawState map_draw_state;
@@ -81,7 +83,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
  extern EntitySpawnInfo *map_spawn_infos[2];
  extern MapItemDef *map_item_defs[2];
  extern s16 *map_item_model_kinds[2];
-@@ -138,12 +146,13 @@ extern u16 pad_state[];
+@@ -138,12 +147,13 @@ extern u16 pad_state[];
  extern PlayerState player_state;
  extern MapLightBlock map_object_default_lights;
  extern TextureTableHeader *D_00446790;
@@ -96,7 +98,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      MapSlot *slot;
      MapDrawRecord *record;
      MapSlotUnk08 *header;
-@@ -184,7 +193,7 @@ void Map_DrawRecords(int mode) {
+@@ -184,7 +194,7 @@ void Map_DrawRecords(int mode) {
              Packet_AddGsRegister(8, 0);
              Packet_EndGsRegisters();
              GsDraw_QueueFlush();
@@ -105,7 +107,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
                  flags = record->flags;
                  if ((flags & 2) && mode != 0) {
                      continue;
-@@ -199,22 +208,32 @@ void Map_DrawRecords(int mode) {
+@@ -199,24 +209,36 @@ void Map_DrawRecords(int mode) {
                      continue;
                  }
                  if (flags & 0x10) {
@@ -147,8 +149,12 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
 +                FrameInterp_MarkSky(0); /* PC */
              }
              MapObject_DrawAll(mode, 1, map);
++        } else if (mode == 0) {
++            NativeDraw_NextMap(map, 0); /* PC: the next map's models and textures made ready (game/native_draw/nd_ahead.c) */
          }
-@@ -224,6 +243,7 @@ void Map_DrawRecords(int mode) {
+     }
+ }
+@@ -224,6 +246,7 @@ void Map_DrawRecords(int mode) {
  /* Draws the map records of both map slots whose flag bit 0 is set, after the entities and items, switching
     z writes on and off as the records ask (flag 0x80). mode as for Map_DrawRecords. */
  void Map_DrawLateRecords(int mode) {
@@ -156,7 +162,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      MapSlot *slot;
      MapDrawRecord *record;
      MapSlotUnk08 *header;
-@@ -259,9 +279,9 @@ void Map_DrawLateRecords(int mode) {
+@@ -259,9 +282,9 @@ void Map_DrawLateRecords(int mode) {
              Packet_BeginGsRegisters();
              z_mask = 1;
              Packet_AddGsRegister(GS_REG_TEST_1, 0x5000D);
@@ -168,7 +174,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
                  flags = record->flags;
                  if ((flags & 2) && mode != 0) {
                      continue;
-@@ -283,22 +303,32 @@ void Map_DrawLateRecords(int mode) {
+@@ -283,23 +306,35 @@ void Map_DrawLateRecords(int mode) {
                      Packet_EndGsRegisters();
                  }
                  if (record->flags & 0x10) {
@@ -209,9 +215,12 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
                  GsDraw_QueueFlush();
 +                FrameInterp_MarkSky(0); /* PC */
              }
++        } else if (mode == 0) {
++            NativeDraw_NextMap(map, 1); /* PC: the next map's models and textures made ready (game/native_draw/nd_ahead.c) */
          }
      }
-@@ -308,9 +338,9 @@ void Map_DrawLateRecords(int mode) {
+     Packet_BeginGsRegisters();
+@@ -308,9 +343,9 @@ void Map_DrawLateRecords(int mode) {
  }
  
  /* the address rounded up to a multiple of 16 */
@@ -224,7 +233,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
  
      if (remainder != 0) {
          aligned = remainder - 0x10;
-@@ -333,7 +363,7 @@ void Map_ParseFile(int map) {
+@@ -333,7 +368,7 @@ void Map_ParseFile(int map) {
      int i;
      int offset;
      int size;
@@ -233,7 +242,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
  
      slot = &map_slots[map];
      memset(map_slot_objects[map], 0, sizeof(map_slot_objects[map]));
-@@ -344,15 +374,17 @@ void Map_ParseFile(int map) {
+@@ -344,15 +379,17 @@ void Map_ParseFile(int map) {
      /* the working memory: the models, then the two tables of the slot */
      // match: stored as a model pointer (it is room for models); as a char * it is scheduled earlier
      *(ModelInstance **)&memory->record_models = (ModelInstance *)work;
@@ -256,7 +265,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      slot->record_model_spare_bytes = work;
      work += header->record_model_count;
      // match: stored as a u8 *; as a char * the read of header->unk4C below comes one instruction late
-@@ -376,7 +408,7 @@ void Map_ParseFile(int map) {
+@@ -376,7 +413,7 @@ void Map_ParseFile(int map) {
      cursor += header->flag_block_count * 0x40;
      slot->origins = (Vector4 *)cursor;
      cursor += 0x200;
@@ -265,7 +274,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      cursor += header->object_count * 0x80;
      map_spawn_infos[map] = (EntitySpawnInfo *)cursor;
      cursor += header->spawn_count * 0x60;
-@@ -389,7 +421,7 @@ void Map_ParseFile(int map) {
+@@ -389,7 +426,7 @@ void Map_ParseFile(int map) {
      /* the parts the header gives offsets for */
      cursor = (char *)header;
      cursor += header->script_offset;
@@ -274,7 +283,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      offset = header->sound_bank_offset;
      cursor = (char *)header;
      cursor += header->packet_table_offset;
-@@ -403,19 +435,19 @@ void Map_ParseFile(int map) {
+@@ -403,19 +440,19 @@ void Map_ParseFile(int map) {
      }
      cursor = (char *)header;
      cursor += offset;
@@ -301,7 +310,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
  
      if (remainder != 0) {
          remainder -= 0x10;
-@@ -427,9 +459,9 @@ static inline u32 round_up_16(u32 address) {
+@@ -427,9 +464,9 @@ static inline u32 round_up_16(u32 address) {
  /* Builds the models of a map that was just read: one per record, then one per map object, with
     their collision meshes and motions. */
  void Map_BuildModels(int map) {
@@ -313,7 +322,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      MapSlotMemory *memory = &map_slot_memory[map];
      MapSlot *slot = &map_slots[map];
      MapSlotUnk08 *header = (MapSlotUnk08 *)memory->file_base;
-@@ -449,13 +481,13 @@ void Map_BuildModels(int map) {
+@@ -449,13 +486,13 @@ void Map_BuildModels(int map) {
      record = (MapRecordBounds *)slot->records;
      model = (ModelInstance *)memory->record_models;
      work = memory->work_cursor;
@@ -330,7 +339,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
              k = record->model_index;
              while (k-- > 0) {
                  cursor += *(int *)cursor;
-@@ -464,7 +496,7 @@ void Map_BuildModels(int map) {
+@@ -464,7 +501,7 @@ void Map_BuildModels(int map) {
              if (record->record_flags & 0x100) {
                  Vector_Copy(&model->position, record);
                  model->position.w = 1.0f;
@@ -339,7 +348,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
              }
              if (((ModelInstance **)slot->record_model_table)[record->model_index] == NULL) {
                  ((ModelInstance **)slot->record_model_table)[record->model_index] = model;
-@@ -483,12 +515,12 @@ void Map_BuildModels(int map) {
+@@ -483,12 +520,12 @@ void Map_BuildModels(int map) {
                  }
              }
              if (j >= i) {
@@ -355,7 +364,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
              } else {
                  model->strips = ((ModelInstance *)memory->record_models)[j].strips;
              }
-@@ -517,10 +549,10 @@ void Map_BuildModels(int map) {
+@@ -517,10 +554,10 @@ void Map_BuildModels(int map) {
          object->model = model;
          object->source = info;
          object->definition = (MapObjectUnk04 *)&map_object_defs[info->def_index * 0x80];
@@ -368,7 +377,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      for (i = 0; i < header->plain_object_model_count; i++) {
          object = map_slot_objects[map];
          for (j = 0; j < header->object_count; j++, object++) {
-@@ -536,23 +568,23 @@ void Map_BuildModels(int map) {
+@@ -536,23 +573,23 @@ void Map_BuildModels(int map) {
          }
          cursor = next; // match: retail bug, next is stale (or never set) when no object uses this model
      }
@@ -397,7 +406,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      for (i = 0; i < header->object_collision_count; i++) {
          next = cursor;
          object = map_slot_objects[map];
-@@ -560,7 +592,7 @@ void Map_BuildModels(int map) {
+@@ -560,7 +597,7 @@ void Map_BuildModels(int map) {
          for (j = 0; j < header->object_count; j++, object++) {
              if (object->definition->collision_mesh_index != 0xFFFF && object->source->collision_mesh_index == i) {
                  if (first == NULL) {
@@ -406,7 +415,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
                      first = object->model;
                  } else {
                      object->model->strips = first->strips;
-@@ -568,12 +600,12 @@ void Map_BuildModels(int map) {
+@@ -568,12 +605,12 @@ void Map_BuildModels(int map) {
              }
          }
      }
@@ -421,7 +430,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
              }
          }
          cursor = next; // match: retail bug, as above: next is only set when an object uses this motion
-@@ -654,7 +686,7 @@ void Map_OffsetRecords(int map, f32 *offset) {
+@@ -654,7 +691,7 @@ void Map_OffsetRecords(int map, f32 *offset) {
  /* Moves a map record and its model by an offset. */
  void Map_OffsetRecord(MapRecordBounds *record, f32 *offset) {
      if (record != NULL) {
@@ -430,7 +439,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
          Vector_Add(record, record, offset);
          Vector_Add(record->box_lowest, record->box_lowest, offset);
          Vector_Add(record->box_highest, record->box_highest, offset);
-@@ -676,7 +708,7 @@ void Map_PlaceRecordModels(int map) {
+@@ -676,7 +713,7 @@ void Map_PlaceRecordModels(int map) {
      record = (MapRecordBounds *)slot->records;
      if (record != NULL) {
          count = ((MapSlotUnk08 *)slot->header)->record_count;
@@ -439,7 +448,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
          for (i = 0; i < count; i++, record++, model++) {
              Vector_Copy(&model->position, record->position);
              model->position.w = 1.0f;
-@@ -719,14 +751,14 @@ void Map_InsertRecordBySize(AreaNode *node) {
+@@ -719,14 +756,14 @@ void Map_InsertRecordBySize(AreaNode *node) {
          cur = *head;
          while (cur != NULL && !(area < (cur->right - cur->left) * (cur->bottom - cur->top))) {
              prev = cur;
@@ -457,7 +466,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      }
  }
  
-@@ -740,14 +772,14 @@ void Map_UnlinkSlotRecords(int map) {
+@@ -740,14 +777,14 @@ void Map_UnlinkSlotRecords(int map) {
      while (node != NULL) {
          if (((u8)(AREA_NODE_WORD(node) >> 27) & 1) == map) {
              if (prev != NULL) {
@@ -475,7 +484,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      }
      if (prev == NULL) {
          record_boxes = NULL;
-@@ -758,14 +790,14 @@ void Map_UnlinkSlotRecords(int map) {
+@@ -758,14 +795,14 @@ void Map_UnlinkSlotRecords(int map) {
      while (node != NULL) {
          if (((u8)(AREA_NODE_WORD(node) >> 27) & 1) == map) {
              if (prev != NULL) {
@@ -493,7 +502,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      }
      if (prev == NULL) {
          backdrop_record_boxes = NULL;
-@@ -782,14 +814,14 @@ AreaNode *Map_FindRecordAt(f32 *point, f32 margin) {
+@@ -782,14 +819,14 @@ AreaNode *Map_FindRecordAt(f32 *point, f32 margin) {
      f32 best_distance;
      f32 distance;
  
@@ -510,7 +519,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
          if (USABLE(node) && IN_X(node) && IN_Z(node)) {
              DISTANCE(node->lowest_y, node->highest_y, point[1]);
          }
-@@ -797,7 +829,7 @@ AreaNode *Map_FindRecordAt(f32 *point, f32 margin) {
+@@ -797,7 +834,7 @@ AreaNode *Map_FindRecordAt(f32 *point, f32 margin) {
      if (best != NULL) {
          return best;
      }
@@ -519,7 +528,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
          if (USABLE(node) && IN_X(node) && IN_Y(node)) {
              DISTANCE(node->top, node->bottom, point[2]);
          }
-@@ -805,7 +837,7 @@ AreaNode *Map_FindRecordAt(f32 *point, f32 margin) {
+@@ -805,7 +842,7 @@ AreaNode *Map_FindRecordAt(f32 *point, f32 margin) {
      if (best != NULL) {
          return best;
      }
@@ -528,7 +537,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
          if (USABLE(node) && IN_Y(node) && IN_Z(node)) {
              DISTANCE(node->left, node->right, point[0]);
          }
-@@ -822,14 +854,14 @@ MapRecordInfo *Map_FindRecordAtInSlot(CameraState *position, f32 margin, int map
+@@ -822,14 +859,14 @@ MapRecordInfo *Map_FindRecordAtInSlot(CameraState *position, f32 margin, int map
      f32 best_distance;
      f32 distance;
  
@@ -545,7 +554,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
          if (USABLE_IN_MAP(node) && IN_X(node) && IN_Z(node)) {
              DISTANCE(node->lowest_y, node->highest_y, point[1]);
          }
-@@ -837,7 +869,7 @@ MapRecordInfo *Map_FindRecordAtInSlot(CameraState *position, f32 margin, int map
+@@ -837,7 +874,7 @@ MapRecordInfo *Map_FindRecordAtInSlot(CameraState *position, f32 margin, int map
      if (best != NULL) {
          return (MapRecordInfo *)best;
      }
@@ -554,7 +563,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
          if (USABLE_IN_MAP(node) && IN_X(node) && IN_Y(node)) {
              DISTANCE(node->top, node->bottom, point[2]);
          }
-@@ -845,7 +877,7 @@ MapRecordInfo *Map_FindRecordAtInSlot(CameraState *position, f32 margin, int map
+@@ -845,7 +882,7 @@ MapRecordInfo *Map_FindRecordAtInSlot(CameraState *position, f32 margin, int map
      if (best != NULL) {
          return (MapRecordInfo *)best;
      }
@@ -563,7 +572,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
          if (USABLE_IN_MAP(node) && IN_Y(node) && IN_Z(node)) {
              DISTANCE(node->left, node->right, point[0]);
          }
-@@ -1001,9 +1033,9 @@ void Map_DrawFreeCameraView(void) {
+@@ -1001,9 +1038,9 @@ void Map_DrawFreeCameraView(void) {
      Packet_BeginGsRegisters();
      Packet_AddGsRegister(0x1A, 0);
      Packet_AddGsRegister(0x1B, 0x248);
@@ -575,7 +584,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      Packet_EndGsRegisters();
      GsDraw_QueueFlush();
      for (map = 0; map < 2; map++) {
-@@ -1013,17 +1045,17 @@ void Map_DrawFreeCameraView(void) {
+@@ -1013,17 +1050,17 @@ void Map_DrawFreeCameraView(void) {
              for (i = 0; i < ((MapSlotUnk08 *)slot->header)->record_count; i++, record++) {
                  if (!(record->flags & 0x80000000)) {
                      if (record->flags & 0x10) {
@@ -601,7 +610,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
                  }
              }
          }
-@@ -1038,7 +1070,7 @@ void Map_DrawFreeCameraView(void) {
+@@ -1038,7 +1075,7 @@ void Map_DrawFreeCameraView(void) {
      Packet_EndGsRegisters();
      GsDraw_QueueFlush();
      memset(&quad, 0, sizeof(quad));
@@ -610,7 +619,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      quad.unk08 = 0x60;
      quad.prim = 0x156;
      quad.red = 0x80;
-@@ -1080,7 +1112,7 @@ void Map_DrawFreeCameraView(void) {
+@@ -1080,7 +1117,7 @@ void Map_DrawFreeCameraView(void) {
  /* Points both drawing contexts at the 256-pixel-wide 16-bit buffer at GS block 0x2BC0 with a 256x256
     scissor: draw mode 2 draws its second view there (GameLoop_DrawFrame). */
  void Map_SetOffscreenTarget(void) {
@@ -619,7 +628,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
  }
  
  /* Stretches 320x224 texels of the 16-bit buffer at GS block 0x2BC0 over the whole 640x448 screen, z
-@@ -1090,10 +1122,10 @@ void Map_StretchOffscreenToScreen(void) {
+@@ -1090,10 +1127,10 @@ void Map_StretchOffscreenToScreen(void) {
  
      Packet_BeginGsRegisters();
      Packet_AddGsRegister(GS_REG_TEST_1, 0x30000);
@@ -632,7 +641,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      quad.unk08 = 0x60;
      quad.prim = 0x116;
      quad.red = 0x80;
-@@ -1136,7 +1168,7 @@ void Map_QueueSlotPacket(int slot, int index) {
+@@ -1136,7 +1173,7 @@ void Map_QueueSlotPacket(int slot, int index) {
  
      packet_start = packet = Packet_Alloc(3);
      *packet++ = *map_slot->packets.items[index] | 0x30000000;
@@ -641,7 +650,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
      *packet++ = 0;
      *packet++ = 0;
      Packet_AppendToChain(packet_start, packet);
-@@ -1150,7 +1182,7 @@ void Map_QueuePacket(int *packet) {
+@@ -1150,7 +1187,7 @@ void Map_QueuePacket(int *packet) {
      if (packet != 0) {
          packet_start = cursor = Packet_Alloc(2);
          *cursor++ = *packet | 0x30000000;
@@ -650,7 +659,7 @@ index 965bb47ba25a27f088dbea3d51766e4139b20161..4515af84f4be481dd7ec8fb917f43de3
          *cursor++ = 0;
          *cursor++ = 0;
          Packet_AppendToChain(packet_start, cursor);
-@@ -1172,7 +1204,7 @@ u32 *Map_GetSlotPacket(int slot, int index) {
+@@ -1172,7 +1209,7 @@ u32 *Map_GetSlotPacket(int slot, int index) {
     it among the block's 16 pairs of that map's tag and flag instead. Returns 1 when set. */
  int Map_TestFlagBlockBit(int slot, int index, int other_slot, int bit) {
      MapFlagBlock *block = map_slots[slot].flag_blocks + index;
@@ -1138,7 +1147,7 @@ index b6d9f0e111e1c029c9fd11e439004f80a0b651ca..4fbb2625354ea4367b41fb50db7aaa86
      fog = &map_draw_state.current_fog_color;
      *fog = ((MapSlotUnk08 *)map_slots[0].header)->fog_color;
 diff --git a/src/game/map/map_load.c b/src/game/map/map_load.c
-index 75d13e205ec0fe6ed66f482f61f10d55071b0946..db81e2a72eb71bd0c27f4274f1a0df229acec302 100644
+index 75d13e205ec0fe6ed66f482f61f10d55071b0946..b4fb85818afbeb22b369aab5642a8a29481d7349 100644
 --- a/src/game/map/map_load.c
 +++ b/src/game/map/map_load.c
 @@ -8,10 +8,11 @@
@@ -1162,7 +1171,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..db81e2a72eb71bd0c27f4274f1a0df22
  void Map_ParseFile(int);
  void Map_BuildModels(int);
  void Map_OffsetRecords(int, f32 *);
-@@ -68,11 +68,113 @@ void MapLoad_Reset(void) {
+@@ -68,11 +68,115 @@ void MapLoad_Reset(void) {
      map_load_request.map = 0xFFFF;
  }
  
@@ -1267,6 +1276,8 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..db81e2a72eb71bd0c27f4274f1a0df22
 +    return NULL;
 +}
 +
++int NativeDraw_NextMapInUse(void); /* PC */
++
  /* Starts, queues and steps the background load of the map next to where the player stands. */
  void MapLoad_Update(void) {
      MapSlot *current = &map_slots[current_map_slot];
@@ -1276,7 +1287,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..db81e2a72eb71bd0c27f4274f1a0df22
      MapLoadRequest *request;
  
      if (map_load_committed != 0) {
-@@ -84,8 +186,12 @@ void MapLoad_Update(void) {
+@@ -84,8 +188,12 @@ void MapLoad_Update(void) {
      } else {
          record = NULL;
      }
@@ -1291,7 +1302,18 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..db81e2a72eb71bd0c27f4274f1a0df22
          if (current->tag != request->map) {
              if (other->loaded == 0 || other->tag != request->map) {
                  if (map_load_state.request == NULL || map_load_state.request->map != request->map) {
-@@ -117,7 +223,8 @@ void MapLoad_Update(void) {
+@@ -100,6 +208,10 @@ void MapLoad_Update(void) {
+     }
+     if (map_load_state.next_request != NULL && map_load_state.step != 4) {
+         map_load_state.step = 2;
++        if (NativeDraw_NextMapInUse()) { /* PC: the frame being sent may read the file's textures (nd_ahead.c): two frames, as step 0 waits */
++            map_load_state.timer = 2;
++            map_load_state.step = 1;
++        }
+         map_load_state.request = map_load_state.next_request;
+         map_load_state.next_request = NULL;
+         if (map_load_state.file_handle != -1) {
+@@ -117,7 +229,8 @@ void MapLoad_Update(void) {
          }
      }
      if (!((s32)(map_load_state.flags.raw >> 1) & 1)) {

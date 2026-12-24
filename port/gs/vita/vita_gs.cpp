@@ -1486,6 +1486,7 @@ std::atomic<uint32_t> rec_screen_us{0}; // (the longest a picture took from the 
 struct RecLine {
     uint32_t us, vblank_us, game_us, dma_us, chip_us, screen_us, disc_us;
     uint32_t draws, triangles, uploads, upload_kb, resets, between, vblank, waited_us, rest;
+    uint32_t stayed, flips; // (the screen's vblanks the picture that stayed longest was on it, and the pictures put there)
     uint8_t flipped, size, mhz_div4, pad;
     int16_t map;
     float x, z, heading;
@@ -1516,7 +1517,7 @@ int rec_writer(SceSize, void *) {
             if (f) {
                 fprintf(stderr, "[vita gs] recording the performance into %s\n", path);
                 fprintf(f, "ms,frame_ms,shown,game_ms,dma_ms,chip_ms,to_screen_ms,disc_ms,draws,triangles,uploads,new_texture_kb,resets,"
-                           "between,size,mhz,map,x,z,heading,vblank,waited_ms,rest\n");
+                           "between,size,mhz,map,x,z,heading,vblank,waited_ms,rest,stayed,flips\n");
                 rec_got.store(rec_put.load(std::memory_order_acquire), std::memory_order_relaxed);
             }
         }
@@ -1529,10 +1530,10 @@ int rec_writer(SceSize, void *) {
             }
             for (; got != put; got++) {
                 const RecLine &r = rec_ring[got % REC_RING];
-                fprintf(f, "%.1f,%.2f,%u,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%d,%.0f,%.0f,%.3f,%u,%.2f,%u\n", r.us / 1000.0,
+                fprintf(f, "%.1f,%.2f,%u,%.2f,%.2f,%.2f,%.2f,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%d,%.0f,%.0f,%.3f,%u,%.2f,%u,%u,%u\n", r.us / 1000.0,
                         r.vblank_us / 1000.0, r.flipped, r.game_us / 1000.0, r.dma_us / 1000.0, r.chip_us / 1000.0,
                         r.screen_us / 1000.0, r.disc_us / 1000.0, r.draws, r.triangles, r.uploads, r.upload_kb, r.resets, r.between, r.size,
-                        r.mhz_div4 * 4u, r.map, r.x, r.z, r.heading, r.vblank, r.waited_us / 1000.0, r.rest);
+                        r.mhz_div4 * 4u, r.map, r.x, r.z, r.heading, r.vblank, r.waited_us / 1000.0, r.rest, r.stayed, r.flips);
             }
             rec_got.store(got, std::memory_order_relaxed);
             if (!on) {
@@ -1546,6 +1547,8 @@ int rec_writer(SceSize, void *) {
     }
     return 0;
 }
+
+std::atomic<uint32_t> rec_stayed{0}, rec_flips{0}; // (RecLine::stayed, flips)
 
 void display_callback(const void *data) {
     const DisplayData *d = static_cast<const DisplayData *>(data);
@@ -1592,6 +1595,15 @@ void display_callback(const void *data) {
         sceDisplayWaitVblankStart();
     }
     flip_pace.shown();
+    {
+        static int before = 0;
+        const uint32_t stayed = uint32_t(flip_pace.count - before);
+        before = flip_pace.count;
+        uint32_t most = rec_stayed.load(std::memory_order_relaxed);
+        while (stayed > most && !rec_stayed.compare_exchange_weak(most, stayed, std::memory_order_relaxed)) {
+        }
+        rec_flips.fetch_add(1, std::memory_order_relaxed);
+    }
     flow.note("on the screen, instead of", d->phys, d->before);
     if (d->before >= 0) {
         on_screen[d->before].fetch_sub(1);
@@ -1984,7 +1996,7 @@ struct Counts {
     uint64_t us_scene_gpu = 0, scene_gpu_n = 0; // (KF4_VITA_SCENE_TIME: the chip's time for the screens' scenes)
     uint64_t us_small_gpu = 0, small_gpu_n = 0; // (and for the game's own buffers': the reflection's, at maps 8, 9 and 14)
     uint64_t us_world_gpu = 0, world_gpu_n = 0, us_rest_gpu = 0, rest_gpu_n = 0; // (and of those: a world drawn smaller, the rest)
-    uint64_t meshes_ahead = 0;
+    uint64_t meshes_ahead = 0, textures_ahead = 0;
     uint64_t effects_together = 0, effect_groups = 0, effects_lost = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
@@ -2736,9 +2748,9 @@ public:
         fprintf(out, "[stats] vita gs skinned models' parts as one: %llu made, %llu left as they are; %llu draws for %llu of the game's\n",
                 (unsigned long long)c.skin_lists_made, (unsigned long long)c.skin_lists_left, (unsigned long long)c.skin_groups,
                 (unsigned long long)c.skin_batches);
-        fprintf(out, "[stats] vita gs effects drawn together: %llu in %llu draws, %llu draws not made for want of memory; %llu meshes made ready ahead; the models hold %.1f of %.1f MB\n",
+        fprintf(out, "[stats] vita gs effects drawn together: %llu in %llu draws, %llu draws not made for want of memory; %llu meshes and %llu textures made ready ahead; the models hold %.1f of %.1f MB\n",
                 (unsigned long long)c.effects_together, (unsigned long long)c.effect_groups, (unsigned long long)c.effects_lost,
-                (unsigned long long)c.meshes_ahead, double(meshes_arena_.used + meshes_more_.used) / 1048576.0,
+                (unsigned long long)c.meshes_ahead, (unsigned long long)c.textures_ahead, double(meshes_arena_.used + meshes_more_.used) / 1048576.0,
                 double(meshes_arena_.size + meshes_more_.size) / 1048576.0);
         fprintf(out, "[stats] vita gs effects: %llu draws; shadows: %llu draws, the stencil cleared for them %llu times; "
                      "%llu screen passes; %llu draws of the reflection's water, %llu of the weapon's trail; %llu meshes of the "
@@ -5373,6 +5385,8 @@ private:
             int begun;
             r.vblank = uint32_t(vblanks_ - port_session_base(&begun)); // (as a recorded session counts them)
             r.waited_us = waited_us_;
+            r.stayed = rec_stayed.exchange(0, std::memory_order_relaxed);
+            r.flips = rec_flips.exchange(0, std::memory_order_relaxed);
             r.rest = uint32_t(vblanks_ < slow_until_) + 2u * uint32_t(vblanks_ < between_off_until_);
             rec_put.fetch_add(1, std::memory_order_release);
         }
@@ -7997,8 +8011,11 @@ private:
             for (uint32_t i = 0; i < held.count && meshes_arena_.used + meshes_more_.used + MESH_MORE_BYTES < meshes_arena_.size + meshes_more_.size; i++) {
                 if (held.meshes[i]->format == uint32_t(RD_VF_PACKED16)) {
                     PORT_STAGE(ST_MESH);
-                    mesh_of(*held.meshes[i]);
+                    const GpuMesh &g = mesh_of(*held.meshes[i]);
                     counts_.meshes_ahead++;
+                    if (d.id[1] && keep_) {
+                        textures_ahead(g);
+                    }
                 }
             }
             return;
@@ -9687,6 +9704,27 @@ private:
         for (int k = 0; k < 5; k++) {
             for (int i = 0; i < 3; i++) {
                 v.a[k][i] = std::fabs(v.n[k][i]);
+            }
+        }
+    }
+
+    // The textures a mesh of the next map is drawn with, found as its draws will find them: the registers of each run
+    // written, its texture bound (game/native_draw/nd_ahead.c sent them before it). Not when little memory is left.
+    void textures_ahead(const GpuMesh &g) {
+        for (const Run &run : g.runs) {
+            const GsRegisterFile &r = front_.registers();
+            if (put_ops(run.ops, r.reg[gs_reg::fogcol])) {
+                state_changed();
+            }
+            const uint32_t prim = front_.prim_in_effect(), c = bits(prim, 9, 1);
+            if (!bits(prim, 4, 1) || textures_arena_.used + (4u << 20) > textures_arena_.size) {
+                continue;
+            }
+            const uint64_t tex0 = r.reg[gs_reg::tex0_1 + c], misses = counts_.bind_misses;
+            uint32_t down = 0;
+            if (source_surface(bits(tex0, 0, 14), bits(tex0, 14, 6), down) < 0) {
+                bind(r, c, 0, 0);
+                counts_.textures_ahead += counts_.bind_misses - misses;
             }
         }
     }

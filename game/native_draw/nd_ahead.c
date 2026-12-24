@@ -7,7 +7,12 @@
    (docs/port/VITA.md, "Models made ready ahead"). Nothing is drawn by it: the draw it queues
    (RD_PROGRAM_PREPARE) only names the meshes, and one that is seen first is made at once, as ever.
 
-   KF4_VITA_AHEAD=us: the time a frame for it on the game's thread (1500); 0: none. KF4_AHEAD_LOG=1 says when a map
+   The next map, whose file waits in memory until the player stands where it is seen (map_load.c's step 5), is gone
+   through before the game sets it up (NativeDraw_NextMap): its models as the set-up will leave them, and its
+   textures, sent and read as its first draws would (docs/port/VITA.md, "The next map made ready").
+
+   KF4_VITA_AHEAD=us: the time a frame for it on the game's thread (1500); 0: none. KF4_VITA_NEXT=0: not the next
+   map; KF4_VITA_NEXT_TEXELS=KB: the textures a frame of it (64; 0: its models alone). KF4_AHEAD_LOG=1 says when a map
    is done. */
 #include "common.h"
 #include "model/model.h"
@@ -15,6 +20,7 @@
 #include "collision/collision.h"
 #include "map_object/map_object.h"
 #include "gfx/gs.h"
+#include "gfx/texture.h"
 #include "port/profile.h"
 #include "port/render.h"
 
@@ -25,11 +31,18 @@
 void Packet_BeginGsRegisters(void);
 void Packet_AddGsRegister(int reg, s64 value);
 void Packet_EndGsRegisters(void);
+void Map_QueuePacket(int *);
+void GsDraw_QueueTexFlush(void);
+void TextureTable_QueueEnabled(TextureTableHeader *, s32);
+void ModelTexture_ResetSlots(void);
+u32 NativeDraw_CurrentCamera(void);
 
 extern MapSlot map_slots[];
 extern MapSlotMemory map_slot_memory[2];
 extern int current_map_slot;
 extern MapObject map_slot_objects[][0x200];
+extern MapLoadState map_load_state;
+extern char map_object_defs[];
 
 #define AHEAD_MESHES 16          /* a step's blocks: some parts have many hundreds */
 #define AHEAD_KEEP_FRAMES 3600   /* how long a model made ready stays, not seen */
@@ -73,12 +86,9 @@ static ModelInstance *model_at(int map, int index, int *end) {
     return NULL;
 }
 
-/* Once a frame, after its first camera is known (native_draw.c) */
-void NativeDraw_MakeAhead(u32 camera) {
-    static RdMesh meshes[AHEAD_MESHES];
+/* The time a frame for it, in us */
+static int ahead_budget(void) {
     static int budget = -1;
-    u64 until = 0;
-    int i;
 
     if (budget < 0) {
         const char *us = getenv("KF4_VITA_AHEAD");
@@ -89,6 +99,348 @@ void NativeDraw_MakeAhead(u32 camera) {
         budget = us ? atoi(us) : 0;
 #endif
     }
+    return budget;
+}
+
+/* The meshes named to the renderer, which makes them; with_textures: and what each is drawn with */
+static void queue_prepare(u32 camera, const RdMesh *meshes, int count, int with_textures) {
+    RdDraw d;
+    u64 value;
+
+    memset(&d, 0, sizeof(d));
+    d.kind = RD_KIND_MAP_RECORD;
+    d.id[1] = (u32)with_textures;
+    d.program = RD_PROGRAM_PREPARE;
+    d.camera = camera;
+    value = rd_draw(&d, meshes, (u32)count);
+    if (value != 0) {
+        Packet_BeginGsRegisters();
+        Packet_AddGsRegister(PORT_GS_REG_NATIVE_DRAW, (s64)value);
+        Packet_EndGsRegisters();
+    }
+}
+
+/* ---- The next map, its file in memory and not set up ------------------------------------------- */
+
+#define NEXT_MODELS 1024
+#define NEXT_TEXTURES 512
+#define NEXT_BLOCK 0x8000   /* the largest block taken */
+#define NEXT_AGAIN 1800     /* frames after which it is gone through again: what is not asked for is let go */
+
+enum { NEXT_RECORDS, NEXT_LATE, NEXT_OBJECTS, NEXT_DONE };
+enum { USED = 1, USED_LATE = 2, USED_BLENDED = 4 };
+
+static struct {
+    const char *file;              /* the map file it goes through; NULL: none waits */
+    s32 size;
+    int phase;                     /* NEXT_* */
+    int model;                     /* the next one of the phase, */
+    const char *at;                /* its file (NULL: the phase's first is to be found), */
+    int part, block;               /* its part, that part's block */
+    u32 offset;                    /* and so far into the part's data */
+    int palette_block, palette_part; /* the block that loads the model's palette: -1 none, -2 not looked for */
+    u32 palette_offset;
+    RdMesh palette_mesh;
+    int refused;
+    int wait;                      /* frames until it is gone through again */
+    int sent;                      /* the file's textures have been sent: the frame in flight may read them */
+    u32 blocks, qwords, textures, kilobytes, frames; /* (KF4_AHEAD_LOG) */
+    int texture_count;
+    u64 texture_seen[NEXT_TEXTURES];
+    u8 used[NEXT_MODELS];          /* USED_* of each record model */
+} next;
+
+/* (map_load.c) Whether the DMA may still read the waiting file: asked once, when another takes its place */
+int NativeDraw_NextMapInUse(void) {
+    int sent = next.sent;
+
+    next.file = NULL;
+    next.sent = 0;
+    return sent;
+}
+
+static const char *next_records(const MapSlotUnk08 *header) {
+    return (const char *)header + 0x17C0;
+}
+
+/* Which lists each record model's records are drawn in, and whether the set-up blends it (Map_BuildModels) */
+static void next_begin(const MapSlotUnk08 *header) {
+    const MapRecordBounds *record = (const MapRecordBounds *)next_records(header);
+    int i;
+
+    memset(&next, 0, sizeof(next));
+    next.file = (const char *)header;
+    next.size = header->file_size;
+    for (i = 0; i < header->record_count; i++, record++) {
+        if (record->model_index < NEXT_MODELS) {
+            next.used[record->model_index] |= (record->record_flags & 1 ? USED_LATE : USED) | (record->record_flags & 0x202 ? USED_BLENDED : 0);
+        }
+    }
+}
+
+/* Whether a map object is drawn with plain object model `index` (Map_BuildModels: one that none is drawn with is
+   not stepped over) */
+static int next_object_used(const MapSlotUnk08 *header, int index) {
+    const MapObjectUnk08 *info = (const MapObjectUnk08 *)(next_records(header) + header->record_count * 0x80 + header->flag_block_count * 0x40 + 0x200);
+    int i;
+
+    for (i = 0; i < header->object_count; i++, info++) {
+        MapObject probe;
+
+        memset(&probe, 0, sizeof(probe));
+        probe.definition = (MapObjectUnk04 *)&map_object_defs[info->def_index * 0x80];
+        if (info->model_index == index && probe.definition->model_index != 0xFFFF && !(MAP_OBJECT_DEF_WORD(&probe) & 0x100)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void next_model(void) {
+    next.model++;
+    next.part = 0;
+    next.block = 0;
+    next.offset = 0;
+    next.palette_block = -2;
+    next.palette_mesh = 0;
+    next.refused = 0;
+}
+
+static void next_phase(int phase) {
+    next.phase = phase;
+    next.model = -1;
+    next.at = NULL;
+    next_model();
+}
+
+/* The mesh of a block of the file, as the set-up will leave the block: its words are written into a copy, since the
+   set-up itself looks at what it finds in the file (Model_SetUpPosed: whether a block is blended) */
+static RdMesh next_mesh(const char *block, int loads_palette, int flags) {
+    static u64 copy[NEXT_BLOCK / 8];
+    ModelPartData *data = (ModelPartData *)copy;
+    u32 bytes = (*(const u16 *)block + 1u) * 16;
+
+    if (bytes > sizeof(copy)) {
+        return 0;
+    }
+    memcpy(copy, block, bytes);
+    if (loads_palette) {
+        ((ModelPartDataBits30 *)&data->tex0)->unk61 = 2;
+    }
+    if (next.phase != NEXT_OBJECTS) {
+        data->gif_tag_high |= (flags & USED_BLENDED ? 0x60 : 0x20) << 15;
+        if (flags & USED_BLENDED) {
+            data->blend = 0x48;
+        }
+    }
+    return rd_mesh_from_block((const char *)copy + 0x10, bytes / 16 - 1, (u32)EE_WORD(block), RD_GEN_HASH, RD_VF_PACKED16);
+}
+
+/* A texture's texels in KB if none of the blocks so far had it, else 0 */
+static int next_texture(const char *block) {
+    u64 tex0 = ((const ModelPartData *)block)->tex0 & ~((u64)7 << 34 | (u64)7 << 61);
+    u32 psm = (u32)(tex0 >> 20) & 0x3F, texels = 1u << (((u32)(tex0 >> 26) & 15) + ((u32)(tex0 >> 30) & 15));
+    int i;
+
+    tex0 ^= (u64)next.phase << 61; /* (each phase has its textures in the same memory) */
+    if (next.phase == NEXT_OBJECTS) {
+        tex0 ^= (u64)next.model << 34; /* (and each object its own) */
+    }
+    for (i = next.texture_count - 1; i >= 0; i--) {
+        if (next.texture_seen[i] == tex0) {
+            return 0;
+        }
+    }
+    if (next.texture_count < NEXT_TEXTURES) {
+        next.texture_seen[next.texture_count++] = tex0;
+    }
+    next.textures++;
+    if (psm == 0x00 || psm == 0x01 || psm == 0x02 || psm == 0x0A) {
+        texels *= 4;
+    }
+    next.kilobytes += (texels + 1023) / 1024;
+    return (int)((texels + 1023) / 1024);
+}
+
+/* The phase's textures, sent as the map's draws send them (Map_DrawRecords, Map_DrawLateRecords; an object's own:
+   ModelTexture_SendForModel) */
+static void next_send_textures(const MapSlotUnk08 *header, const PosedModelFile *model) {
+    if (next.phase == NEXT_OBJECTS) {
+        TextureTable_QueueEnabled((TextureTableHeader *)((const char *)model + model->size), 0);
+        ModelTexture_ResetSlots(); /* (what the game took as sent may be written over) */
+    } else {
+        const u32 *packet = (const u32 *)((const char *)header + header->packet_table_offset);
+        const int sends = next.phase == NEXT_RECORDS ? 1 << 0 | 1 << 1 | 1 << 5 : 1 << 2 | 1 << 5;
+        int i;
+
+        for (i = 0; i < 6; i++) {
+            if (sends >> i & 1) {
+                Map_QueuePacket((int *)packet);
+            }
+            packet += (*packet + 1) * 4;
+        }
+    }
+    GsDraw_QueueTexFlush();
+    next.sent = 1;
+}
+
+/* (map.c) In the place of the next map's draws, once a frame for each of the two lists, while it is not loaded */
+void NativeDraw_NextMap(int map, int late) {
+    static int on = -1, texels;
+    const MapSlotUnk08 *header = (const MapSlotUnk08 *)map_slot_memory[map].file_base;
+    int left, sent_for = -1;
+    u64 until;
+
+    if (on < 0) {
+        const char *kb = getenv("KF4_VITA_NEXT_TEXELS"), *off = getenv("KF4_VITA_NEXT");
+
+        on = !(off && atoi(off) == 0);
+        texels = kb ? atoi(kb) : 64;
+    }
+    if (!on || ahead_budget() <= 0 || map == current_map_slot || map_load_state.step != 5 || header == NULL || header->file_size <= 0) {
+        return;
+    }
+    if (next.file != (const char *)header || next.size != header->file_size) {
+        next_begin(header);
+        next_phase(NEXT_RECORDS);
+    }
+    if (next.phase == NEXT_DONE) {
+        if (!late && --next.wait <= 0) {
+            next.texture_count = 0;
+            next_phase(NEXT_RECORDS);
+        }
+        return;
+    }
+    if ((next.phase == NEXT_RECORDS) != !late) {
+        return;
+    }
+    next.frames++;
+    until = port_profile_now_ns() + (u64)ahead_budget() * 1000;
+    left = texels;
+    while (next.phase != NEXT_DONE) {
+        RdMesh meshes[AHEAD_MESHES + 1];
+        const int objects = next.phase == NEXT_OBJECTS;
+        const int models = objects ? header->plain_object_model_count : header->record_model_count;
+        const PosedModelFile *file;
+        const PosedModelFilePart *part;
+        int flags, wanted, count = 0, full = 0;
+
+        if (next.model >= models) {
+            if (next.phase == NEXT_OBJECTS) {
+                next.phase = NEXT_DONE;
+                next.wait = NEXT_AGAIN;
+                if (getenv("KF4_AHEAD_LOG")) {
+                    fprintf(stderr, "[ahead] the next map (%d): %u blocks, %u KB, %u textures of %u KB, in %u frames\n",
+                            map_load_state.request ? (int)map_load_state.request->map : -1, next.blocks, next.qwords / 64, next.textures, next.kilobytes, next.frames);
+                }
+                next.blocks = next.qwords = next.textures = next.kilobytes = next.frames = 0;
+                return;
+            }
+            next_phase(next.phase + 1);
+            if (next.phase == NEXT_LATE) {
+                return; /* (in the late list's place) */
+            }
+            continue;
+        }
+        if (next.at == NULL) {
+            next.at = (const char *)header + (objects ? header->object_model_offset : header->record_models_offset);
+        }
+        file = (const PosedModelFile *)next.at;
+        flags = objects || next.model >= NEXT_MODELS ? 0 : next.used[next.model];
+        wanted = objects ? next_object_used(header, next.model) : (flags & (next.phase == NEXT_LATE ? USED_LATE : USED)) != 0;
+        if (!wanted || next.refused || next.part >= file->part_count) {
+            if (!objects) {
+                next.at += file->size;
+            } else if (wanted) {
+                next.at += file->size;
+                next.at += *(const int *)next.at;
+            }
+            next_model();
+            continue;
+        }
+        if (port_profile_now_ns() >= until) {
+            return;
+        }
+        if (next.palette_block == -2) { /* (Model_SetUpPosed: the first block with a palette loads it) */
+            int i, j;
+
+            next.palette_block = -1;
+            for (i = 0; i < file->part_count && next.palette_block < 0; i++) {
+                u32 offset = 0;
+
+                for (j = 0; j < file->parts[i].data_count; j++) {
+                    const char *block = next.at + file->parts[i].data_offset + offset;
+
+                    if (((const ModelPartDataBits30 *)&((const ModelPartData *)block)->tex0)->clut_base != 0) {
+                        next.palette_block = j;
+                        next.palette_part = i;
+                        next.palette_offset = offset;
+                        next.palette_mesh = next_mesh(block, 1, flags);
+                        break;
+                    }
+                    offset += (*(const u16 *)block + 1u) * 16;
+                }
+            }
+        }
+        part = &file->parts[next.part];
+        if (next.palette_mesh != 0 && !(next.part == next.palette_part && next.block <= next.palette_block)) {
+            meshes[count++] = next.palette_mesh;
+        }
+        {
+            const int first = count;
+
+            while (count - first < AHEAD_MESHES && next.block < part->data_count) {
+                const char *block = next.at + part->data_offset + next.offset;
+                const u32 qwords = *(const u16 *)block;
+                const int kilobytes = texels > 0 ? next_texture(block) : 0;
+
+                meshes[count] = next_mesh(block, next.part == next.palette_part && next.block == next.palette_block, flags);
+                if (meshes[count] == 0) {
+                    next.refused = 1;
+                    break;
+                }
+                count++;
+                next.blocks++;
+                next.qwords += qwords;
+                next.block++;
+                next.offset += (qwords + 1) * 16;
+                left -= kilobytes;
+                if (texels > 0 && left <= 0) {
+                    full = 1;
+                    break;
+                }
+            }
+            if (count != first) {
+                if (!rd_meshes_keep(meshes, (u32)count, NEXT_AGAIN * 2)) {
+                    next.phase = NEXT_DONE; /* (enough is held: the rest when it is seen) */
+                    next.wait = NEXT_AGAIN;
+                    return;
+                }
+                if (texels > 0 && sent_for != (objects ? next.model : -2)) {
+                    sent_for = objects ? next.model : -2;
+                    next_send_textures(header, file);
+                }
+                queue_prepare(NativeDraw_CurrentCamera(), meshes, count, texels > 0);
+            }
+        }
+        if (next.block >= part->data_count) {
+            next.part++;
+            next.block = 0;
+            next.offset = 0;
+        }
+        if (full) {
+            return;
+        }
+    }
+}
+
+/* Once a frame, after its first camera is known (native_draw.c) */
+void NativeDraw_MakeAhead(u32 camera) {
+    static RdMesh meshes[AHEAD_MESHES];
+    const int budget = ahead_budget();
+    u64 until = 0;
+    int i;
+
     for (i = 0; i < 2; i++) {
         const void *file = map_slots[i].loaded ? map_slot_memory[i].file_base : NULL;
 
@@ -141,8 +493,6 @@ void NativeDraw_MakeAhead(u32 camera) {
                 ModelPartData *data = EE_PTR(ModelPartData *, part->data_addr);
                 u32 key = (u32)EE_WORD(data);
                 int count = 0, refused = 0;
-                RdDraw d;
-                u64 value;
 
                 while (count < AHEAD_MESHES && ahead[map].block < part->data_count) {
                     const char *at = (const char *)data + ahead[map].offset;
@@ -173,16 +523,7 @@ void NativeDraw_MakeAhead(u32 camera) {
                     ahead[map].done = 1; /* (enough is held: the rest when it is seen) */
                     break;
                 }
-                memset(&d, 0, sizeof(d));
-                d.kind = RD_KIND_MAP_RECORD;
-                d.program = RD_PROGRAM_PREPARE;
-                d.camera = camera;
-                value = rd_draw(&d, meshes, (u32)count);
-                if (value != 0) {
-                    Packet_BeginGsRegisters();
-                    Packet_AddGsRegister(PORT_GS_REG_NATIVE_DRAW, (s64)value);
-                    Packet_EndGsRegisters();
-                }
+                queue_prepare(camera, meshes, count, 0);
             }
         }
     }

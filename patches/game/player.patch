@@ -1,8 +1,14 @@
 diff --git a/src/game/player/attack.c b/src/game/player/attack.c
-index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe174e30c65b 100644
+index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..713b637cd38e4cee4934531c5a3b1978308038f3 100644
 --- a/src/game/player/attack.c
 +++ b/src/game/player/attack.c
-@@ -6,6 +6,14 @@
+@@ -1,11 +1,20 @@
+ #include "entity/entity.h"
+ #include "collision/collision.h"
++#include "port/collision_near.h" /* PC: only the triangles near enough to be hit */
+ #include "map/map.h"
+ #include "player/player.h"
+ #include "core/game.h"
  #include "player/magic_ladder.h"
  #include "map_object/map_object.h"
  #include "effect/effect.h"
@@ -17,7 +23,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
  
  #define IS_PLAYER(owner) ((owner) == (Entity *)&player_state)
  #define LARGER(first, second) ((first) < (second) ? (second) : (first))
-@@ -24,7 +32,7 @@
+@@ -24,7 +33,7 @@
      if (strength - whole > 0.001f) { \
          (dest) = whole + 1; \
      }
@@ -26,7 +32,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
  
  s32 Attack_RunSphere(Unk1B1470Request *, Unk1B1470Extra *);
  int func_001B1B80(void);
-@@ -33,10 +41,9 @@ s32 Attack_RunSwept(Unk1B1470Request *, Unk1B1470Extra *);
+@@ -33,10 +42,9 @@ s32 Attack_RunSwept(Unk1B1470Request *, Unk1B1470Extra *);
  void Attack_HitPlayer(Unk1B1470Request *, Unk1B1470Extra *);
  void Attack_HitEntity(Unk1B1470Request *, Unk1B1470Extra *, Entity *, f32);
  void Attack_HitMapObject(Unk1B1470Request *, Unk1B1470Extra *, MapObject *);
@@ -38,7 +44,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
  void Vector_Scale(float *, float *, float);
  void Vector_Subtract(void *, void *, void *);
  void Vector_Copy(void *, void *);
-@@ -53,9 +60,6 @@ void Attack_WearArmorFromHit(int, Unk1B1470Request *);
+@@ -53,9 +61,6 @@ void Attack_WearArmorFromHit(int, Unk1B1470Request *);
  void Player_TakeDamage(int);
  void Player_KnockBackFromHit(void *, int);
  void Player_TiltViewFromHit(int);
@@ -48,7 +54,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
  int Attack_StrengthDamage(int, int, int, int);
  void Attack_RollEntityAilments(Entity *, EntityParamsUnk240PartUnk12 *);
  void Attack_WearWeapon(int, int);
-@@ -70,7 +74,6 @@ void Attack_WearWornItem(int idx, int amount);
+@@ -70,7 +75,6 @@ void Attack_WearWornItem(int idx, int amount);
  int File_Open(char *, int, int);
  int File_Read(int, void *, int);
  int File_Close(int);
@@ -56,7 +62,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
  s32 Attack_Run(Unk1B1470Request *, Unk1B1470Extra *);
  
  // match: declared without a size, so it is not addressed through $gp
-@@ -89,15 +92,15 @@ extern const VuVector4 y_axis_vector;
+@@ -89,15 +93,15 @@ extern const VuVector4 y_axis_vector;
  extern GameStatus game_status;
  extern Entity entity_pool[][0x80];
  extern u32 frame_counter;
@@ -75,7 +81,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
  extern char magic_param_path[];
  
  int Attack_TestMapModel(ModelInstance *, void *, f32);
-@@ -113,6 +116,9 @@ FxTableEntry fx_table[256] = { 0 };
+@@ -113,6 +117,9 @@ FxTableEntry fx_table[256] = { 0 };
  /* Runs an attack request against the world, by the request's shape (0 to 3). Only shapes
     0 and 3 do anything. */
  s32 Attack_Run(Unk1B1470Request *request, Unk1B1470Extra *extra) {
@@ -85,7 +91,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
      COLLISION_RESULT->floor_material = 6;
      switch ((u8)((Unk1B1470RequestWord *)request)->flags & 3) {
      case 0:
-@@ -220,7 +226,7 @@ s32 Attack_RunSphere(Unk1B1470Request *request, Unk1B1470Extra *extra) {
+@@ -220,7 +227,7 @@ s32 Attack_RunSphere(Unk1B1470Request *request, Unk1B1470Extra *extra) {
                      if (!(body->unk00.flags & ENTITY_BODY_USED)) {
                          continue;
                      }
@@ -94,7 +100,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
                      if (!(body->unk00.flags & ENTITY_BODY_ROUND)) {
                          Collision_SphereCylinder(point, request, body->radius * scale, body->height * ENTITY_MODEL(entity)->scale_y,
                                        request->radius);
-@@ -235,7 +241,7 @@ s32 Attack_RunSphere(Unk1B1470Request *request, Unk1B1470Extra *extra) {
+@@ -235,7 +242,7 @@ s32 Attack_RunSphere(Unk1B1470Request *request, Unk1B1470Extra *extra) {
              }
          }
      }
@@ -103,7 +109,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
          kind = 0;
      } else if (request->target_mask & 8) {
          kind = 1;
-@@ -265,10 +271,9 @@ s32 Attack_RunSphere(Unk1B1470Request *request, Unk1B1470Extra *extra) {
+@@ -265,10 +272,9 @@ s32 Attack_RunSphere(Unk1B1470Request *request, Unk1B1470Extra *extra) {
                      request->position[2] < record->lowest[2] - reach || record->highest[2] + reach < request->position[2]) {
                      continue;
                  }
@@ -116,7 +122,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
                      switch (result) {
                      case 1:
                          result = 8;
-@@ -381,7 +386,7 @@ s32 Attack_RunSwept(Unk1B1470Request *request, Unk1B1470Extra *extra) {
+@@ -381,7 +387,7 @@ s32 Attack_RunSwept(Unk1B1470Request *request, Unk1B1470Extra *extra) {
                      if (!(body->unk00.flags & ENTITY_BODY_USED)) {
                          continue;
                      }
@@ -125,7 +131,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
                      if (!(body->unk00.flags & ENTITY_BODY_ROUND)) {
                          if (IS_PLAYER(request->owner)) {
                              Collision_CylinderArcPitch(point, request, body->radius * width_scale, body->height * ENTITY_MODEL(entity)->scale_y,
-@@ -456,6 +461,26 @@ s32 Attack_RunSwept(Unk1B1470Request *request, Unk1B1470Extra *extra) {
+@@ -456,6 +462,26 @@ s32 Attack_RunSwept(Unk1B1470Request *request, Unk1B1470Extra *extra) {
      return 0;
  }
  
@@ -152,7 +158,20 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
  /* Tests a hit's sphere against four of a map model's strip lists (0, 1, 2 and 5). When it
     touches a triangle the result is left in the scratchpad and the list's number returned. */
  int Attack_TestMapModel(ModelInstance *model, void *request, f32 reach) {
-@@ -475,69 +500,35 @@ int Attack_TestMapModel(ModelInstance *model, void *request, f32 reach) {
+@@ -463,90 +489,30 @@ int Attack_TestMapModel(ModelInstance *model, void *request, f32 reach) {
+     f32 unused_work[8]; // match: never used, keeps the retail stack frame size
+     VuVector4 unused_axis = y_axis_vector; // match: copied and never read
+     CollisionMeshLists *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
+-    Vector4 *world = COLLISION_WORLD_POINTS;
+-    Vector4 *local;
+-    u32 count;
+-    s32 i;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     s32 list;
+-    s32 points_left;
+ 
      mesh = (CollisionMeshLists *)model->strips;
      COLLISION_RESULT->hit = 0;
      if (mesh == NULL) {
@@ -161,14 +180,12 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
      }
      if (((CollisionMesh *)mesh)->point_count < 4) {
 -        return;
-+        return 0;
-     }
-     Vu0_LoadMatrix(model->model_matrix);
-     count = ((CollisionMesh *)mesh)->point_count;
+-    }
+-    Vu0_LoadMatrix(model->model_matrix);
+-    count = ((CollisionMesh *)mesh)->point_count;
 -    local = (Vector4 *)((CollisionMesh *)mesh)->points;
-+    local = EE_PTR(Vector4 *, ((CollisionMesh *)mesh)->points);
-     i = count / 3;
-     do {
+-    i = count / 3;
+-    do {
 -        __asm__ volatile("pref 0, 0x30(%0)\n" : : "r"(local));
 -        __asm__ volatile(
 -            "lqc2 $vf16, 0x0(%3)\n"
@@ -192,13 +209,10 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
 -            "vnop\n"
 -            "sqc2 $vf18, 0x0(%2)\n"
 -            : : "r"(world), "r"(world + 1), "r"(world + 2), "r"(local), "r"(local + 1), "r"(local + 2));
-+        Attack_ApplyVu0Matrix(world, local);
-+        Attack_ApplyVu0Matrix(world + 1, local + 1);
-+        Attack_ApplyVu0Matrix(world + 2, local + 2);
-         local += 3;
-         world += 3;
-     } while (--i != 0);
-     for (i = count % 3 - 1; i != -1; i--) {
+-        local += 3;
+-        world += 3;
+-    } while (--i != 0);
+-    for (i = count % 3 - 1; i != -1; i--) {
 -        __asm__ volatile("pref 0, 0x10(%0)\n" : : "r"(local));
 -        __asm__ volatile(
 -            "lqc2 $vf16, 0x0(%0)\n"
@@ -214,32 +228,54 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
 -            "vnop\n"
 -            "sqc2 $vf16, 0x0(%1)\n"
 -            : : "r"(local), "r"(world));
-+        Attack_ApplyVu0Matrix(world, local);
-         local++;
-         world++;
+-        local++;
+-        world++;
++        return 0;
      }
++    Collision_WalkMesh(&walk, model, model->model_matrix);
      for (list = 0; list < 4; list++) {
 -        strip = mesh->strip_lists[lists.lists[list]];
-+        strip = EE_PTR(CollisionStrip *, mesh->strip_lists[lists.lists[list]]);
-         i = mesh->strip_counts[lists.lists[list]];
-         while (--i != -1) {
-             strip_point = strip->points;
-             points_left = strip->point_count - 2;
-             do {
+-        i = mesh->strip_counts[lists.lists[list]];
+-        while (--i != -1) {
+-            strip_point = strip->points;
+-            points_left = strip->point_count - 2;
+-            do {
 -                Collision_PointTriangle(strip_point[0].position, strip_point[1].position, strip_point[2].position, (int)request, reach);
-+                Collision_PointTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position), EE_PTR(f32 *, strip_point[2].position), (f32 *)request, reach);
-                 if (COLLISION_RESULT->hit != 0) {
-                     COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
-                     return lists.lists[list];
-@@ -547,6 +538,7 @@ int Attack_TestMapModel(ModelInstance *model, void *request, f32 reach) {
-             strip = (CollisionStrip *)&strip_point[2];
+-                if (COLLISION_RESULT->hit != 0) {
+-                    COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                    return lists.lists[list];
+-                }
+-                strip_point++;
+-            } while (--points_left != 0);
+-            strip = (CollisionStrip *)&strip_point[2];
++        Collision_WalkList(&walk, lists.lists[list]);
++        Collision_WalkNearPoint(&walk, (f32 *)request, reach);
++        while (Collision_WalkNext(&walk)) {
++            Collision_PointTriangle(walk.corner[0], walk.corner[1], walk.corner[2], (f32 *)request, reach);
++            if (COLLISION_RESULT->hit != 0) {
++                COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                return lists.lists[list];
++            }
          }
      }
 +    return 0; /* retail leaves v0 as it was; with no hit the caller does not read it */
  }
  
  /* Attack_TestMapModel for strip lists 1 and 5 only: returns 1 when the sphere touches a triangle
-@@ -568,69 +560,35 @@ int Attack_TestMapModelFloors(ModelInstance *model, void *request, f32 reach) {
+@@ -556,88 +522,27 @@ int Attack_TestMapModelFloors(ModelInstance *model, void *request, f32 reach) {
+     f32 unused_work[8]; // match: never used, keeps the retail stack frame size
+     VuVector4 unused_axis = y_axis_vector; // match: copied and never read
+     CollisionMeshLists *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
+-    Vector4 *world = COLLISION_WORLD_POINTS;
+-    Vector4 *local;
+-    u32 count;
+-    s32 i;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     s32 list;
+-    s32 points_left;
+ 
      mesh = (CollisionMeshLists *)model->strips;
      COLLISION_RESULT->hit = 0;
      if (mesh == NULL) {
@@ -248,14 +284,12 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
      }
      if (((CollisionMesh *)mesh)->point_count < 4) {
 -        return;
-+        return 0;
-     }
-     Vu0_LoadMatrix(model->model_matrix);
-     count = ((CollisionMesh *)mesh)->point_count;
+-    }
+-    Vu0_LoadMatrix(model->model_matrix);
+-    count = ((CollisionMesh *)mesh)->point_count;
 -    local = (Vector4 *)((CollisionMesh *)mesh)->points;
-+    local = EE_PTR(Vector4 *, ((CollisionMesh *)mesh)->points);
-     i = count / 3;
-     do {
+-    i = count / 3;
+-    do {
 -        __asm__ volatile("pref 0, 0x30(%0)\n" : : "r"(local));
 -        __asm__ volatile(
 -            "lqc2 $vf16, 0x0(%3)\n"
@@ -279,13 +313,10 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
 -            "vnop\n"
 -            "sqc2 $vf18, 0x0(%2)\n"
 -            : : "r"(world), "r"(world + 1), "r"(world + 2), "r"(local), "r"(local + 1), "r"(local + 2));
-+        Attack_ApplyVu0Matrix(world, local);
-+        Attack_ApplyVu0Matrix(world + 1, local + 1);
-+        Attack_ApplyVu0Matrix(world + 2, local + 2);
-         local += 3;
-         world += 3;
-     } while (--i != 0);
-     for (i = count % 3 - 1; i != -1; i--) {
+-        local += 3;
+-        world += 3;
+-    } while (--i != 0);
+-    for (i = count % 3 - 1; i != -1; i--) {
 -        __asm__ volatile("pref 0, 0x10(%0)\n" : : "r"(local));
 -        __asm__ volatile(
 -            "lqc2 $vf16, 0x0(%0)\n"
@@ -301,24 +332,51 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
 -            "vnop\n"
 -            "sqc2 $vf16, 0x0(%1)\n"
 -            : : "r"(local), "r"(world));
-+        Attack_ApplyVu0Matrix(world, local);
-         local++;
-         world++;
+-        local++;
+-        world++;
++        return 0;
      }
++    Collision_WalkMesh(&walk, model, model->model_matrix);
      for (list = 0; list < 2; list++) {
 -        strip = mesh->strip_lists[lists.lists[list]];
-+        strip = EE_PTR(CollisionStrip *, mesh->strip_lists[lists.lists[list]]);
-         i = mesh->strip_counts[lists.lists[list]];
-         while (--i != -1) {
-             strip_point = strip->points;
-             points_left = strip->point_count - 2;
-             do {
+-        i = mesh->strip_counts[lists.lists[list]];
+-        while (--i != -1) {
+-            strip_point = strip->points;
+-            points_left = strip->point_count - 2;
+-            do {
 -                Collision_PointTriangle(strip_point[0].position, strip_point[1].position, strip_point[2].position, (int)request, reach);
-+                Collision_PointTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position), EE_PTR(f32 *, strip_point[2].position), (f32 *)request, reach);
-                 if (COLLISION_RESULT->hit != 0) {
-                     COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
-                     return 1;
-@@ -662,69 +620,35 @@ int Attack_TestMapModelWalls(ModelInstance *model, void *request, f32 reach) {
+-                if (COLLISION_RESULT->hit != 0) {
+-                    COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                    return 1;
+-                }
+-                strip_point++;
+-            } while (--points_left != 0);
+-            strip = (CollisionStrip *)&strip_point[2];
++        Collision_WalkList(&walk, lists.lists[list]);
++        Collision_WalkNearPoint(&walk, (f32 *)request, reach);
++        while (Collision_WalkNext(&walk)) {
++            Collision_PointTriangle(walk.corner[0], walk.corner[1], walk.corner[2], (f32 *)request, reach);
++            if (COLLISION_RESULT->hit != 0) {
++                COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                return 1;
++            }
+         }
+     }
+     return 0;
+@@ -650,90 +555,30 @@ int Attack_TestMapModelWalls(ModelInstance *model, void *request, f32 reach) {
+     f32 unused_work[8]; // match: never used, keeps the retail stack frame size
+     VuVector4 unused_axis = y_axis_vector; // match: copied and never read
+     CollisionMeshLists *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
+-    Vector4 *world = COLLISION_WORLD_POINTS;
+-    Vector4 *local;
+-    u32 count;
+-    s32 i;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     s32 list;
+-    s32 points_left;
+ 
      mesh = (CollisionMeshLists *)model->strips;
      COLLISION_RESULT->hit = 0;
      if (mesh == NULL) {
@@ -327,14 +385,12 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
      }
      if (((CollisionMesh *)mesh)->point_count < 4) {
 -        return;
-+        return 0;
-     }
-     Vu0_LoadMatrix(model->model_matrix);
-     count = ((CollisionMesh *)mesh)->point_count;
+-    }
+-    Vu0_LoadMatrix(model->model_matrix);
+-    count = ((CollisionMesh *)mesh)->point_count;
 -    local = (Vector4 *)((CollisionMesh *)mesh)->points;
-+    local = EE_PTR(Vector4 *, ((CollisionMesh *)mesh)->points);
-     i = count / 3;
-     do {
+-    i = count / 3;
+-    do {
 -        __asm__ volatile("pref 0, 0x30(%0)\n" : : "r"(local));
 -        __asm__ volatile(
 -            "lqc2 $vf16, 0x0(%3)\n"
@@ -358,13 +414,10 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
 -            "vnop\n"
 -            "sqc2 $vf18, 0x0(%2)\n"
 -            : : "r"(world), "r"(world + 1), "r"(world + 2), "r"(local), "r"(local + 1), "r"(local + 2));
-+        Attack_ApplyVu0Matrix(world, local);
-+        Attack_ApplyVu0Matrix(world + 1, local + 1);
-+        Attack_ApplyVu0Matrix(world + 2, local + 2);
-         local += 3;
-         world += 3;
-     } while (--i != 0);
-     for (i = count % 3 - 1; i != -1; i--) {
+-        local += 3;
+-        world += 3;
+-    } while (--i != 0);
+-    for (i = count % 3 - 1; i != -1; i--) {
 -        __asm__ volatile("pref 0, 0x10(%0)\n" : : "r"(local));
 -        __asm__ volatile(
 -            "lqc2 $vf16, 0x0(%0)\n"
@@ -380,32 +433,41 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
 -            "vnop\n"
 -            "sqc2 $vf16, 0x0(%1)\n"
 -            : : "r"(local), "r"(world));
-+        Attack_ApplyVu0Matrix(world, local);
-         local++;
-         world++;
+-        local++;
+-        world++;
++        return 0;
      }
++    Collision_WalkMesh(&walk, model, model->model_matrix);
      for (list = 0; list < 2; list++) {
 -        strip = mesh->strip_lists[lists.lists[list]];
-+        strip = EE_PTR(CollisionStrip *, mesh->strip_lists[lists.lists[list]]);
-         i = mesh->strip_counts[lists.lists[list]];
-         while (--i != -1) {
-             strip_point = strip->points;
-             points_left = strip->point_count - 2;
-             do {
+-        i = mesh->strip_counts[lists.lists[list]];
+-        while (--i != -1) {
+-            strip_point = strip->points;
+-            points_left = strip->point_count - 2;
+-            do {
 -                Collision_PointTriangle(strip_point[0].position, strip_point[1].position, strip_point[2].position, (int)request, reach);
-+                Collision_PointTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position), EE_PTR(f32 *, strip_point[2].position), (f32 *)request, reach);
-                 if (COLLISION_RESULT->hit != 0) {
-                     COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
-                     return 0;
-@@ -734,6 +658,7 @@ int Attack_TestMapModelWalls(ModelInstance *model, void *request, f32 reach) {
-             strip = (CollisionStrip *)&strip_point[2];
+-                if (COLLISION_RESULT->hit != 0) {
+-                    COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                    return 0;
+-                }
+-                strip_point++;
+-            } while (--points_left != 0);
+-            strip = (CollisionStrip *)&strip_point[2];
++        Collision_WalkList(&walk, lists.lists[list]);
++        Collision_WalkNearPoint(&walk, (f32 *)request, reach);
++        while (Collision_WalkNext(&walk)) {
++            Collision_PointTriangle(walk.corner[0], walk.corner[1], walk.corner[2], (f32 *)request, reach);
++            if (COLLISION_RESULT->hit != 0) {
++                COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                return 0;
++            }
          }
      }
 +    return 0; /* retail leaves v0 as it was; with no hit the caller does not read it */
  }
  
  /* A hit lands on the player: marks the attacking entity, works out the damage from the
-@@ -746,7 +671,7 @@ void Attack_HitPlayer(Unk1B1470Request *request, Unk1B1470Extra *extra) {
+@@ -746,7 +591,7 @@ void Attack_HitPlayer(Unk1B1470Request *request, Unk1B1470Extra *extra) {
      s32 percent;
      s32 damage;
  
@@ -414,7 +476,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
          if (extra->is_magic_shot == 0) {
              owner->flags |= ENTITY_FLAG_RAISE_ATTACK_WEIGHT;
          } else {
-@@ -787,6 +712,9 @@ void Attack_HitPlayer(Unk1B1470Request *request, Unk1B1470Extra *extra) {
+@@ -787,6 +632,9 @@ void Attack_HitPlayer(Unk1B1470Request *request, Unk1B1470Extra *extra) {
      if (damage <= blocked) { // match: blocked is request->unk72, which is known to be 0 here
          damage = 1;
      }
@@ -424,7 +486,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
      Player_TakeDamage(damage);
      Attack_RollPlayerAilments(&request->unk62);
      if (request->mp_damage != 0) {
-@@ -890,6 +818,9 @@ void Attack_HitEntity(Unk1B1470Request *request, Unk1B1470Extra *extra, Entity *
+@@ -890,6 +738,9 @@ void Attack_HitEntity(Unk1B1470Request *request, Unk1B1470Extra *extra, Entity *
          if (extra->attack_request != 0) {
              return;
          }
@@ -434,7 +496,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
          if (--dark_one_hits_left <= 0) {
              return;
          }
-@@ -913,7 +844,7 @@ void Attack_HitEntity(Unk1B1470Request *request, Unk1B1470Extra *extra, Entity *
+@@ -913,7 +764,7 @@ void Attack_HitEntity(Unk1B1470Request *request, Unk1B1470Extra *extra, Entity *
      }
  
      // match: the range test (not one of the entities) is always true for the player
@@ -443,7 +505,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
          entity->flags |= ENTITY_FLAG_HIT_BY_PLAYER;
      }
      if (extra->is_magic_shot == 1) {
-@@ -1001,6 +932,10 @@ void Attack_HitEntity(Unk1B1470Request *request, Unk1B1470Extra *extra, Entity *
+@@ -1001,6 +852,10 @@ void Attack_HitEntity(Unk1B1470Request *request, Unk1B1470Extra *extra, Entity *
          }
      }
  
@@ -454,7 +516,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
      if (damage > 0) {
          if (by_weapon) {
              Player_CountWeaponUse(extra->weapon_index);
-@@ -1210,12 +1145,12 @@ void Attack_HitMapObject(Unk1B1470Request *request, Unk1B1470Extra *extra, MapOb
+@@ -1210,12 +1065,12 @@ void Attack_HitMapObject(Unk1B1470Request *request, Unk1B1470Extra *extra, MapOb
  }
  
  /* An attack struck the map: the player's weapon wears and bounces off. */
@@ -469,7 +531,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
              }
          }
      }
-@@ -1252,7 +1187,7 @@ void Attack_GetEffectiveStrengths(EntityParamsUnk240PartUnk00 *out, Unk1B1470Req
+@@ -1252,7 +1107,7 @@ void Attack_GetEffectiveStrengths(EntityParamsUnk240PartUnk00 *out, Unk1B1470Req
              STORE_ROUNDED_UP(out->unk00[7], request->unk50.unk00[7] + (f32)extra->player_magic * request->unk50.unk00[7] / 50.0f + extra->worn_magic_bonus[4] / 50.0f);
              STORE_ROUNDED_UP(out->unk00[8], request->unk50.unk00[8] + (f32)extra->player_magic * request->unk50.unk00[8] / 50.0f + extra->worn_magic_bonus[5] / 50.0f);
          }
@@ -478,7 +540,7 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..ecf8130afe76924ff07754ff54e3fe17
          if (extra->is_magic_shot == 0) {
              *out = request->unk50;
          } else {
-@@ -1459,6 +1394,7 @@ int Attack_LaunchMagicEffect(u16 effect_id, void *shot, void *from, void *angles
+@@ -1459,6 +1314,7 @@ int Attack_LaunchMagicEffect(u16 effect_id, void *shot, void *from, void *angles
      if (entry->item_menu_magic != 0) {
          return 0;
      }
@@ -980,10 +1042,14 @@ index 5fed52f43a02121c69e6429e409a764a4d7d3b37..e687429b4534d3bc41747b303286fcd8
  /* item_name_defs[ITEM_COUNT]: param/item_nam.prm, 0x40 bytes per item, starting with its name. worn_name_defs is
     the run of them from ITEM_WORN_FIRST on (the items Attack_WearWornItem reads). */
 diff --git a/src/game/player/player_collision.c b/src/game/player/player_collision.c
-index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..94cf8914fdebfa6635f6750b0a4ee12046378cb1 100644
+index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..fca1a376ba608bea6d7a82063911cce835849d93 100644
 --- a/src/game/player/player_collision.c
 +++ b/src/game/player/player_collision.c
-@@ -4,6 +4,9 @@
+@@ -1,9 +1,13 @@
+ #include "map/map.h"
+ #include "collision/collision.h"
++#include "port/collision_near.h" /* PC: only the triangles near enough to be hit */
+ #include "player/player.h"
  #include "entity/entity.h"
  #include "effect/effect.h"
  #include "math/vu0.h"
@@ -993,7 +1059,7 @@ index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..94cf8914fdebfa6635f6750b0a4ee120
  
  /* moves the player out of the body just hit: to `push` from it, but by no more than 50 a frame */
  #define PUSH_PLAYER_OUT()                                                                          \
-@@ -26,7 +29,6 @@ void Collision_DropOnTriangleWithin(void *, void *, void *, void *, f32);
+@@ -26,7 +30,6 @@ void Collision_DropOnTriangleWithin(void *, void *, void *, void *, f32);
  u32 Collision_GetFloorMaterial(int, u32, u32);
  u32 Collision_GetSurfaceEffect(u32, u32, int);
  void Map_MakeCurrent(int);
@@ -1001,7 +1067,20 @@ index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..94cf8914fdebfa6635f6750b0a4ee120
  void Collision_CylinderCylinder(void *, f32, f32, void *, f32, f32);
  void Collision_PushOutOfObjects(f32 *, s32, f32, f32);
  s32 Collision_StandOnObjects(f32 *, s32, f32, f32);
-@@ -77,7 +79,7 @@ int Player_CollideWithMap(void) {
+@@ -64,11 +67,7 @@ int Player_CollideWithMap(void) {
+     MapRecordBounds *record;
+     s32 i;
+     ModelInstance *model;
+-    CollisionMesh *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
+-    s32 strips_left;
+-    s32 points_left;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     u32 surface;
+     f32 drop;
+ 
+@@ -77,7 +76,7 @@ int Player_CollideWithMap(void) {
      if (step_bit) {
          if (player_state.step_remainder <= player_state.step_per_frame) {
              player_state.position.y -= player_state.step_remainder;
@@ -1010,82 +1089,164 @@ index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..94cf8914fdebfa6635f6750b0a4ee120
              player_state.step_per_frame = 0.0f;
              player_state.step_remainder = 0.0f;
          } else {
-@@ -120,12 +122,12 @@ int Player_CollideWithMap(void) {
-                 ((void (*)(void *))Collision_TransformMeshPoints)(model); // match: called as if it returned nothing
-                 if (player_state.ground_effect_active == 0) {
-                     strips_left = mesh->hazard_strip_count;
--                    strip = mesh->hazard_strips;
-+                    strip = EE_PTR(CollisionStrip *, mesh->hazard_strips);
-                     while (--strips_left != -1) {
-                         strip_point = strip->points;
-                         points_left = strip->point_count - 2;
-                         do {
--                            Collision_DropOnTriangle(strip_point[0].position, strip_point[1].position, strip_point[2].position,
-+                            Collision_DropOnTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position), EE_PTR(f32 *, strip_point[2].position),
-                                           &player_state.position);
-                             if (COLLISION_RESULT->hit != 0 && player_state.position.y - 230.0f <= COLLISION_RESULT->point[1]
-                                 && COLLISION_RESULT->point[1] <= player_state.position.y) {
-@@ -143,13 +145,13 @@ int Player_CollideWithMap(void) {
-                     }
-                 }
-                 strips_left = mesh->wall_strip_count;
--                strip = mesh->wall_strips;
-+                strip = EE_PTR(CollisionStrip *, mesh->wall_strips);
-                 while (--strips_left != -1) {
-                     strip_point = strip->points;
-                     points_left = strip->point_count - 2;
-                     do {
--                        Collision_CapsuleTriangle((f32 *)strip_point[0].position, (f32 *)strip_point[1].position,
--                                      (f32 *)strip_point[2].position, (f32 *)&COLLISION_SCRATCH->wall_point, 100.0f, 230.0f);
-+                        Collision_CapsuleTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position),
-+                                      EE_PTR(f32 *, strip_point[2].position), (f32 *)&COLLISION_SCRATCH->wall_point, 100.0f, 230.0f);
-                         if (COLLISION_RESULT->hit != 0) {
-                             COLLISION_SCRATCH->push.x = COLLISION_SCRATCH->wall_point.x - COLLISION_RESULT->point[0];
-                             COLLISION_SCRATCH->push.y = 0.0f;
-@@ -165,22 +167,22 @@ int Player_CollideWithMap(void) {
-                 }
-                 if (map == 0) {
-                     strips_left = mesh->water_strip_count;
--                    strip = mesh->water_strips;
-+                    strip = EE_PTR(CollisionStrip *, mesh->water_strips);
-                     while (--strips_left != -1) {
-                         strip_point = strip->points;
-                         points_left = strip->point_count - 2;
-                         do {
--                            Collision_DropOnTriangle(strip_point[0].position, strip_point[1].position, strip_point[2].position,
-+                            Collision_DropOnTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position), EE_PTR(f32 *, strip_point[2].position),
-                                           &player_state.position);
-                             if (COLLISION_RESULT->hit != 0
-                                 && COLLISION_RESULT->point[1] <= player_state.position.y + player_state.fall_speed
-                                 && (!((s32)(player_state.status_bits >> 38) & 1) || COLLISION_RESULT->point[1] < player_state.water_surface_y)) {
-                                 player_state.water_surface_y = COLLISION_RESULT->point[1];
--                                player_state.status_bits |= 0x8000L << 23;
-+                                player_state.status_bits |= 0x8000LL << 23;
-                                 if (COLLISION_RESULT->point[1] <= player_state.position.y - 220.0f) {
--                                    player_state.status_bits |= 0x8000L << 24;
-+                                    player_state.status_bits |= 0x8000LL << 24;
-                                 } else {
--                                    player_state.status_bits &= ~(0x8000L << 24);
-+                                    player_state.status_bits &= ~(0x8000LL << 24);
-                                 }
-                             }
-                             strip_point++;
-@@ -196,12 +198,12 @@ int Player_CollideWithMap(void) {
+@@ -116,76 +115,55 @@ int Player_CollideWithMap(void) {
+                     || record->highest[2] + 100.0f < player_state.position.z) {
                      continue;
                  }
-                 strips_left = mesh->floor_strip_count;
+-                mesh = (CollisionMesh *)model->strips;
+-                ((void (*)(void *))Collision_TransformMeshPoints)(model); // match: called as if it returned nothing
++                Collision_WalkMesh(&walk, model, model->collision_matrix);
+                 if (player_state.ground_effect_active == 0) {
+-                    strips_left = mesh->hazard_strip_count;
+-                    strip = mesh->hazard_strips;
+-                    while (--strips_left != -1) {
+-                        strip_point = strip->points;
+-                        points_left = strip->point_count - 2;
+-                        do {
+-                            Collision_DropOnTriangle(strip_point[0].position, strip_point[1].position, strip_point[2].position,
+-                                          &player_state.position);
+-                            if (COLLISION_RESULT->hit != 0 && player_state.position.y - 230.0f <= COLLISION_RESULT->point[1]
+-                                && COLLISION_RESULT->point[1] <= player_state.position.y) {
+-                                surface = Collision_GetSurfaceEffect(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                                if (surface != 0) {
+-                                    player_state.ground_effect_kind = surface;
+-                                    player_state.ground_effect_active = 1;
+-                                } else {
+-                                    player_state.ground_kills = 1;
+-                                }
++                    Collision_WalkList(&walk, COLLISION_LIST_HAZARDS);
++                    Collision_WalkNearDrop(&walk, &player_state.position.x);
++                    while (Collision_WalkNext(&walk)) {
++                        Collision_DropOnTriangle(walk.corner[0], walk.corner[1], walk.corner[2], &player_state.position);
++                        if (COLLISION_RESULT->hit != 0 && player_state.position.y - 230.0f <= COLLISION_RESULT->point[1]
++                            && COLLISION_RESULT->point[1] <= player_state.position.y) {
++                            surface = Collision_GetSurfaceEffect(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                            if (surface != 0) {
++                                player_state.ground_effect_kind = surface;
++                                player_state.ground_effect_active = 1;
++                            } else {
++                                player_state.ground_kills = 1;
+                             }
+-                            strip_point++;
+-                        } while (--points_left != 0);
+-                        strip = (CollisionStrip *)&strip_point[2];
++                        }
+                     }
+                 }
+-                strips_left = mesh->wall_strip_count;
+-                strip = mesh->wall_strips;
+-                while (--strips_left != -1) {
+-                    strip_point = strip->points;
+-                    points_left = strip->point_count - 2;
+-                    do {
+-                        Collision_CapsuleTriangle((f32 *)strip_point[0].position, (f32 *)strip_point[1].position,
+-                                      (f32 *)strip_point[2].position, (f32 *)&COLLISION_SCRATCH->wall_point, 100.0f, 230.0f);
+-                        if (COLLISION_RESULT->hit != 0) {
+-                            COLLISION_SCRATCH->push.x = COLLISION_SCRATCH->wall_point.x - COLLISION_RESULT->point[0];
+-                            COLLISION_SCRATCH->push.y = 0.0f;
+-                            COLLISION_SCRATCH->push.z = COLLISION_SCRATCH->wall_point.z - COLLISION_RESULT->point[2];
+-                            Vector_Normalize(&COLLISION_SCRATCH->push, &COLLISION_SCRATCH->push);
+-                            Vector_Scale(&COLLISION_SCRATCH->push, &COLLISION_SCRATCH->push, 100.0f);
+-                            COLLISION_SCRATCH->wall_point.x = COLLISION_RESULT->point[0] + COLLISION_SCRATCH->push.x;
+-                            COLLISION_SCRATCH->wall_point.z = COLLISION_RESULT->point[2] + COLLISION_SCRATCH->push.z;
+-                        }
+-                        strip_point++;
+-                    } while (--points_left != 0);
+-                    strip = (CollisionStrip *)&strip_point[2];
++                Collision_WalkList(&walk, COLLISION_LIST_WALLS);
++                Collision_WalkNearCapsule(&walk, (f32 *)&COLLISION_SCRATCH->wall_point, 100.0f, 230.0f);
++                while (Collision_WalkNext(&walk)) {
++                    Collision_CapsuleTriangle(walk.corner[0], walk.corner[1], walk.corner[2], (f32 *)&COLLISION_SCRATCH->wall_point, 100.0f, 230.0f);
++                    if (COLLISION_RESULT->hit != 0) {
++                        COLLISION_SCRATCH->push.x = COLLISION_SCRATCH->wall_point.x - COLLISION_RESULT->point[0];
++                        COLLISION_SCRATCH->push.y = 0.0f;
++                        COLLISION_SCRATCH->push.z = COLLISION_SCRATCH->wall_point.z - COLLISION_RESULT->point[2];
++                        Vector_Normalize(&COLLISION_SCRATCH->push, &COLLISION_SCRATCH->push);
++                        Vector_Scale(&COLLISION_SCRATCH->push, &COLLISION_SCRATCH->push, 100.0f);
++                        COLLISION_SCRATCH->wall_point.x = COLLISION_RESULT->point[0] + COLLISION_SCRATCH->push.x;
++                        COLLISION_SCRATCH->wall_point.z = COLLISION_RESULT->point[2] + COLLISION_SCRATCH->push.z;
++                        Collision_WalkNearCapsule(&walk, (f32 *)&COLLISION_SCRATCH->wall_point, 100.0f, 230.0f); /* PC: what is near where it is now */
++                    }
+                 }
+                 if (map == 0) {
+-                    strips_left = mesh->water_strip_count;
+-                    strip = mesh->water_strips;
+-                    while (--strips_left != -1) {
+-                        strip_point = strip->points;
+-                        points_left = strip->point_count - 2;
+-                        do {
+-                            Collision_DropOnTriangle(strip_point[0].position, strip_point[1].position, strip_point[2].position,
+-                                          &player_state.position);
+-                            if (COLLISION_RESULT->hit != 0
+-                                && COLLISION_RESULT->point[1] <= player_state.position.y + player_state.fall_speed
+-                                && (!((s32)(player_state.status_bits >> 38) & 1) || COLLISION_RESULT->point[1] < player_state.water_surface_y)) {
+-                                player_state.water_surface_y = COLLISION_RESULT->point[1];
+-                                player_state.status_bits |= 0x8000L << 23;
+-                                if (COLLISION_RESULT->point[1] <= player_state.position.y - 220.0f) {
+-                                    player_state.status_bits |= 0x8000L << 24;
+-                                } else {
+-                                    player_state.status_bits &= ~(0x8000L << 24);
+-                                }
++                    Collision_WalkList(&walk, COLLISION_LIST_WATER);
++                    Collision_WalkNearDrop(&walk, &player_state.position.x);
++                    while (Collision_WalkNext(&walk)) {
++                        Collision_DropOnTriangle(walk.corner[0], walk.corner[1], walk.corner[2], &player_state.position);
++                        if (COLLISION_RESULT->hit != 0
++                            && COLLISION_RESULT->point[1] <= player_state.position.y + player_state.fall_speed
++                            && (!((s32)(player_state.status_bits >> 38) & 1) || COLLISION_RESULT->point[1] < player_state.water_surface_y)) {
++                            player_state.water_surface_y = COLLISION_RESULT->point[1];
++                            player_state.status_bits |= 0x8000LL << 23;
++                            if (COLLISION_RESULT->point[1] <= player_state.position.y - 220.0f) {
++                                player_state.status_bits |= 0x8000LL << 24;
++                            } else {
++                                player_state.status_bits &= ~(0x8000LL << 24);
+                             }
+-                            strip_point++;
+-                        } while (--points_left != 0);
+-                        strip = (CollisionStrip *)&strip_point[2];
++                        }
+                     }
+                 }
+                 if (stepping) {
+@@ -195,25 +173,18 @@ int Player_CollideWithMap(void) {
+                     && (MAP_OBJECT_DEF_FLAGS(((MapObject *)player_state.floor_map_object)->definition) & MAP_OBJECT_DEF_CARRIES)) {
+                     continue;
+                 }
+-                strips_left = mesh->floor_strip_count;
 -                strip = mesh->floor_strips;
-+                strip = EE_PTR(CollisionStrip *, mesh->floor_strips);
-                 while (--strips_left != -1) {
-                     strip_point = strip->points;
-                     points_left = strip->point_count - 2;
-                     do {
+-                while (--strips_left != -1) {
+-                    strip_point = strip->points;
+-                    points_left = strip->point_count - 2;
+-                    do {
 -                        Collision_DropOnTriangleWithin(strip_point[0].position, strip_point[1].position, strip_point[2].position,
-+                        Collision_DropOnTriangleWithin(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position), EE_PTR(f32 *, strip_point[2].position),
-                                       &COLLISION_SCRATCH->point, reach);
-                         if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < floor_height) {
-                             found = TRUE;
-@@ -226,7 +228,7 @@ int Player_CollideWithMap(void) {
+-                                      &COLLISION_SCRATCH->point, reach);
+-                        if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < floor_height) {
+-                            found = TRUE;
+-                            floor_height = COLLISION_RESULT->point[1];
+-                            player_state.record_flag_block = record->flag_block_bit;
+-                            player_state.map_index = i;
+-                            player_state.floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                            floor_map = current_map_slot != map;
+-                        }
+-                        strip_point++;
+-                    } while (--points_left != 0);
+-                    strip = (CollisionStrip *)&strip_point[2];
++                Collision_WalkList(&walk, COLLISION_LIST_FLOORS);
++                Collision_WalkNearDrop(&walk, (f32 *)&COLLISION_SCRATCH->point);
++                while (Collision_WalkNext(&walk)) {
++                    Collision_DropOnTriangleWithin(walk.corner[0], walk.corner[1], walk.corner[2], &COLLISION_SCRATCH->point, reach);
++                    if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < floor_height) {
++                        found = TRUE;
++                        floor_height = COLLISION_RESULT->point[1];
++                        player_state.record_flag_block = record->flag_block_bit;
++                        player_state.map_index = i;
++                        player_state.floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                        floor_map = current_map_slot != map;
++                    }
+                 }
+             }
+         }
+@@ -226,7 +197,7 @@ int Player_CollideWithMap(void) {
              if (drop < 16.666666f) {
                  player_state.position.y = floor_height;
              } else {
@@ -1094,7 +1255,7 @@ index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..94cf8914fdebfa6635f6750b0a4ee120
                  player_state.step_per_frame = 16.666666f;
                  player_state.position.y -= 16.666666f;
                  player_state.step_remainder = drop - 16.666666f + 5.0f;
-@@ -239,15 +241,15 @@ int Player_CollideWithMap(void) {
+@@ -239,15 +210,15 @@ int Player_CollideWithMap(void) {
          }
      }
      if (((s32)(player_state.status_bits >> 33) & 1) || found) {
@@ -1113,49 +1274,116 @@ index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..94cf8914fdebfa6635f6750b0a4ee120
      }
      if (player_state.ground_effect_active == 0) {
          player_state.ground_effect_frames = 0;
-@@ -295,16 +297,16 @@ void Player_PushOutOfWalls(void) {
+@@ -266,14 +237,10 @@ void Player_PushOutOfWalls(void) {
+     Vector4 *point = &COLLISION_SCRATCH->point;
+     MapSlot *slot;
+     MapRecordBounds *record;
+-    CollisionMesh *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     s32 map;
+     s32 record_count;
+     s32 i;
+-    s32 strips_left;
+-    s32 points_left;
+ 
+     Vector_Copy(&COLLISION_SCRATCH->point, &player_state.position);
+     point->y -= 1.0f;
+@@ -295,28 +262,21 @@ void Player_PushOutOfWalls(void) {
                      || record->highest[2] + 100.0f < player_state.position.z) {
                      continue;
                  }
 -                Collision_TransformMeshPoints(record->model);
 -                mesh = (CollisionMesh *)record->model->strips;
-+                Collision_TransformMeshPoints(MAP_RECORD_MODEL(record));
-+                mesh = (CollisionMesh *)MAP_RECORD_MODEL(record)->strips;
-                 strips_left = mesh->wall_strip_count;
+-                strips_left = mesh->wall_strip_count;
 -                strip = mesh->wall_strips;
-+                strip = EE_PTR(CollisionStrip *, mesh->wall_strips);
-                 while (--strips_left != -1) {
-                     strip_point = strip->points;
-                     points_left = strip->point_count - 2;
-                     do {
+-                while (--strips_left != -1) {
+-                    strip_point = strip->points;
+-                    points_left = strip->point_count - 2;
+-                    do {
 -                        Collision_CapsuleTriangle((f32 *)strip_point[0].position, (f32 *)strip_point[1].position,
 -                                      (f32 *)strip_point[2].position, (f32 *)&COLLISION_SCRATCH->point, 100.0f, 230.0f);
-+                        Collision_CapsuleTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position),
-+                                      EE_PTR(f32 *, strip_point[2].position), (f32 *)&COLLISION_SCRATCH->point, 100.0f, 230.0f);
-                         if (COLLISION_RESULT->hit != 0) {
-                             COLLISION_SCRATCH->push.x = COLLISION_SCRATCH->point.x - COLLISION_RESULT->point[0];
-                             COLLISION_SCRATCH->push.y = 0.0f;
-@@ -360,15 +362,15 @@ void Player_FindFloorMaterial(void) {
+-                        if (COLLISION_RESULT->hit != 0) {
+-                            COLLISION_SCRATCH->push.x = COLLISION_SCRATCH->point.x - COLLISION_RESULT->point[0];
+-                            COLLISION_SCRATCH->push.y = 0.0f;
+-                            COLLISION_SCRATCH->push.z = COLLISION_SCRATCH->point.z - COLLISION_RESULT->point[2];
+-                            Vector_Normalize(&COLLISION_SCRATCH->push, &COLLISION_SCRATCH->push);
+-                            Vector_Scale(&COLLISION_SCRATCH->push, &COLLISION_SCRATCH->push, 100.0f);
+-                            COLLISION_SCRATCH->point.x = COLLISION_RESULT->point[0] + COLLISION_SCRATCH->push.x;
+-                            COLLISION_SCRATCH->point.z = COLLISION_RESULT->point[2] + COLLISION_SCRATCH->push.z;
+-                        }
+-                        strip_point++;
+-                    } while (--points_left != 0);
+-                    strip = (CollisionStrip *)&strip_point[2];
++                Collision_WalkMesh(&walk, MAP_RECORD_MODEL(record), MAP_RECORD_MODEL(record)->collision_matrix);
++                Collision_WalkList(&walk, COLLISION_LIST_WALLS);
++                Collision_WalkNearCapsule(&walk, (f32 *)&COLLISION_SCRATCH->point, 100.0f, 230.0f);
++                while (Collision_WalkNext(&walk)) {
++                    Collision_CapsuleTriangle(walk.corner[0], walk.corner[1], walk.corner[2], (f32 *)&COLLISION_SCRATCH->point, 100.0f, 230.0f);
++                    if (COLLISION_RESULT->hit != 0) {
++                        COLLISION_SCRATCH->push.x = COLLISION_SCRATCH->point.x - COLLISION_RESULT->point[0];
++                        COLLISION_SCRATCH->push.y = 0.0f;
++                        COLLISION_SCRATCH->push.z = COLLISION_SCRATCH->point.z - COLLISION_RESULT->point[2];
++                        Vector_Normalize(&COLLISION_SCRATCH->push, &COLLISION_SCRATCH->push);
++                        Vector_Scale(&COLLISION_SCRATCH->push, &COLLISION_SCRATCH->push, 100.0f);
++                        COLLISION_SCRATCH->point.x = COLLISION_RESULT->point[0] + COLLISION_SCRATCH->push.x;
++                        COLLISION_SCRATCH->point.z = COLLISION_RESULT->point[2] + COLLISION_SCRATCH->push.z;
++                        Collision_WalkNearCapsule(&walk, (f32 *)&COLLISION_SCRATCH->point, 100.0f, 230.0f); /* PC: what is near where it is now */
++                    }
+                 }
+             }
+         }
+@@ -331,14 +291,10 @@ void Player_FindFloorMaterial(void) {
+     f32 lowest;
+     MapSlot *slot;
+     MapRecordBounds *record;
+-    CollisionMesh *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     s32 map;
+     s32 record_count;
+     s32 i;
+-    s32 strips_left;
+-    s32 points_left;
+ 
+     lowest = D_0044696C[0];
+     Vector_Copy(&COLLISION_SCRATCH->point, &player_state.position);
+@@ -360,23 +316,15 @@ void Player_FindFloorMaterial(void) {
                      || record->highest[2] + 100.0f < player_state.position.z) {
                      continue;
                  }
 -                Collision_TransformMeshPoints(record->model);
 -                mesh = (CollisionMesh *)record->model->strips;
-+                Collision_TransformMeshPoints(MAP_RECORD_MODEL(record));
-+                mesh = (CollisionMesh *)MAP_RECORD_MODEL(record)->strips;
-                 strips_left = mesh->floor_strip_count;
+-                strips_left = mesh->floor_strip_count;
 -                strip = mesh->floor_strips;
-+                strip = EE_PTR(CollisionStrip *, mesh->floor_strips);
-                 while (--strips_left != -1) {
-                     strip_point = strip->points;
-                     points_left = strip->point_count - 2;
-                     do {
+-                while (--strips_left != -1) {
+-                    strip_point = strip->points;
+-                    points_left = strip->point_count - 2;
+-                    do {
 -                        Collision_DropOnTriangleWithin(strip_point[0].position, strip_point[1].position, strip_point[2].position,
-+                        Collision_DropOnTriangleWithin(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position), EE_PTR(f32 *, strip_point[2].position),
-                                       &COLLISION_SCRATCH->point, 10.0f);
-                         if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest) {
-                             lowest = COLLISION_RESULT->point[1];
-@@ -405,6 +407,9 @@ void Player_CollideWithEntities(int climb) {
+-                                      &COLLISION_SCRATCH->point, 10.0f);
+-                        if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest) {
+-                            lowest = COLLISION_RESULT->point[1];
+-                            player_state.floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                        }
+-                        strip_point++;
+-                    } while (--points_left != 0);
+-                    strip = (CollisionStrip *)&strip_point[2];
++                Collision_WalkMesh(&walk, MAP_RECORD_MODEL(record), MAP_RECORD_MODEL(record)->collision_matrix);
++                Collision_WalkList(&walk, COLLISION_LIST_FLOORS);
++                Collision_WalkNearDrop(&walk, (f32 *)&COLLISION_SCRATCH->point);
++                while (Collision_WalkNext(&walk)) {
++                    Collision_DropOnTriangleWithin(walk.corner[0], walk.corner[1], walk.corner[2], &COLLISION_SCRATCH->point, 10.0f);
++                    if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest) {
++                        lowest = COLLISION_RESULT->point[1];
++                        player_state.floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                    }
+                 }
+             }
+         }
+@@ -405,6 +353,9 @@ void Player_CollideWithEntities(int climb) {
      s32 i;
  
      player_state.stepped_on_entity = 0;
@@ -1165,7 +1393,7 @@ index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..94cf8914fdebfa6635f6750b0a4ee120
      if (climb) {
          Vector_Copy(old_position, &player_state);
          player_state.position.y += 1.0f;
-@@ -459,7 +464,7 @@ void Player_CollideWithEntities(int climb) {
+@@ -459,7 +410,7 @@ void Player_CollideWithEntities(int climb) {
                  }
                  player_state.position.y = top;
                  stepped = TRUE;
@@ -1174,7 +1402,7 @@ index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..94cf8914fdebfa6635f6750b0a4ee120
              }
          }
          player_state.position.y -= 1.0f;
-@@ -470,10 +475,10 @@ void Player_CollideWithEntities(int climb) {
+@@ -470,10 +421,10 @@ void Player_CollideWithEntities(int climb) {
                  player_state.position.y = old_position[1] - step;
                  player_state.step_remainder = rise - step + 5.0f;
                  player_state.step_per_frame = step;
@@ -1187,7 +1415,7 @@ index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..94cf8914fdebfa6635f6750b0a4ee120
          }
      }
      for (entity = active_entities_head; entity != NULL; entity = entity->next) {
-@@ -504,7 +509,7 @@ void Player_CollideWithEntities(int climb) {
+@@ -504,7 +455,7 @@ void Player_CollideWithEntities(int climb) {
                  if (entity->spawn_info->type_id == 0x9B && i != 3) {
                      continue;
                  }
@@ -1196,7 +1424,7 @@ index 25f57b15fba1eb09103782657f9cb4dfe1f870a1..94cf8914fdebfa6635f6750b0a4ee120
                  Vector_Copy(position, point);
                  if (!(body->unk00.flags & ENTITY_BODY_ROUND)) {
                      radius = body->radius * ENTITY_MODEL(entity)->scale_x;
-@@ -563,10 +568,10 @@ void Player_CollideWithMapObjects(s32 climb) {
+@@ -563,10 +514,10 @@ void Player_CollideWithMapObjects(s32 climb) {
                  player_state.position.y = old_position[1] - step;
                  player_state.step_remainder = rise - step + 5.0f;
                  player_state.step_per_frame = step;

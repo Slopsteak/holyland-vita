@@ -546,6 +546,8 @@ target_sources(kf4_port PRIVATE port/platform/hands.c port/platform/hands_rules.
 # the HUD's fade when idle (port/include/port/hud_fade.h): the setting and timing, and what wakes it
 target_sources(kf4_port PRIVATE port/platform/hud_fade.c)
 target_sources(game_data PRIVATE game/hud_fade.c)
+# only the triangles near enough to be hit (port/include/port/collision_near.h; collision.patch, entity.patch, player.patch)
+target_sources(game_data PRIVATE game/collision_near.c)
 # the game's main is called by the host's (port/platform/main_host.c)
 set_source_files_properties(${KF4_SRC}/src/game/main.c PROPERTIES
     COMPILE_DEFINITIONS "main=kf4_game_main")
@@ -725,6 +727,28 @@ if(NOT KF4_VITA)
     target_link_libraries(model_maths_test PRIVATE m)
     if(KF4_TESTS)
         add_test(NAME model_maths COMMAND model_maths_test)
+    endif()
+endif()
+
+# The triangles game/collision_near.c leaves out against the game's own tests of all of them (the game's files whole, of
+# which the linker keeps what is called), and what is known to be out of reach without its root (port/include/port/reach.h)
+if(NOT KF4_VITA)
+    add_executable(collision_near_test tests/collision_near_test.c ${KF4_SRC}/src/game/collision/collision.c
+        ${KF4_SRC}/src/game/collision/collision_mesh.c ${KF4_SRC}/src/game/collision/world_collision.c
+        ${KF4_SRC}/src/game/math/vu0.c ${KF4_SRC}/src/game/math/geometry.c ${KF4_SRC}/src/game/math/angle.c
+        port/math/libvu0.c port/sdk/libm_ps2.c $<TARGET_OBJECTS:ps2_libm>)
+    add_executable(reach_test tests/reach_test.c port/sdk/libm_ps2.c $<TARGET_OBJECTS:ps2_libm>)
+    foreach(test collision_near_test reach_test)
+        target_include_directories(${test} PRIVATE ${KF4_SRC}/src/game port/include)
+        target_compile_options(${test} PRIVATE ${KF4_GAME_FLAGS} ${KF4_EE_FLOAT_FLAGS} -ffunction-sections -fdata-sections
+            -include ${CMAKE_SOURCE_DIR}/port/include/port/libm_ps2.h)
+        target_compile_definitions(${test} PRIVATE ${KF4_EE_FLOAT_DEFINITIONS})
+        target_link_libraries(${test} PRIVATE m)
+        target_link_options(${test} PRIVATE $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endforeach()
+    if(KF4_TESTS)
+        add_test(NAME collision_near COMMAND collision_near_test)
+        add_test(NAME reach COMMAND reach_test)
     endif()
 endif()
 

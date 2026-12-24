@@ -413,10 +413,16 @@ index 44c06a84fefb615410f42dccd55917452a577331..e0182277b1882e2deeeb9fa3b1f1ffe7
 +
  #endif
 diff --git a/src/game/collision/collision_mesh.c b/src/game/collision/collision_mesh.c
-index 2875894e804e3ea12ae8d956556ca2ba805f2973..1c7d547d28a629f13c59ea61d52c30b75b35b48b 100644
+index 2875894e804e3ea12ae8d956556ca2ba805f2973..92673d6aee19be41ea5b1efee7cde3aa03f1ac75 100644
 --- a/src/game/collision/collision_mesh.c
 +++ b/src/game/collision/collision_mesh.c
-@@ -14,25 +14,25 @@ char *Collision_RelocateMesh(char *data, ModelInstance *model, int use_scratchpa
+@@ -1,4 +1,5 @@
+ #include "collision/collision.h"
++#include "port/collision_near.h" /* PC: the boxes kept of a map's triangles */
+ 
+ /* the collision mesh a model has, read through the model each time (the copy of the pointer that
+    retail keeps in a register comes from that) */
+@@ -14,25 +15,26 @@ char *Collision_RelocateMesh(char *data, ModelInstance *model, int use_scratchpa
      char *cursor = data;
      CollisionStrip *strip;
      CollisionStripPoint *point;
@@ -425,6 +431,7 @@ index 2875894e804e3ea12ae8d956556ca2ba805f2973..1c7d547d28a629f13c59ea61d52c30b7
      int i;
      int j;
  
++    Collision_ForgetNear(); /* PC */
      model->strips = (ModelStripList *)cursor;
      cursor += 0x50;
 -    MODEL_MESH(model)->strips = (CollisionStrip *)cursor;
@@ -447,7 +454,7 @@ index 2875894e804e3ea12ae8d956556ca2ba805f2973..1c7d547d28a629f13c59ea61d52c30b7
                  point++;
              }
          } else {
-@@ -41,7 +41,7 @@ char *Collision_RelocateMesh(char *data, ModelInstance *model, int use_scratchpa
+@@ -41,7 +43,7 @@ char *Collision_RelocateMesh(char *data, ModelInstance *model, int use_scratchpa
          cursor += strip->point_count * sizeof(CollisionStripPoint);
          strip = (CollisionStrip *)point;
      }
@@ -457,10 +464,16 @@ index 2875894e804e3ea12ae8d956556ca2ba805f2973..1c7d547d28a629f13c59ea61d52c30b7
  }
  
 diff --git a/src/game/collision/world_collision.c b/src/game/collision/world_collision.c
-index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f40c03575a 100644
+index 5c3c401795223d6a610b1a7adff740c9194d6889..8e5b67f9b9d33bb152453e1e997dfefcf49d1a6e 100644
 --- a/src/game/collision/world_collision.c
 +++ b/src/game/collision/world_collision.c
-@@ -12,7 +12,7 @@ typedef void (*MapObjectCircleTest)(MapObject *, f32 *, f32, f32);
+@@ -1,4 +1,5 @@
+ #include "collision/collision.h"
++#include "port/collision_near.h" /* PC: only the triangles near enough to be hit */
+ #include "map/map.h"
+ #include "entity/entity.h"
+ #include "player/player.h"
+@@ -12,7 +13,7 @@ typedef void (*MapObjectCircleTest)(MapObject *, f32 *, f32, f32);
  #define NOTE_FOUND(object) \
      result = TRUE; \
      if (centre == (f32 *)&player_state) { \
@@ -469,7 +482,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
      }
  // match: the last test is called for its value, which keeps it an ordinary call
  typedef int (*WallTest)(void *, void *, f32, void *, f32);
-@@ -64,19 +64,19 @@ u32 Collision_GetFloorMaterial(int, u32, u32);
+@@ -64,19 +65,19 @@ u32 Collision_GetFloorMaterial(int, u32, u32);
  void Vector_Scale(float *, float *, float);
  void Vector_Copy(void *, void *);
  float sqrtf(float);
@@ -495,7 +508,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
  void Collision_HitCapsulePitfallObj(void);
  void Collision_HitCapsuleMeshObj(MapObject *, f32 *, f32, f32);
  float sinf(float);
-@@ -89,12 +89,12 @@ void Collision_HitFanPitfallObj(void);
+@@ -89,12 +90,12 @@ void Collision_HitFanPitfallObj(void);
  void Collision_HitFanMeshObj(MapObject *, Vector4 *, f32, f32, f32, f32, f32, f32);
  void Collision_PushOutOfBoxObj(MapObject *, f32 *, f32, f32);
  void Collision_PushOutOfDoubleDoorObj(MapObject *, f32 *, f32, f32);
@@ -511,7 +524,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
  void Vu0_LoadMatrix(void *);
  int puts(char *);
  void Collision_CylinderCylinder(void *, f32, f32, void *, f32, f32);
-@@ -112,13 +112,13 @@ extern const f32 D_0044698C[];
+@@ -112,13 +113,13 @@ extern const f32 D_0044698C[];
  extern s32 strip_list_indices[4];
  extern const f32 D_00446990[];
  extern const f32 D_00446994[];
@@ -527,7 +540,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
  extern PlayerState player_state;
  extern char hit_sphere_pitfall_message[];
  extern f32 D_004469AC[];    /* the largest float; an array so that it is not read through $gp */
-@@ -141,24 +141,7 @@ void Collision_DropOnTriangle(void *corner_a, void *corner_b, void *corner_c, vo
+@@ -141,24 +142,7 @@ void Collision_DropOnTriangle(void *corner_a, void *corner_b, void *corner_c, vo
      f32 along_a;
  
      COLLISION_RESULT->hit = 0;
@@ -553,7 +566,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
  
      scalar = normal[1];
      if (-0.00001f < scalar && scalar < 0.00001f) {
-@@ -202,24 +185,7 @@ void Collision_DropOnTriangleWithin(void *corner_a, void *corner_b, void *corner
+@@ -202,24 +186,7 @@ void Collision_DropOnTriangleWithin(void *corner_a, void *corner_b, void *corner
      f32 along_a;
  
      COLLISION_RESULT->hit = 0;
@@ -579,146 +592,317 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
  
      scalar = normal[1];
      if (-0.00001f < scalar && scalar < 0.00001f) {
-@@ -284,7 +250,7 @@ int Collision_FindFloorBelow(f32 reach, void *point_arg) {
+@@ -266,14 +233,10 @@ int Collision_FindFloorBelow(f32 reach, void *point_arg) {
+     f32 lowest;
+     MapSlot *slot;
+     MapRecordBounds *record;
+-    CollisionMesh *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     s32 map;
+     s32 record_count;
+     s32 i;
+-    s32 strips_left;
+-    s32 points_left;
+ 
+     COLLISION_RESULT->hit = 0;
+     lowest = D_00446988[0];
+@@ -284,9 +247,6 @@ int Collision_FindFloorBelow(f32 reach, void *point_arg) {
              record_count = slot->header->record_count;
              record = (MapRecordBounds *)slot->records;
              for (i = 0; i < record_count; i++, record++) {
 -                if (record->model->strips == NULL) {
-+                if (EE_PTR(ModelInstance *, record->model)->strips == NULL) {
+-                    continue;
+-                }
+                 if (record->record_flags & 0x40000000) {
                      continue;
                  }
-                 if (record->record_flags & 0x40000000) {
-@@ -294,15 +260,15 @@ int Collision_FindFloorBelow(f32 reach, void *point_arg) {
+@@ -294,25 +254,21 @@ int Collision_FindFloorBelow(f32 reach, void *point_arg) {
                      record->highest[2] < point[2]) {
                      continue;
                  }
 -                Collision_TransformMeshPoints(record->model);
 -                mesh = (CollisionMesh *)record->model->strips;
-+                Collision_TransformMeshPoints(EE_PTR(ModelInstance *, record->model));
-+                mesh = (CollisionMesh *)EE_PTR(ModelInstance *, record->model)->strips;
-                 strips_left = mesh->floor_strip_count;
+-                strips_left = mesh->floor_strip_count;
 -                strip = mesh->floor_strips;
-+                strip = EE_PTR(CollisionStrip *, mesh->floor_strips);
-                 while (--strips_left != -1) {
-                     strip_point = strip->points;
-                     points_left = strip->point_count - 2;
-                     do {
+-                while (--strips_left != -1) {
+-                    strip_point = strip->points;
+-                    points_left = strip->point_count - 2;
+-                    do {
 -                        Collision_DropOnTriangle(strip_point[0].position, strip_point[1].position, strip_point[2].position, point);
-+                        Collision_DropOnTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position), EE_PTR(f32 *, strip_point[2].position), point);
-                         if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest &&
-                             point[1] <= COLLISION_RESULT->point[1] && COLLISION_RESULT->point[1] <= point[1] + reach) {
-                             found = TRUE;
-@@ -357,7 +323,7 @@ int Collision_FindWaterBelow(f32 reach, void *point_arg) {
+-                        if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest &&
+-                            point[1] <= COLLISION_RESULT->point[1] && COLLISION_RESULT->point[1] <= point[1] + reach) {
+-                            found = TRUE;
+-                            COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                            best = *COLLISION_RESULT_COPY;
+-                            lowest = COLLISION_RESULT->point[1];
+-                        }
+-                        strip_point++;
+-                    } while (--points_left != 0);
+-                    strip = (CollisionStrip *)&strip_point[2];
++                if (EE_PTR(ModelInstance *, record->model)->strips == NULL) { /* PC: after the box, not before it */
++                    continue;
++                }
++                Collision_WalkMesh(&walk, EE_PTR(ModelInstance *, record->model), EE_PTR(ModelInstance *, record->model)->collision_matrix);
++                Collision_WalkList(&walk, COLLISION_LIST_FLOORS);
++                Collision_WalkNearDrop(&walk, point);
++                while (Collision_WalkNext(&walk)) {
++                    Collision_DropOnTriangle(walk.corner[0], walk.corner[1], walk.corner[2], point);
++                    if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest &&
++                        point[1] <= COLLISION_RESULT->point[1] && COLLISION_RESULT->point[1] <= point[1] + reach) {
++                        found = TRUE;
++                        COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                        best = *COLLISION_RESULT_COPY;
++                        lowest = COLLISION_RESULT->point[1];
++                    }
+                 }
+             }
+         }
+@@ -339,14 +295,10 @@ int Collision_FindWaterBelow(f32 reach, void *point_arg) {
+     f32 lowest;
+     MapSlot *slot;
+     MapRecordBounds *record;
+-    CollisionMesh *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     s32 map;
+     s32 record_count;
+     s32 i;
+-    s32 strips_left;
+-    s32 points_left;
+ 
+     COLLISION_RESULT->hit = 0;
+     lowest = D_0044698C[0];
+@@ -357,9 +309,6 @@ int Collision_FindWaterBelow(f32 reach, void *point_arg) {
              record_count = slot->header->record_count;
              record = (MapRecordBounds *)slot->records;
              for (i = 0; i < record_count; i++, record++) {
 -                if (record->model->strips == NULL) {
-+                if (EE_PTR(ModelInstance *, record->model)->strips == NULL) {
+-                    continue;
+-                }
+                 if (record->record_flags & 0x40000000) {
                      continue;
                  }
-                 if (record->record_flags & 0x40000000) {
-@@ -367,15 +333,15 @@ int Collision_FindWaterBelow(f32 reach, void *point_arg) {
+@@ -367,25 +316,21 @@ int Collision_FindWaterBelow(f32 reach, void *point_arg) {
                      record->highest[2] < point[2]) {
                      continue;
                  }
 -                Collision_TransformMeshPoints(record->model);
 -                mesh = (CollisionMesh *)record->model->strips;
-+                Collision_TransformMeshPoints(EE_PTR(ModelInstance *, record->model));
-+                mesh = (CollisionMesh *)EE_PTR(ModelInstance *, record->model)->strips;
-                 strips_left = mesh->water_strip_count;
+-                strips_left = mesh->water_strip_count;
 -                strip = mesh->water_strips;
-+                strip = EE_PTR(CollisionStrip *, mesh->water_strips);
-                 while (--strips_left != -1) {
-                     strip_point = strip->points;
-                     points_left = strip->point_count - 2;
-                     do {
+-                while (--strips_left != -1) {
+-                    strip_point = strip->points;
+-                    points_left = strip->point_count - 2;
+-                    do {
 -                        Collision_DropOnTriangle(strip_point[0].position, strip_point[1].position, strip_point[2].position, point);
-+                        Collision_DropOnTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position), EE_PTR(f32 *, strip_point[2].position), point);
-                         if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest &&
-                             point[1] <= COLLISION_RESULT->point[1] && COLLISION_RESULT->point[1] <= point[1] + reach) {
-                             found = TRUE;
-@@ -437,7 +403,7 @@ void Collision_CastRayAtMap(f32 scale, void *position_arg, void *direction) {
+-                        if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest &&
+-                            point[1] <= COLLISION_RESULT->point[1] && COLLISION_RESULT->point[1] <= point[1] + reach) {
+-                            found = TRUE;
+-                            COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                            best = *COLLISION_RESULT_COPY;
+-                            lowest = COLLISION_RESULT->point[1];
+-                        }
+-                        strip_point++;
+-                    } while (--points_left != 0);
+-                    strip = (CollisionStrip *)&strip_point[2];
++                if (EE_PTR(ModelInstance *, record->model)->strips == NULL) { /* PC: after the box, not before it */
++                    continue;
++                }
++                Collision_WalkMesh(&walk, EE_PTR(ModelInstance *, record->model), EE_PTR(ModelInstance *, record->model)->collision_matrix);
++                Collision_WalkList(&walk, COLLISION_LIST_WATER);
++                Collision_WalkNearDrop(&walk, point);
++                while (Collision_WalkNext(&walk)) {
++                    Collision_DropOnTriangle(walk.corner[0], walk.corner[1], walk.corner[2], point);
++                    if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest &&
++                        point[1] <= COLLISION_RESULT->point[1] && COLLISION_RESULT->point[1] <= point[1] + reach) {
++                        found = TRUE;
++                        COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                        best = *COLLISION_RESULT_COPY;
++                        lowest = COLLISION_RESULT->point[1];
++                    }
+                 }
+             }
+         }
+@@ -413,16 +358,11 @@ void Collision_CastRayAtMap(f32 scale, void *position_arg, void *direction) {
+     f32 *position = position_arg;
+     MapSlot *slot;
+     MapRecordBounds *record;
+-    CollisionMeshLists *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     s32 map;
+     s32 record_count;
+     s32 i;
+     s32 list;
+-    s32 strips_left;
+-    s32 points_left;
+-    s32 forward;
+ 
+     Vector_Scale(step, direction, scale);
+     best.result.hit = 0;
+@@ -437,9 +377,6 @@ void Collision_CastRayAtMap(f32 scale, void *position_arg, void *direction) {
              record_count = slot->header->record_count;
              record = (MapRecordBounds *)slot->records;
              for (i = 0; i < record_count; i++, record++) {
 -                if (record->model->strips == NULL) {
-+                if (EE_PTR(ModelInstance *, record->model)->strips == NULL) {
+-                    continue;
+-                }
+                 if (record->record_flags & 0x40000000) {
                      continue;
                  }
-                 if (record->record_flags & 0x40000000) {
-@@ -464,22 +430,22 @@ void Collision_CastRayAtMap(f32 scale, void *position_arg, void *direction) {
+@@ -464,31 +401,23 @@ void Collision_CastRayAtMap(f32 scale, void *position_arg, void *direction) {
                      highest[1] < position[1] || position[2] < lowest[2] || highest[2] < position[2]) {
                      continue;
                  }
 -                Collision_TransformMeshPoints(record->model);
-+                Collision_TransformMeshPoints(EE_PTR(ModelInstance *, record->model));
++                if (EE_PTR(ModelInstance *, record->model)->strips == NULL) { /* PC: after the box, not before it */
++                    continue;
++                }
++                Collision_WalkMesh(&walk, EE_PTR(ModelInstance *, record->model), EE_PTR(ModelInstance *, record->model)->collision_matrix);
                  for (list = 0; list < 4; list++) {
 -                    mesh = (CollisionMeshLists *)record->model->strips;
-+                    mesh = (CollisionMeshLists *)EE_PTR(ModelInstance *, record->model)->strips;
-                     strips_left = mesh->strip_counts[strip_list_indices[list]];
+-                    strips_left = mesh->strip_counts[strip_list_indices[list]];
 -                    strip = mesh->strip_lists[strip_list_indices[list]];
-+                    strip = EE_PTR(CollisionStrip *, mesh->strip_lists[strip_list_indices[list]]);
-                     while (--strips_left != -1) {
-                         strip_point = strip->points;
-                         points_left = strip->point_count - 2;
-                         forward = TRUE;
-                         do {
-                             if (forward) {
+-                    while (--strips_left != -1) {
+-                        strip_point = strip->points;
+-                        points_left = strip->point_count - 2;
+-                        forward = TRUE;
+-                        do {
+-                            if (forward) {
 -                                Collision_RayTriangle((int)strip_point[0].position, (int)strip_point[1].position,
 -                                              (int)strip_point[2].position, (int)position, (int)direction, scale);
-+                                Collision_RayTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position),
-+                                              EE_PTR(f32 *, strip_point[2].position), position, direction, scale);
-                             } else {
+-                            } else {
 -                                Collision_RayTriangle((int)strip_point[0].position, (int)strip_point[2].position,
 -                                              (int)strip_point[1].position, (int)position, (int)direction, scale);
-+                                Collision_RayTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[2].position),
-+                                              EE_PTR(f32 *, strip_point[1].position), position, direction, scale);
-                             }
-                             forward ^= 1;
-                             if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < best.result.distance) {
-@@ -538,7 +504,7 @@ void Collision_CastRayAtMapLists(f32 scale, void *position_arg, void *direction,
+-                            }
+-                            forward ^= 1;
+-                            if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < best.result.distance) {
+-                                best = *COLLISION_RESULT_COPY;
+-                                best.result.floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                            }
+-                            strip_point++;
+-                        } while (--points_left != 0);
+-                        strip = (CollisionStrip *)&strip_point[2];
++                    Collision_WalkList(&walk, strip_list_indices[list]);
++                    Collision_WalkNearRay(&walk, position, direction, scale);
++                    while (Collision_WalkNext(&walk)) {
++                        if (!walk.odd) {
++                            Collision_RayTriangle(walk.corner[0], walk.corner[1], walk.corner[2], position, direction, scale);
++                        } else {
++                            Collision_RayTriangle(walk.corner[0], walk.corner[2], walk.corner[1], position, direction, scale);
++                        }
++                        if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < best.result.distance) {
++                            best = *COLLISION_RESULT_COPY;
++                            best.result.floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                        }
+                     }
+                 }
+             }
+@@ -513,17 +442,12 @@ void Collision_CastRayAtMapLists(f32 scale, void *position_arg, void *direction,
+     f32 *position = position_arg;
+     MapSlot *slot;
+     MapRecordBounds *record;
+-    CollisionMeshLists *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     s32 map;
+     s32 record_count;
+     s32 i;
+     s32 list;
+     s32 list_bit;
+-    s32 strips_left;
+-    s32 points_left;
+-    s32 forward;
+ 
+     Vector_Scale(step, direction, scale);
+     best.result.hit = 0;
+@@ -538,9 +462,6 @@ void Collision_CastRayAtMapLists(f32 scale, void *position_arg, void *direction,
              record_count = slot->header->record_count;
              record = (MapRecordBounds *)slot->records;
              for (i = 0; i < record_count; i++, record++) {
 -                if (record->model->strips == NULL) {
-+                if (EE_PTR(ModelInstance *, record->model)->strips == NULL) {
-                     continue;
-                 }
+-                    continue;
+-                }
                  if (record->record_flags & 0x40000000) {
-@@ -566,25 +532,25 @@ void Collision_CastRayAtMapLists(f32 scale, void *position_arg, void *direction,
                      continue;
                  }
+@@ -565,35 +486,27 @@ void Collision_CastRayAtMapLists(f32 scale, void *position_arg, void *direction,
+                     highest[1] < position[1] || position[2] < lowest[2] || highest[2] < position[2]) {
+                     continue;
+                 }
++                if (EE_PTR(ModelInstance *, record->model)->strips == NULL) { /* PC: after the box, not before it */
++                    continue;
++                }
                  list_bit = 1; // match: set ahead of the call, so it takes a saved register
 -                Collision_TransformMeshPoints(record->model);
-+                Collision_TransformMeshPoints(EE_PTR(ModelInstance *, record->model));
++                Collision_WalkMesh(&walk, EE_PTR(ModelInstance *, record->model), EE_PTR(ModelInstance *, record->model)->collision_matrix);
                  for (list = 0; list < 7; list++, list_bit <<= 1) {
                      if (!(lists & list_bit)) {
                          continue;
                      }
 -                    mesh = (CollisionMeshLists *)record->model->strips;
-+                    mesh = (CollisionMeshLists *)EE_PTR(ModelInstance *, record->model)->strips;
-                     strips_left = mesh->strip_counts[list];
+-                    strips_left = mesh->strip_counts[list];
 -                    strip = mesh->strip_lists[list];
-+                    strip = EE_PTR(CollisionStrip *, mesh->strip_lists[list]);
-                     while (--strips_left != -1) {
-                         strip_point = strip->points;
-                         points_left = strip->point_count - 2;
-                         forward = TRUE;
-                         do {
-                             if (forward) {
+-                    while (--strips_left != -1) {
+-                        strip_point = strip->points;
+-                        points_left = strip->point_count - 2;
+-                        forward = TRUE;
+-                        do {
+-                            if (forward) {
 -                                Collision_RayTriangle((int)strip_point[0].position, (int)strip_point[1].position,
 -                                              (int)strip_point[2].position, (int)position, (int)direction, scale);
-+                                Collision_RayTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position),
-+                                              EE_PTR(f32 *, strip_point[2].position), position, direction, scale);
-                             } else {
+-                            } else {
 -                                Collision_RayTriangle((int)strip_point[0].position, (int)strip_point[2].position,
 -                                              (int)strip_point[1].position, (int)position, (int)direction, scale);
-+                                Collision_RayTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[2].position),
-+                                              EE_PTR(f32 *, strip_point[1].position), position, direction, scale);
-                             }
-                             forward ^= 1;
-                             if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < best.result.distance) {
-@@ -645,7 +611,7 @@ void Collision_CastSegmentAtMap(f32 *position, f32 *target) {
+-                            }
+-                            forward ^= 1;
+-                            if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < best.result.distance) {
+-                                best = *COLLISION_RESULT_COPY;
+-                                best.result.floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                            }
+-                            strip_point++;
+-                        } while (--points_left != 0);
+-                        strip = (CollisionStrip *)&strip_point[2];
++                    Collision_WalkList(&walk, list);
++                    Collision_WalkNearRay(&walk, position, direction, scale);
++                    while (Collision_WalkNext(&walk)) {
++                        if (!walk.odd) {
++                            Collision_RayTriangle(walk.corner[0], walk.corner[1], walk.corner[2], position, direction, scale);
++                        } else {
++                            Collision_RayTriangle(walk.corner[0], walk.corner[2], walk.corner[1], position, direction, scale);
++                        }
++                        if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < best.result.distance) {
++                            best = *COLLISION_RESULT_COPY;
++                            best.result.floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                        }
+                     }
+                 }
+             }
+@@ -619,17 +532,12 @@ void Collision_CastSegmentAtMap(f32 *position, f32 *target) {
+     MapSlot *slot;
+     MapRecordBounds *record;
+     ModelInstanceBlock *model;
+-    CollisionMeshLists *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *strip_point;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+     f32 length;
+     s32 map;
+     s32 record_count;
+     s32 i;
+     s32 list;
+-    s32 strips_left;
+-    s32 points_left;
+-    s32 forward;
+ 
+     Vector_Subtract(direction, target, position);
+     length = sqrtf(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+@@ -645,7 +553,7 @@ void Collision_CastSegmentAtMap(f32 *position, f32 *target) {
          if (slot->loaded != 0) {
              record_count = slot->header->record_count;
              record = (MapRecordBounds *)slot->records;
@@ -727,31 +911,52 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
              for (i = 0; i < record_count; i++, model++, record++) {
                  if (model->model.strips == NULL) {
                      continue;
-@@ -679,18 +645,18 @@ void Collision_CastSegmentAtMap(f32 *position, f32 *target) {
+@@ -675,31 +583,20 @@ void Collision_CastSegmentAtMap(f32 *position, f32 *target) {
+                     highest[1] < position[1] || position[2] < lowest[2] || highest[2] < position[2]) {
+                     continue;
+                 }
+-                Collision_TransformMeshPoints(model);
++                Collision_WalkMesh(&walk, &model->model, model->model.collision_matrix);
                  for (list = 0; list < 2; list++) {
-                     mesh = (CollisionMeshLists *)model->model.strips;
-                     strips_left = mesh->strip_counts[segment_strip_lists[list]];
+-                    mesh = (CollisionMeshLists *)model->model.strips;
+-                    strips_left = mesh->strip_counts[segment_strip_lists[list]];
 -                    strip = mesh->strip_lists[segment_strip_lists[list]];
-+                    strip = EE_PTR(CollisionStrip *, mesh->strip_lists[segment_strip_lists[list]]);
-                     while (--strips_left != -1) {
-                         strip_point = strip->points;
-                         points_left = strip->point_count - 2;
-                         forward = TRUE;
-                         do {
-                             if (forward) {
+-                    while (--strips_left != -1) {
+-                        strip_point = strip->points;
+-                        points_left = strip->point_count - 2;
+-                        forward = TRUE;
+-                        do {
+-                            if (forward) {
 -                                Collision_RayTriangle((int)strip_point[0].position, (int)strip_point[1].position,
 -                                              (int)strip_point[2].position, (int)position, (int)direction, length);
-+                                Collision_RayTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[1].position),
-+                                              EE_PTR(f32 *, strip_point[2].position), position, direction, length);
-                             } else {
+-                            } else {
 -                                Collision_RayTriangle((int)strip_point[0].position, (int)strip_point[2].position,
 -                                              (int)strip_point[1].position, (int)position, (int)direction, length);
-+                                Collision_RayTriangle(EE_PTR(f32 *, strip_point[0].position), EE_PTR(f32 *, strip_point[2].position),
-+                                              EE_PTR(f32 *, strip_point[1].position), position, direction, length);
-                             }
-                             forward ^= 1;
-                             if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < best.distance) {
-@@ -721,16 +687,16 @@ void Collision_HitRayObj(MapObject *object, f32 *origin, f32 *direction, f32 rea
+-                            }
+-                            forward ^= 1;
+-                            if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < best.distance) {
+-                                best = *COLLISION_RESULT_ALIGNED;
+-                                best.floor_material = Collision_GetFloorMaterial(strip_point->material_first, strip_point->material_second, strip_point->material_third);
+-                            }
+-                            strip_point++;
+-                        } while (--points_left != 0);
+-                        strip = (CollisionStrip *)&strip_point[2];
++                    Collision_WalkList(&walk, segment_strip_lists[list]);
++                    Collision_WalkNearRay(&walk, position, direction, length);
++                    while (Collision_WalkNext(&walk)) {
++                        if (!walk.odd) {
++                            Collision_RayTriangle(walk.corner[0], walk.corner[1], walk.corner[2], position, direction, length);
++                        } else {
++                            Collision_RayTriangle(walk.corner[0], walk.corner[2], walk.corner[1], position, direction, length);
++                        }
++                        if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->distance < best.distance) {
++                            best = *COLLISION_RESULT_ALIGNED;
++                            best.floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                        }
+                     }
+                 }
+             }
+@@ -721,16 +618,16 @@ void Collision_HitRayObj(MapObject *object, f32 *origin, f32 *direction, f32 rea
      COLLISION_RESULT->hit = 0;
      switch (object->definition->kind) {
      case 1:
@@ -772,7 +977,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          break;
      default:
          if (object->model->strips != NULL) {
-@@ -777,7 +743,7 @@ void Collision_HitSphereObj(MapObject *object, f32 *point, f32 reach) {
+@@ -777,7 +674,7 @@ void Collision_HitSphereObj(MapObject *object, f32 *point, f32 reach) {
          break;
      default:
          if (model->strips != NULL) {
@@ -781,7 +986,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          }
          break;
      }
-@@ -809,7 +775,7 @@ void Collision_HitCapsuleObj(MapObject *object, f32 *point, f32 reach, f32 heigh
+@@ -809,7 +706,7 @@ void Collision_HitCapsuleObj(MapObject *object, f32 *point, f32 reach, f32 heigh
          Collision_HitCapsuleDoubleDoorObj(object, point, reach, height);
          break;
      case 17:
@@ -790,7 +995,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          break;
      case 18:
          // match: the pitfall test is an empty function, but it is passed everything the others are
-@@ -949,7 +915,7 @@ void Collision_PushOutOfObjects(f32 *centre, s32 measure, f32 radius, f32 push)
+@@ -949,7 +846,7 @@ void Collision_PushOutOfObjects(f32 *centre, s32 measure, f32 radius, f32 push)
                  Collision_PushOutOfDoubleDoorObj(object, centre, radius, push);
                  break;
              case 17:
@@ -799,7 +1004,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
                  break;
              case 18:
                  // match: the pitfall test is an empty function, but it is passed everything the others are
-@@ -1012,7 +978,7 @@ s32 Collision_StandOnObjects(f32 *centre, s32 measure, f32 radius, f32 push) {
+@@ -1012,7 +909,7 @@ s32 Collision_StandOnObjects(f32 *centre, s32 measure, f32 radius, f32 push) {
              case 2:
                  break;
              case 17:
@@ -808,7 +1013,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
                      NOTE_FOUND(object);
                  }
                  break;
-@@ -1022,7 +988,7 @@ s32 Collision_StandOnObjects(f32 *centre, s32 measure, f32 radius, f32 push) {
+@@ -1022,7 +919,7 @@ s32 Collision_StandOnObjects(f32 *centre, s32 measure, f32 radius, f32 push) {
                  }
                  break;
              default:
@@ -817,7 +1022,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
                      NOTE_FOUND(object);
                  }
                  break;
-@@ -1032,6 +998,14 @@ s32 Collision_StandOnObjects(f32 *centre, s32 measure, f32 radius, f32 push) {
+@@ -1032,6 +929,14 @@ s32 Collision_StandOnObjects(f32 *centre, s32 measure, f32 radius, f32 push) {
      return result;
  }
  
@@ -832,7 +1037,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
  /* Places the points of a model's collision mesh in the world: each is multiplied by the model's
     matrix and written to the scratchpad (COLLISION_WORLD_POINTS), three at a time and then the
     one or two left over. */
-@@ -1042,59 +1016,15 @@ int Collision_TransformMeshPoints(void *target) {
+@@ -1042,59 +947,15 @@ int Collision_TransformMeshPoints(void *target) {
      Vector4 *world = COLLISION_WORLD_POINTS;
      Vector4 *local;
      u32 count;
@@ -897,23 +1102,48 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
  }
  
  /* Tests a ray (from `origin` along `direction`, no further than `reach` times it) against every triangle of
-@@ -1111,13 +1041,13 @@ void Collision_HitRayMeshObj(MapObject *object, f32 *origin, f32 *direction, f32
+@@ -1102,30 +963,20 @@ int Collision_TransformMeshPoints(void *target) {
+    the first hit. */
+ void Collision_HitRayMeshObj(MapObject *object, f32 *origin, f32 *direction, f32 reach) {
+     CollisionMesh *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *point;
+-    s32 strips_left;
+-    s32 triangles_left;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+ 
+     if (object->state_flags & MAP_OBJECT_IN_USE) {
          mesh = (CollisionMesh *)object->model->strips;
          if (mesh != NULL && mesh->point_count >= 4) {
-             Collision_TransformMeshPoints(object->model);
+-            Collision_TransformMeshPoints(object->model);
 -            strip = mesh->strips;
-+            strip = EE_PTR(CollisionStrip *, mesh->strips);
-             strips_left = mesh->strip_count;
-             do {
-                 point = strip->points;
-                 triangles_left = strip->point_count - 2;
-                 do {
+-            strips_left = mesh->strip_count;
+-            do {
+-                point = strip->points;
+-                triangles_left = strip->point_count - 2;
+-                do {
 -                    Collision_RayTriangle(point[0].position, point[1].position, point[2].position, origin, direction,
-+                    Collision_RayTriangle(EE_PTR(f32 *, point[0].position), EE_PTR(f32 *, point[1].position), EE_PTR(f32 *, point[2].position), origin, direction,
-                                           reach);
-                     if (COLLISION_RESULT->hit != 0) {
-                         return;
-@@ -1133,7 +1063,7 @@ void Collision_HitRayMeshObj(MapObject *object, f32 *origin, f32 *direction, f32
+-                                          reach);
+-                    if (COLLISION_RESULT->hit != 0) {
+-                        return;
+-                    }
+-                    point++;
+-                } while (--triangles_left != 0);
+-                strip = (CollisionStrip *)(point + 2);
+-            } while (--strips_left != 0);
++            Collision_WalkMesh(&walk, object->model, object->model->collision_matrix);
++            Collision_WalkList(&walk, COLLISION_LIST_ALL);
++            Collision_WalkNearRay(&walk, origin, direction, reach);
++            while (Collision_WalkNext(&walk)) {
++                Collision_RayTriangle(walk.corner[0], walk.corner[1], walk.corner[2], origin, direction, reach);
++                if (COLLISION_RESULT->hit != 0) {
++                    return;
++                }
++            }
+         }
+     }
+ }
+@@ -1133,7 +984,7 @@ void Collision_HitRayMeshObj(MapObject *object, f32 *origin, f32 *direction, f32
  /* Tests a ray against the four walls of a box-like map object (kind 1), two triangles a wall.
     Model points 0 to 3 are the bottom corners; the top ones lie above them at the height of point
     0x1F (y grows downward). Stops at the first triangle hit. */
@@ -922,7 +1152,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
      MapObject *object = target;
      Vector4 bottom[4];
      f32 *corner0;
-@@ -1154,48 +1084,48 @@ void Collision_HitRayBoxObj(void *target, int from, int direction, float distanc
+@@ -1154,48 +1005,48 @@ void Collision_HitRayBoxObj(void *target, int from, int direction, float distanc
      corner3 = (f32 *)object->model->get_point(object->model, 3);
      Vector_Copy(&bottom[0], corner0);
      bottom[0].y -= height;
@@ -980,7 +1210,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
      MapObject *object = target;
      Vector4 bottom[4];
      f32 *corner0;
-@@ -1217,41 +1147,41 @@ void Collision_HitRayDoubleDoorObj(void *target, int from, int direction, float
+@@ -1217,41 +1068,41 @@ void Collision_HitRayDoubleDoorObj(void *target, int from, int direction, float
          corner3 = (f32 *)object->model->get_point(object->model, 7);
          Vector_Copy(&bottom[0], corner0);
          bottom[0].y -= height;
@@ -1030,7 +1260,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          return;
      }
      corner0 = (f32 *)object->model->get_point(object->model, 0);
-@@ -1262,41 +1192,41 @@ void Collision_HitRayDoubleDoorObj(void *target, int from, int direction, float
+@@ -1262,41 +1113,41 @@ void Collision_HitRayDoubleDoorObj(void *target, int from, int direction, float
      corner3 = (f32 *)object->model->get_point(object->model, 3);
      Vector_Copy(&bottom[0], corner0);
      bottom[0].y -= height;
@@ -1080,7 +1310,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
      if (COLLISION_RESULT->hit != 0) {
          return;
      }
-@@ -1306,65 +1236,63 @@ void Collision_HitRayDoubleDoorObj(void *target, int from, int direction, float
+@@ -1306,65 +1157,63 @@ void Collision_HitRayDoubleDoorObj(void *target, int from, int direction, float
      corner3 = (f32 *)object->model->get_point(object->model, 7);
      Vector_Copy(&bottom[0], corner0);
      bottom[0].y -= height;
@@ -1168,7 +1398,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          }
      }
      return result;
-@@ -1374,11 +1302,11 @@ s32 Collision_HitRayQuadObj(AnimObject *object, s32 param1, s32 param2, f32 para
+@@ -1374,11 +1223,11 @@ s32 Collision_HitRayQuadObj(AnimObject *object, s32 param1, s32 param2, f32 para
     collision strips are tested, as Collision_HitRayMeshObj does. With it set, model points 0 to 0x1F are
     taken four at a time as quads, up to the first quad with a corner at the model's own position
     (an unused point). */
@@ -1184,7 +1414,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
      f32 *corner0;
      f32 *corner1;
      f32 *corner2;
-@@ -1391,22 +1319,22 @@ void Collision_HitRayPitfallObj(void *target, int from, int direction, float dis
+@@ -1391,22 +1240,22 @@ void Collision_HitRayPitfallObj(void *target, int from, int direction, float dis
          return;
      }
      if (!(object->state_flags & MAP_OBJECT_ON)) {
@@ -1214,7 +1444,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
              } while (--strips_left != 0);
          }
          return;
-@@ -1428,11 +1356,11 @@ void Collision_HitRayPitfallObj(void *target, int from, int direction, float dis
+@@ -1428,11 +1277,11 @@ void Collision_HitRayPitfallObj(void *target, int from, int direction, float dis
          if (corner3[0] == object->model->position.x && corner3[1] == object->model->position.y && corner3[2] == object->model->position.z) {
              return;
          }
@@ -1228,7 +1458,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          if (COLLISION_RESULT->hit != 0) {
              return;
          }
-@@ -1442,37 +1370,38 @@ void Collision_HitRayPitfallObj(void *target, int from, int direction, float dis
+@@ -1442,37 +1291,30 @@ void Collision_HitRayPitfallObj(void *target, int from, int direction, float dis
  /* Tests a point (with a reach) against every triangle of the strips of a map object's collision mesh, if the
     object is in use and the mesh has 4 points or more. At the first hit it stops and notes the floor material
     in COLLISION_RESULT->floor_material. */
@@ -1236,40 +1466,44 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
 -    ModelStripList *list;
 -    Strip *strip;
 -    StripVertex *vertex;
-+void Collision_HitSphereMeshObj(MapObject *owner, f32 *mode, float factor) {
-+    CollisionMesh *list;
-+    CollisionStrip *strip;
-+    CollisionStripPoint *vertex;
-     int i, j;
- 
+-    int i, j;
+-
 -    if (owner->flags & 0x10000) {
 -        list = owner->model->strips;
 -        if (list != NULL && list->unk0C >= 4U) {
+-            Collision_TransformMeshPoints(owner->model);
+-            strip = list->strips;
+-            i = list->strip_count;
+-            do {
+-                vertex = strip->vertices;
+-                j = strip->vertex_count - 2;
+-                do {
+-                    Collision_PointTriangle(vertex[0].unk00, vertex[1].unk00, vertex[2].unk00, mode, factor);
+-                    if (COLLISION_RESULT->hit != 0) {
+-                        COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(vertex->x, vertex->y, vertex->z);
+-                        return;
+-                    }
+-                    vertex++;
+-                } while (--j != 0);
+-                strip = (Strip *)(vertex + 2);
+-            } while (--i != 0);
++void Collision_HitSphereMeshObj(MapObject *owner, f32 *mode, float factor) {
++    CollisionMesh *list;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
++
 +    if (owner->state_flags & 0x10000) {
 +        list = (CollisionMesh *)owner->model->strips;
 +        if (list != NULL && list->point_count >= 4U) {
-             Collision_TransformMeshPoints(owner->model);
--            strip = list->strips;
-+            strip = EE_PTR(CollisionStrip *, list->strips);
-             i = list->strip_count;
-             do {
--                vertex = strip->vertices;
--                j = strip->vertex_count - 2;
-+                vertex = strip->points;
-+                j = strip->point_count - 2;
-                 do {
--                    Collision_PointTriangle(vertex[0].unk00, vertex[1].unk00, vertex[2].unk00, mode, factor);
-+                    Collision_PointTriangle(EE_PTR(f32 *, vertex[0].position), EE_PTR(f32 *, vertex[1].position), EE_PTR(f32 *, vertex[2].position), mode, factor);
-                     if (COLLISION_RESULT->hit != 0) {
--                        COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(vertex->x, vertex->y, vertex->z);
-+                        COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(vertex->material_first, vertex->material_second, vertex->material_third);
-                         return;
-                     }
-                     vertex++;
-                 } while (--j != 0);
--                strip = (Strip *)(vertex + 2);
-+                strip = (CollisionStrip *)(vertex + 2);
-             } while (--i != 0);
++            Collision_WalkMesh(&walk, owner->model, owner->model->collision_matrix);
++            Collision_WalkList(&walk, COLLISION_LIST_ALL);
++            Collision_WalkNearPoint(&walk, mode, factor);
++            while (Collision_WalkNext(&walk)) {
++                Collision_PointTriangle(walk.corner[0], walk.corner[1], walk.corner[2], mode, factor);
++                if (COLLISION_RESULT->hit != 0) {
++                    COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                    return;
++                }
++            }
          }
      }
  }
@@ -1281,7 +1515,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
  int Collision_HitSphereBoxObj(MapObject *object, f32 *point, f32 reach) {
      f32 *corner0;
      f32 *corner1;
-@@ -1483,30 +1412,30 @@ int Collision_HitSphereBoxObj(MapObject *object, f32 *point, f32 reach) {
+@@ -1483,30 +1325,30 @@ int Collision_HitSphereBoxObj(MapObject *object, f32 *point, f32 reach) {
      int hit;
  
      if (!(object->state_flags & MAP_OBJECT_IN_USE)) {
@@ -1319,7 +1553,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
      }
      height = corner0[1] - top[1];
      Collision_BallEdge(corner0, corner1, height, point, reach);
-@@ -1545,28 +1474,28 @@ int Collision_HitSphereDoubleDoorObj(MapObject *object, f32 *point, f32 reach) {
+@@ -1545,28 +1387,28 @@ int Collision_HitSphereDoubleDoorObj(MapObject *object, f32 *point, f32 reach) {
      int hit;
  
      if (!(object->state_flags & MAP_OBJECT_IN_USE)) {
@@ -1354,7 +1588,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          }
          height = corner0[1] - top[1];
          Collision_BallEdge(corner0, corner1, height, point, reach);
-@@ -1588,39 +1517,39 @@ int Collision_HitSphereDoubleDoorObj(MapObject *object, f32 *point, f32 reach) {
+@@ -1588,39 +1430,39 @@ int Collision_HitSphereDoubleDoorObj(MapObject *object, f32 *point, f32 reach) {
      }
      corner0 = (f32 *)object->model->get_point(object->model, 0);
      if (corner0 == NULL) {
@@ -1403,7 +1637,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
      }
      height = corner0[1] - top[1];
      Collision_BallEdge(corner0, corner1, height, point, reach);
-@@ -1687,9 +1616,9 @@ void Collision_HitSphereQuadObj(MapObject *object, f32 *point, f32 reach) {
+@@ -1687,9 +1529,9 @@ void Collision_HitSphereQuadObj(MapObject *object, f32 *point, f32 reach) {
     does; open, model points 0 to 0x1F are taken four at a time as quads, up to the first quad with a corner at
     the model's own position (an unused point). */
  void Collision_HitSpherePitfallObj(MapObject *object, f32 *point, f32 reach) {
@@ -1416,7 +1650,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
      f32 *corner0;
      f32 *corner1;
      f32 *corner2;
-@@ -1702,23 +1631,23 @@ void Collision_HitSpherePitfallObj(MapObject *object, f32 *point, f32 reach) {
+@@ -1702,23 +1544,23 @@ void Collision_HitSpherePitfallObj(MapObject *object, f32 *point, f32 reach) {
          return;
      }
      if (!(object->state_flags & MAP_OBJECT_ON)) {
@@ -1448,7 +1682,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
              } while (--strips_left != 0);
          }
          return;
-@@ -1740,12 +1669,12 @@ void Collision_HitSpherePitfallObj(MapObject *object, f32 *point, f32 reach) {
+@@ -1740,12 +1582,12 @@ void Collision_HitSpherePitfallObj(MapObject *object, f32 *point, f32 reach) {
          if (corner3[0] == object->model->position.x && corner3[1] == object->model->position.y && corner3[2] == object->model->position.z) {
              return;
          }
@@ -1463,23 +1697,50 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          if (COLLISION_RESULT->hit != 0) {
              puts(hit_sphere_pitfall_message);
              return;
-@@ -1767,13 +1696,13 @@ void Collision_HitCapsuleMeshObj(MapObject *object, f32 *centre, f32 height, f32
+@@ -1758,31 +1600,21 @@ void Collision_HitSpherePitfallObj(MapObject *object, f32 *point, f32 reach) {
+    Collision_GetFloorMaterial of the hit point's three words in COLLISION_RESULT->floor_material. */
+ void Collision_HitCapsuleMeshObj(MapObject *object, f32 *centre, f32 height, f32 radius) {
+     CollisionMesh *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *point;
+-    s32 strips_left;
+-    s32 triangles_left;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+ 
+     if (object->state_flags & MAP_OBJECT_IN_USE) {
          mesh = (CollisionMesh *)object->model->strips;
          if (mesh != NULL && mesh->point_count >= 4) {
-             Collision_TransformMeshPoints(object->model);
+-            Collision_TransformMeshPoints(object->model);
 -            strip = mesh->strips;
-+            strip = EE_PTR(CollisionStrip *, mesh->strips);
-             strips_left = mesh->strip_count;
-             do {
-                 point = strip->points;
-                 triangles_left = strip->point_count - 2;
-                 do {
+-            strips_left = mesh->strip_count;
+-            do {
+-                point = strip->points;
+-                triangles_left = strip->point_count - 2;
+-                do {
 -                    Collision_CapsuleTriangle(point[0].position, point[1].position, point[2].position, centre, radius,
-+                    Collision_CapsuleTriangle(EE_PTR(f32 *, point[0].position), EE_PTR(f32 *, point[1].position), EE_PTR(f32 *, point[2].position), centre, radius,
-                                               height);
-                     if (COLLISION_RESULT->hit != 0) {
-                         COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(point->material_first, point->material_second, point->material_third);
-@@ -1800,27 +1729,27 @@ int Collision_HitCapsuleBoxObj(MapObject *object, f32 *point, f32 radius, f32 pu
+-                                              height);
+-                    if (COLLISION_RESULT->hit != 0) {
+-                        COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(point->material_first, point->material_second, point->material_third);
+-                        return;
+-                    }
+-                    point++;
+-                } while (--triangles_left != 0);
+-                strip = (CollisionStrip *)(point + 2);
+-            } while (--strips_left != 0);
++            Collision_WalkMesh(&walk, object->model, object->model->collision_matrix);
++            Collision_WalkList(&walk, COLLISION_LIST_ALL);
++            Collision_WalkNearCapsule(&walk, centre, radius, height);
++            while (Collision_WalkNext(&walk)) {
++                Collision_CapsuleTriangle(walk.corner[0], walk.corner[1], walk.corner[2], centre, radius, height);
++                if (COLLISION_RESULT->hit != 0) {
++                    COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(walk.point->material_first, walk.point->material_second, walk.point->material_third);
++                    return;
++                }
++            }
+         }
+     }
+ }
+@@ -1800,27 +1632,27 @@ int Collision_HitCapsuleBoxObj(MapObject *object, f32 *point, f32 radius, f32 pu
      int hit;
  
      if (!(object->state_flags & MAP_OBJECT_IN_USE)) {
@@ -1513,7 +1774,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
      }
      height = corner0[1] - top[1];
      Collision_CylinderEdge(corner0, corner1, height, point, radius, push);
-@@ -1959,26 +1888,27 @@ void Collision_HitCapsuleDoubleDoorObj(MapObject *object, f32 *centre, f32 radiu
+@@ -1959,26 +1791,27 @@ void Collision_HitCapsuleDoubleDoorObj(MapObject *object, f32 *centre, f32 radiu
      }
  }
  
@@ -1555,7 +1816,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
  }
  
  /* Does nothing: the pitfall case of Collision_HitCapsuleObj, which passes it the same arguments as the
-@@ -2008,7 +1938,7 @@ void Collision_HitFanMeshObj(MapObject *object, Vector4 *origin, f32 radius, f32
+@@ -2008,7 +1841,7 @@ void Collision_HitFanMeshObj(MapObject *object, Vector4 *origin, f32 radius, f32
              return;
          }
          Collision_TransformMeshPoints(object->model);
@@ -1564,7 +1825,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          i = mesh->strip_count;
          do {
              j = strip->point_count - 2;
-@@ -2016,19 +1946,18 @@ void Collision_HitFanMeshObj(MapObject *object, Vector4 *origin, f32 radius, f32
+@@ -2016,19 +1849,18 @@ void Collision_HitFanMeshObj(MapObject *object, Vector4 *origin, f32 radius, f32
              if (j > 0) {
                  second_sides = 0;
                  first_sides = 0;
@@ -1589,7 +1850,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
                          if (COLLISION_RESULT->hit != 0) {
                              COLLISION_RESULT->floor_material = Collision_GetFloorMaterial(point->material_first, point->material_second, point->material_third);
                              return;
-@@ -2299,7 +2228,7 @@ void Collision_HitFanQuadObj(MapObject *object, Vector4 *origin, f32 radius, f32
+@@ -2299,7 +2131,7 @@ void Collision_HitFanQuadObj(MapObject *object, Vector4 *origin, f32 radius, f32
              // match: the notes are not moved up a bit here (Collision_HitFanMeshObj does), so on the second triangle bit 0 is point 0 or point 3
              TEST_SIDES(points[i]);
              if (second_sides != 7 && first_sides != 7) {
@@ -1598,43 +1859,94 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
                  if (COLLISION_RESULT->hit != 0) {
                      return;
                  }
-@@ -2339,14 +2268,14 @@ void Collision_PushOutOfMeshObj(MapObject *object, f32 *position, f32 height, f3
+@@ -2320,10 +2152,7 @@ void Collision_PushOutOfMeshObj(MapObject *object, f32 *position, f32 height, f3
+     f32 offset[4];
+     s32 touched;
+     CollisionMesh *mesh;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *point;
+-    s32 i;
+-    s32 j;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
+ 
+     touched = FALSE;
+     if (object->state_flags & MAP_OBJECT_IN_USE) {
+@@ -2334,56 +2163,44 @@ void Collision_PushOutOfMeshObj(MapObject *object, f32 *position, f32 height, f3
+         if (mesh->point_count < 4) {
+             return;
+         }
+-        Collision_TransformMeshPoints(object->model);
++        Collision_WalkMesh(&walk, object->model, object->model->collision_matrix);
+         Vector_Copy(centre, position);
          centre[1] -= 0.001f;
          if (MAP_OBJECT_DEF_KIND(object->definition) == 10 && (PlayerState *)position == &player_state
              && ((PlayerState *)position)->touched_map_object == 0) {
 -            strip = mesh->second_wall_strips;
-+            strip = EE_PTR(CollisionStrip *, mesh->second_wall_strips);
-             i = mesh->second_wall_strip_count;
-             while (--i != -1 && !touched) {
-                 point = strip->points;
-                 j = strip->point_count - 2;
-                 do {
+-            i = mesh->second_wall_strip_count;
+-            while (--i != -1 && !touched) {
+-                point = strip->points;
+-                j = strip->point_count - 2;
+-                do {
 -                    Collision_CapsuleTriangle((int)point[0].position, (int)point[1].position, (int)point[2].position,
 -                                  (int)centre, radius, height);
-+                    Collision_CapsuleTriangle(EE_PTR(f32 *, point[0].position), EE_PTR(f32 *, point[1].position), EE_PTR(f32 *, point[2].position),
-+                                  centre, radius, height);
-                     if (COLLISION_RESULT->hit != 0) {
-                         touched = TRUE;
-                     }
-@@ -2355,14 +2284,14 @@ void Collision_PushOutOfMeshObj(MapObject *object, f32 *position, f32 height, f3
-                 strip = (CollisionStrip *)(point + 2);
+-                    if (COLLISION_RESULT->hit != 0) {
+-                        touched = TRUE;
+-                    }
+-                    point++;
+-                } while (--j != 0 && !touched);
+-                strip = (CollisionStrip *)(point + 2);
++            Collision_WalkList(&walk, COLLISION_LIST_SECOND_WALLS);
++            Collision_WalkNearCapsule(&walk, centre, radius, height);
++            while (Collision_WalkNext(&walk)) {
++                Collision_CapsuleTriangle(walk.corner[0], walk.corner[1], walk.corner[2], centre, radius, height);
++                if (COLLISION_RESULT->hit != 0) {
++                    touched = TRUE;
++                    break;
++                }
              }
          }
 -        strip = mesh->wall_strips;
-+        strip = EE_PTR(CollisionStrip *, mesh->wall_strips);
-         i = mesh->wall_strip_count;
-         while (--i != -1) {
-             point = strip->points;
-             j = strip->point_count - 2;
-             do {
+-        i = mesh->wall_strip_count;
+-        while (--i != -1) {
+-            point = strip->points;
+-            j = strip->point_count - 2;
+-            do {
 -                Collision_CapsuleTriangle((int)point[0].position, (int)point[1].position, (int)point[2].position,
 -                              (int)centre, radius, height);
-+                Collision_CapsuleTriangle(EE_PTR(f32 *, point[0].position), EE_PTR(f32 *, point[1].position), EE_PTR(f32 *, point[2].position),
-+                              centre, radius, height);
-                 if (COLLISION_RESULT->hit != 0) {
-                     offset[0] = centre[0] - COLLISION_RESULT->point[0];
-                     offset[1] = 0.0f;
-@@ -2383,7 +2312,7 @@ void Collision_PushOutOfMeshObj(MapObject *object, f32 *position, f32 height, f3
+-                if (COLLISION_RESULT->hit != 0) {
+-                    offset[0] = centre[0] - COLLISION_RESULT->point[0];
+-                    offset[1] = 0.0f;
+-                    offset[2] = centre[2] - COLLISION_RESULT->point[2];
+-                    sceVu0Normalize(offset, offset);
+-                    Vector_Scale(offset, offset, radius);
+-                    centre[0] = COLLISION_RESULT->point[0] + offset[0];
+-                    centre[2] = COLLISION_RESULT->point[2] + offset[2];
+-                    if (MAP_OBJECT_DEF_KIND(object->definition) == 10 && (PlayerState *)position == &player_state
+-                        && ((PlayerState *)position)->touched_map_object == 0) {
+-                        touched = TRUE;
+-                    }
++        Collision_WalkList(&walk, COLLISION_LIST_WALLS);
++        Collision_WalkNearCapsule(&walk, centre, radius, height);
++        while (Collision_WalkNext(&walk)) {
++            Collision_CapsuleTriangle(walk.corner[0], walk.corner[1], walk.corner[2], centre, radius, height);
++            if (COLLISION_RESULT->hit != 0) {
++                offset[0] = centre[0] - COLLISION_RESULT->point[0];
++                offset[1] = 0.0f;
++                offset[2] = centre[2] - COLLISION_RESULT->point[2];
++                sceVu0Normalize(offset, offset);
++                Vector_Scale(offset, offset, radius);
++                centre[0] = COLLISION_RESULT->point[0] + offset[0];
++                centre[2] = COLLISION_RESULT->point[2] + offset[2];
++                if (MAP_OBJECT_DEF_KIND(object->definition) == 10 && (PlayerState *)position == &player_state
++                    && ((PlayerState *)position)->touched_map_object == 0) {
++                    touched = TRUE;
+                 }
+-                point++;
+-            } while (--j != 0);
+-            strip = (CollisionStrip *)(point + 2);
++                Collision_WalkNearCapsule(&walk, centre, radius, height); /* PC: what is near where it is now */
++            }
+         }
          position[0] = centre[0];
          position[2] = centre[2];
          if (touched && player_state.touched_map_object == 0) {
@@ -1643,7 +1955,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          }
      }
  }
-@@ -2649,14 +2578,14 @@ void Collision_PushOutOfDoubleDoorObj(MapObject *object, f32 *centre, f32 radius
+@@ -2649,14 +2466,14 @@ void Collision_PushOutOfDoubleDoorObj(MapObject *object, f32 *centre, f32 radius
  
  /* Pushes `position` out of the upright side of the owner's model that runs from its point 0
     to its point 3; does nothing when that side lies nearly flat. */
@@ -1660,7 +1972,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          point0 = (f32 *)owner->model->get_point(owner->model, 0);
          point1 = (f32 *)owner->model->get_point(owner->model, 1);
          point3 = (f32 *)owner->model->get_point(owner->model, 3);
-@@ -2688,7 +2617,7 @@ void Collision_PushOutOfPitfallObj(void) {
+@@ -2688,16 +2505,13 @@ void Collision_PushOutOfPitfallObj(void) {
  
  /* Drops a ball of this radius at `position` onto the floor strips of the owner's collision mesh and puts it 1
     above the highest hit (y grows downward). Returns TRUE if it hit one. */
@@ -1668,9 +1980,11 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
 +s32 Collision_StandOnMeshObj(MapObject *owner, f32 *position, f32 radius) {
      f32 centre[4];
      CollisionMesh *mesh;
-     CollisionStrip *strip;
-@@ -2697,7 +2626,7 @@ s32 Collision_StandOnMeshObj(CollisionOwner *owner, f32 *position, f32 radius) {
-     s32 j;
+-    CollisionStrip *strip;
+-    CollisionStripPoint *point;
+-    s32 i;
+-    s32 j;
++    CollisionWalk walk; /* PC: the strips and their triangles (port/collision_near.h) */
      f32 lowest;
  
 -    if (owner->flags & 0x10000) {
@@ -1678,23 +1992,39 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          mesh = (CollisionMesh *)owner->model->strips;
          if (mesh == NULL) {
              return FALSE;
-@@ -2709,13 +2638,13 @@ s32 Collision_StandOnMeshObj(CollisionOwner *owner, f32 *position, f32 radius) {
+@@ -2705,23 +2519,17 @@ s32 Collision_StandOnMeshObj(CollisionOwner *owner, f32 *position, f32 radius) {
+         if (mesh->point_count < 4) {
+             return FALSE;
+         }
+-        Collision_TransformMeshPoints(owner->model);
++        Collision_WalkMesh(&walk, owner->model, owner->model->collision_matrix);
          Vector_Copy(centre, position);
          lowest = D_004469AC[0];
          centre[1] = centre[1] - 1.0f - radius;
 -        strip = mesh->floor_strips;
-+        strip = EE_PTR(CollisionStrip *, mesh->floor_strips);
-         i = mesh->floor_strip_count;
-         while (--i != -1) {
-             point = strip->points;
-             j = strip->point_count - 2;
-             do {
+-        i = mesh->floor_strip_count;
+-        while (--i != -1) {
+-            point = strip->points;
+-            j = strip->point_count - 2;
+-            do {
 -                Collision_DropOnTriangleWithin(point[0].position, point[1].position, point[2].position, centre, radius);
-+                Collision_DropOnTriangleWithin(EE_PTR(f32 *, point[0].position), EE_PTR(f32 *, point[1].position), EE_PTR(f32 *, point[2].position), centre, radius);
-                 if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest) {
-                     lowest = COLLISION_RESULT->point[1];
-                 }
-@@ -2733,7 +2662,7 @@ s32 Collision_StandOnMeshObj(CollisionOwner *owner, f32 *position, f32 radius) {
+-                if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest) {
+-                    lowest = COLLISION_RESULT->point[1];
+-                }
+-                point++;
+-            } while (--j != 0);
+-            strip = (CollisionStrip *)(point + 2);
++        Collision_WalkList(&walk, COLLISION_LIST_FLOORS);
++        Collision_WalkNearDrop(&walk, centre);
++        while (Collision_WalkNext(&walk)) {
++            Collision_DropOnTriangleWithin(walk.corner[0], walk.corner[1], walk.corner[2], centre, radius);
++            if (COLLISION_RESULT->hit != 0 && COLLISION_RESULT->point[1] < lowest) {
++                lowest = COLLISION_RESULT->point[1];
++            }
+         }
+         if (lowest < D_004469AC[0]) {
+             position[1] = lowest - 1.0f;
+@@ -2733,7 +2541,7 @@ s32 Collision_StandOnMeshObj(CollisionOwner *owner, f32 *position, f32 radius) {
  
  /* Drops a ball of this radius at `position` onto the four-cornered face of the owner's model, unless the face
     stands upright, and puts it 1 above the highest hit (y grows downward). Returns TRUE if it hit. */
@@ -1703,7 +2033,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
      f32 centre[4];
      f32 normal[4];
      f32 *point0;
-@@ -2742,7 +2671,7 @@ s32 Collision_StandOnQuadObj(CollisionOwner *owner, f32 *position, f32 radius) {
+@@ -2742,7 +2550,7 @@ s32 Collision_StandOnQuadObj(CollisionOwner *owner, f32 *position, f32 radius) {
      f32 *point3;
      f32 lowest;
  
@@ -1712,7 +2042,7 @@ index 5c3c401795223d6a610b1a7adff740c9194d6889..277dacd1ddab2a0e5abf4870d42106f4
          point0 = (f32 *)owner->model->get_point(owner->model, 0);
          point1 = (f32 *)owner->model->get_point(owner->model, 1);
          point2 = (f32 *)owner->model->get_point(owner->model, 2);
-@@ -2792,13 +2721,13 @@ static inline s32 drop_on_floor_strips(MapObject *object, f32 *position, f32 rad
+@@ -2792,13 +2600,13 @@ static inline s32 drop_on_floor_strips(MapObject *object, f32 *position, f32 rad
      Vector_Copy(centre, position);
      lowest = D_004469B4[0];
      centre[1] = centre[1] - 1.0f - radius;

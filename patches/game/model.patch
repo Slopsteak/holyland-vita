@@ -1,11 +1,12 @@
 diff --git a/src/game/model/linked_point.c b/src/game/model/linked_point.c
-index a633f2f657b9e59fbc7f7554e5a709ba122fed02..8ef6ea72763d65a2dcadd2a0125e8cf6bd5d2dac 100644
+index a633f2f657b9e59fbc7f7554e5a709ba122fed02..e766e3239f7a52a107b0a3144c0c05ed0173182e 100644
 --- a/src/game/model/linked_point.c
 +++ b/src/game/model/linked_point.c
-@@ -1,9 +1,9 @@
+@@ -1,9 +1,10 @@
  #include "model/linked_point.h"
 +#include <string.h>
 +#include "libvu0.h"
++#include "port/reach.h"
  
 -void *memset(void *, int, u32);
  void Vector_Copy(void *, void *);
@@ -14,6 +15,36 @@ index a633f2f657b9e59fbc7f7554e5a709ba122fed02..8ef6ea72763d65a2dcadd2a0125e8cf6
  float sqrtf(float);
  
  static LinkedPoint *linked_point_heads[2]; /* 0x4470C8 two active lists */
+@@ -115,6 +116,9 @@ void LinkedPoint_FindHitsForModel(ModelInstance *model) {
+     model->hit_count = 0;
+     for (i = 1; i >= 0; i--) {
+         for (node = linked_point_heads[i]; node != NULL; node = node->next) {
++            if (port_beyond_reaches(model->radius, node->duration, &model->position.x, &node->position.x)) { /* PC: without the root */
++                continue;
++            }
+             sceVu0SubVector(delta, &model->position, node);
+             dist = sqrtf(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
+             if (dist - model->radius <= node->duration) {
+@@ -140,6 +144,9 @@ void LinkedPoint_FindHitsExclude(ModelInstance *model, int handle) {
+             if (node->handle == handle) {
+                 continue;
+             }
++            if (port_beyond_reaches(model->radius, node->duration, &model->position.x, &node->position.x)) { /* PC: without the root */
++                continue;
++            }
+             sceVu0SubVector(delta, &model->position, node);
+             dist = sqrtf(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
+             if (dist - model->radius <= node->duration) {
+@@ -165,6 +172,9 @@ void LinkedPoint_FindHitsForOwner(ModelInstance *model, int owner) {
+             if (node->unk32 != -1 && node->unk32 != owner) {
+                 continue;
+             }
++            if (port_beyond_reaches(model->radius, node->duration, &model->position.x, &node->position.x)) { /* PC: without the root */
++                continue;
++            }
+             sceVu0SubVector(delta, &model->position, node);
+             dist = sqrtf(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
+             if (dist - model->radius <= node->duration) {
 diff --git a/src/game/model/model.c b/src/game/model/model.c
 index 33debb979a352ebd869af82a61d754e835621e47..265689628f7f48d80c52b2993fb1683c544efbd0 100644
 --- a/src/game/model/model.c

@@ -63,6 +63,9 @@ void gsn_vram_read_row(const uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t 
 /* A row of an indexed format from its start, a byte an index (gsn_vram_read_row's values) */
 void gsn_vram_read_indices(const uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t y, uint32_t count,
                            uint8_t *out);
+/* h rows of it, each w: what gsn_vram_read_indices gives for each, faster for a PSMT8 or PSMT4 texture of whole blocks */
+void gsn_vram_read_indices_rect(const uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t w, uint32_t h,
+                                uint8_t *out);
 void gsn_vram_write_row(uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y,
                         uint32_t count, const uint32_t *in);
 

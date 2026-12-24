@@ -2,6 +2,7 @@
 // each block of VRAM, with the state of its own, and the GS's CLUT load.
 #include "pcr_textures.h"
 
+#include <chrono>
 #include <algorithm>
 #include <bitset>
 #include <cstring>
@@ -977,7 +978,7 @@ void TextureStore::State::write_chunks(const std::vector<uint64_t> &ids, std::sp
 // an address of its own: a Vita's cache misses). False, and nothing done, when it is not one.
 bool TextureStore::State::decode_straight(const TextureKey &key, DecodedTexture &t) {
     if (key.levels != 1 || key.chunks.size() != 1 ||
-        (key.psm != GSN_PSMT8 && key.psm != GSN_PSMT4 && key.psm != GSN_PSMCT32)) {
+        (key.psm != GSN_PSMT8 && key.psm != GSN_PSMT4 && key.psm != GSN_PSMCT32 && key.psm != GSN_PSMCT24)) {
         return false;
     }
     const Chunk &c = chunks.at(key.chunks[0]);
@@ -1005,6 +1006,12 @@ bool TextureStore::State::decode_straight(const TextureKey &key, DecodedTexture 
         const uint32_t n = uint32_t(std::min<uint64_t>(wide, c.pixels - first));
         if (key.psm == GSN_PSMCT32) {
             memcpy(&t.rgba[size_t(y) * w], from + first * 4, size_t(n) * 4);
+        } else if (key.psm == GSN_PSMCT24) {
+            const uint8_t *three = from + first * 3;
+            uint32_t *to = &t.rgba[size_t(y) * w];
+            for (uint32_t x = 0; x < n; x++, three += 3) {
+                to[x] = three[0] | uint32_t(three[1]) << 8 | uint32_t(three[2]) << 16; // (rgba_of's)
+            }
         } else if (key.psm == GSN_PSMT8) {
             memcpy(&t.indices[size_t(y) * w], from + first, n);
         } else {
@@ -1028,6 +1035,28 @@ bool TextureStore::State::decode_straight(const TextureKey &key, DecodedTexture 
 
 // A texture's levels written from its chunks and read back as its format
 std::shared_ptr<const DecodedTexture> TextureStore::State::decode(const TextureKey &key) {
+    static const bool log = getenv("KF4_DECODE_LOG") != nullptr;
+    struct Told { // (KF4_DECODE_LOG=1: each texture read, what from and how long it took)
+        State &s;
+        const TextureKey &key;
+        uint64_t straight;
+        std::chrono::steady_clock::time_point from;
+        ~Told() {
+            if (!log) {
+                return;
+            }
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+            fprintf(stderr, "[decode] %.2f ms: PSM 0x%x %ux%u TBP 0x%x TBW %u levels %u%s from", ms, key.psm, 1u << key.tw_log2, 1u << key.th_log2,
+                    key.tbp, key.tbw, key.levels, s.counts.decodes_straight != straight ? " straight" : "");
+            for (uint64_t id : key.chunks) {
+                const Chunk &c = s.chunks.at(id);
+                fprintf(stderr, " [PSM 0x%x DBP 0x%x DBW %u at %u,%u %ux%u]", field(c.regs.bitbltbuf, 56, 6), field(c.regs.bitbltbuf, 32, 14),
+                        field(c.regs.bitbltbuf, 48, 6), field(c.regs.trxpos, 32, 11), field(c.regs.trxpos, 48, 11), field(c.regs.trxreg, 0, 12),
+                        field(c.regs.trxreg, 32, 12));
+            }
+            fprintf(stderr, "\n");
+        }
+    } told{*this, key, counts.decodes_straight, log ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point()};
     std::array<VramRect, kMaxLevels> levels;
     for (uint32_t l = 0; l < key.levels; l++) {
         levels[l] = wrapped({key.level_tbp[l], key.level_tbw[l], key.psm, 0, 0, std::max(1u, (1u << key.tw_log2) >> l),
@@ -1058,12 +1087,12 @@ std::shared_ptr<const DecodedTexture> TextureStore::State::decode(const TextureK
     const bool as_they_are = !is_16bit(key.psm) && key.psm != GSN_PSMCT24 && key.psm != GSN_PSMZ24; // (rgba_of's)
     for (uint32_t l = 0; l < key.levels; l++) {
         uint32_t w = t->level_width(l), h = t->level_height(l);
+        if (t->kind == TexelKind::Index8) {
+            gsn_vram_read_indices_rect(scratch.data(), key.psm, key.level_tbp[l], key.level_tbw[l], w, h, &t->indices[t->level_start[l]]);
+            continue;
+        }
         for (uint32_t y = 0; y < h; y++) {
             size_t at = t->level_start[l] + size_t(y) * w;
-            if (t->kind == TexelKind::Index8) {
-                gsn_vram_read_indices(scratch.data(), key.psm, key.level_tbp[l], key.level_tbw[l], y, w, &t->indices[at]);
-                continue;
-            }
             uint32_t *row = &t->rgba[at];
             gsn_vram_read_row(scratch.data(), key.psm, key.level_tbp[l], key.level_tbw[l], 0, y, w, row);
             for (uint32_t x = 0; x < w && !as_they_are; x++) {

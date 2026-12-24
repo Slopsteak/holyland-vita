@@ -9,6 +9,9 @@
 #include "gsn_vram.h"
 
 #include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 #define NIBBLE_MASK ((GSN_VRAM_BYTES * 2u) - 1u)
 
@@ -45,6 +48,9 @@ static const struct {
 };
 
 static uint16_t page_table[LAYOUT_COUNT][16384];
+/* A column (64 bytes) of a PSMT8 or PSMT4 block, an even or an odd one: for each of its texels, in rows of 16 or of
+   32, the byte it is in, and for PSMT4 whether it is that byte's high nibble (0xFF) */
+static uint8_t column_8[2][64], column_4[2][128], column_4_high[2][128];
 static volatile int tables_ready;
 
 static uint32_t bit(uint32_t v, int n) {
@@ -104,6 +110,17 @@ static void build_tables(void) {
                 page_table[l][(y << layout_size[l].page_w) | x] =
                     (uint16_t)(block * 512 + in_block(l, x & ((1u << bw) - 1), y & ((1u << bh) - 1)));
             }
+        }
+    }
+    for (uint32_t odd = 0; odd < 2; odd++) {
+        for (uint32_t i = 0; i < 64; i++) {
+            column_8[odd][i] = (uint8_t)((in_block(LAYOUT_8, i & 15, odd * 4 + (i >> 4)) & 127) >> 1);
+        }
+        for (uint32_t i = 0; i < 128; i++) {
+            uint32_t at = in_block(LAYOUT_4, i & 31, odd * 4 + (i >> 5)) & 127;
+
+            column_4[odd][i] = (uint8_t)(at >> 1);
+            column_4_high[odd][i] = (at & 1) ? 0xFF : 0;
         }
     }
     tables_ready = 1;
@@ -318,6 +335,58 @@ void gsn_vram_read_indices(const uint8_t *vram, uint32_t psm, uint32_t bp, uint3
     case KIND_8: read_indices_as(&l, vram, KIND_8, y, count, out); break;
     case KIND_4: read_indices_as(&l, vram, KIND_4, y, count, out); break;
     default: read_indices_as(&l, vram, l.kind, y, count, out); break;
+    }
+}
+
+/* A PSMT8 or PSMT4 block's texels, a byte each, into rows `stride` apart: a column at a time */
+static void read_block_indices(const uint8_t *from, int four, uint8_t *out, uint32_t stride) {
+    const uint32_t across = four ? 32 : 16;
+
+    for (uint32_t c = 0; c < 4; c++, from += 64) {
+        const uint8_t *in = four ? column_4[c & 1] : column_8[c & 1];
+        const uint8_t *high = column_4_high[c & 1];
+#ifdef __ARM_NEON
+        const uint8x8x4_t low_half = {{vld1_u8(from), vld1_u8(from + 8), vld1_u8(from + 16), vld1_u8(from + 24)}};
+        const uint8x8x4_t high_half = {{vld1_u8(from + 32), vld1_u8(from + 40), vld1_u8(from + 48), vld1_u8(from + 56)}};
+        const uint8x8_t half = vdup_n_u8(32), nibble = vdup_n_u8(15);
+
+        for (uint32_t y = 0; y < 4; y++, out += stride) {
+            for (uint32_t x = 0; x < across; x += 8, in += 8, high += 8) {
+                const uint8x8_t at = vld1_u8(in);
+                /* (a look-up past its 32 bytes gives 0) */
+                uint8x8_t v = vorr_u8(vtbl4_u8(low_half, at), vtbl4_u8(high_half, vsub_u8(at, half)));
+
+                if (four) {
+                    v = vbsl_u8(vld1_u8(high), vshr_n_u8(v, 4), vand_u8(v, nibble));
+                }
+                vst1_u8(out + x, v);
+            }
+        }
+#else
+        for (uint32_t y = 0; y < 4; y++, out += stride) {
+            for (uint32_t x = 0; x < across; x++, in++, high++) {
+                out[x] = four ? (uint8_t)((from[*in] >> (*high & 4)) & 15) : from[*in];
+            }
+        }
+#endif
+    }
+}
+
+void gsn_vram_read_indices_rect(const uint8_t *vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t w, uint32_t h,
+                                uint8_t *out) {
+    Layout l;
+
+    layout_init(&l, psm, bp, bw);
+    if ((l.kind == KIND_8 || l.kind == KIND_4) && (w & ((1u << l.block_w) - 1)) == 0 && (h & 15) == 0) {
+        for (uint32_t y = 0; y < h; y += 16) {
+            for (uint32_t x = 0; x < w; x += 1u << l.block_w) {
+                read_block_indices(vram + (pixel_nibble(&l, x, y) >> 1), l.kind == KIND_4, out + (size_t)y * w + x, w);
+            }
+        }
+        return;
+    }
+    for (uint32_t y = 0; y < h; y++) {
+        gsn_vram_read_indices(vram, psm, bp, bw, y, w, out + (size_t)y * w);
     }
 }
 
@@ -575,6 +644,40 @@ static inline __attribute__((always_inline)) void write_row_blocks(const Layout 
     }
 }
 
+/* The rows of gsn_vram_write_blocks that are whole 32-bit blocks, a block at a time: how many rows they were */
+static uint32_t write_whole_blocks(const Layout *l, uint8_t *vram, const GsnUpload *u, const uint8_t *data, size_t pixels,
+                                   const uint32_t *blocks) {
+    const size_t row = (size_t)u->w * 4;
+    uint32_t j = 0;
+
+    if (l->kind != KIND_32 || ((u->x0 | u->y0 | u->w) & 7) != 0 || u->x0 + u->w > 2048 || u->y0 + u->h > 2048) {
+        return 0;
+    }
+    for (; j + 8 <= u->h && (size_t)(j + 8) * u->w <= pixels; j += 8) {
+        for (uint32_t i = 0; i < u->w; i += 8) {
+            const uint32_t block = pixel_nibble(l, u->x0 + i, u->y0 + j) >> 9;
+            const uint8_t *from = data + j * row + i * 4;
+            uint8_t *to = vram + (size_t)block * 256;
+
+            if (blocks != NULL && !(blocks[block >> 5] >> (block & 31) & 1)) {
+                continue;
+            }
+            /* (a column: two rows of 8 pixels, two of the one and two of the other in turn) */
+            for (uint32_t c = 0; c < 4; c++, from += row * 2) {
+                for (uint32_t k = 0; k < 32; k += 8, to += 16) {
+#ifdef __ARM_NEON
+                    vst1q_u8(to, vcombine_u8(vld1_u8(from + k), vld1_u8(from + row + k)));
+#else
+                    memcpy(to, from + k, 8);
+                    memcpy(to + 8, from + row + k, 8);
+#endif
+                }
+            }
+        }
+    }
+    return j;
+}
+
 void gsn_vram_write_blocks(uint8_t *vram, uint64_t bitbltbuf, uint64_t trxpos, uint64_t trxreg, const void *data,
                            size_t bytes, const uint32_t *blocks) {
     const uint8_t *from = (const uint8_t *)data;
@@ -590,7 +693,7 @@ void gsn_vram_write_blocks(uint8_t *vram, uint64_t bitbltbuf, uint64_t trxpos, u
     layout_init(&l, u.psm, u.bp, u.bw);
     bits = gsn_psm_bits(u.psm);
     pixels = bytes * 8 / (size_t)bits;
-    for (uint32_t j = 0; j < u.h && (size_t)j * u.w < pixels; j++) {
+    for (uint32_t j = write_whole_blocks(&l, vram, &u, from, pixels, blocks); j < u.h && (size_t)j * u.w < pixels; j++) {
         size_t first = (size_t)j * u.w;
         uint32_t n = pixels - first < u.w ? (uint32_t)(pixels - first) : u.w, y = (u.y0 + j) & 2047;
 

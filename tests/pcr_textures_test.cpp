@@ -15,6 +15,7 @@
 // pcr_textures_test [seed...]: the seeds to run (by default 1-6).
 #include "pcr_textures.h"
 
+#include <random>
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -1324,6 +1325,64 @@ bool held_blocks_same(uint64_t seed) {
     return ok;
 }
 
+// Whole blocks read and written at once (gsn_vram_read_indices_rect, gsn_vram_write_blocks) as texel by texel
+bool whole_blocks_same(uint64_t seed) {
+    std::mt19937_64 rng(seed * 77 + 5);
+    std::vector<uint8_t> vram(GSN_VRAM_BYTES), data(256 * 256 * 4);
+    for (uint8_t &b : vram) {
+        b = uint8_t(rng());
+    }
+    for (uint8_t &b : data) {
+        b = uint8_t(rng());
+    }
+    for (int n = 0; n < 60; n++) {
+        static const uint32_t psms[] = {GSN_PSMT8, GSN_PSMT4, GSN_PSMT8, GSN_PSMT4, GSN_PSMT8H};
+        const uint32_t psm = psms[rng() % 5], bp = uint32_t(rng() % 16384), bw = uint32_t(1 + rng() % 12);
+        const uint32_t w = 1u << (3 + rng() % 7), h = 1u << (3 + rng() % 7);
+        std::vector<uint8_t> got(size_t(w) * h, 0xEE);
+        gsn_vram_read_indices_rect(vram.data(), psm, bp, bw, w, h, got.data());
+        for (uint32_t y = 0; y < h; y++) {
+            for (uint32_t x = 0; x < w; x++) {
+                if (got[size_t(y) * w + x] != uint8_t(gsn_vram_read(vram.data(), psm, bp, bw, x, y))) {
+                    printf("PSM 0x%x BP %u BW %u %ux%u: texel %u,%u read as another\n", psm, bp, bw, w, h, x, y);
+                    return false;
+                }
+            }
+        }
+    }
+    for (int n = 0; n < 60; n++) {
+        static const uint32_t psms[] = {GSN_PSMCT32, GSN_PSMCT32, GSN_PSMZ32, GSN_PSMCT24, GSN_PSMT8};
+        const uint32_t psm = psms[rng() % 5], bp = uint32_t(rng() % 16384), bw = uint32_t(1 + rng() % 8);
+        const uint32_t step = rng() % 4 ? 8 : 1, w = uint32_t(1 + rng() % (bw * 64 / 8)) * 8 / step, h = uint32_t(1 + rng() % 200);
+        const uint32_t x0 = uint32_t(rng() % 4) * step, y0 = uint32_t(rng() % 9) * step;
+        const uint64_t bitbltbuf = uint64_t(bp) << 32 | uint64_t(bw) << 48 | uint64_t(psm) << 56;
+        const uint64_t trxpos = uint64_t(x0) << 32 | uint64_t(y0) << 48, trxreg = uint64_t(w) | uint64_t(h) << 32;
+        const size_t whole = (size_t(w) * h * uint32_t(gsn_psm_bits(psm)) + 7) / 8;
+        const size_t bytes = std::min<size_t>(rng() % 3 ? whole : 1 + rng() % whole, data.size());
+        std::vector<uint32_t> blocks(16384 / 32);
+        for (uint32_t &b : blocks) {
+            b = uint32_t(rng());
+        }
+        std::vector<uint8_t> want = vram, got = vram;
+        // (as they are sent, one pixel after another; then the blocks not asked for as they were)
+        GsnUpload u;
+        gsn_upload_begin(&u, bitbltbuf, trxpos, trxreg);
+        const size_t pixels = bytes * 8 / uint32_t(gsn_psm_bits(psm));
+        gsn_upload_data(&u, want.data(), data.data(), (pixels * uint32_t(gsn_psm_bits(psm)) + 7) / 8, nullptr, nullptr);
+        for (uint32_t b = 0; b < 16384; b++) {
+            if (!(blocks[b / 32] >> (b % 32) & 1)) {
+                memcpy(&want[size_t(b) * 256], &vram[size_t(b) * 256], 256);
+            }
+        }
+        gsn_vram_write_blocks(got.data(), bitbltbuf, trxpos, trxreg, data.data(), bytes, blocks.data());
+        if (got != want) {
+            printf("PSM 0x%x BP %u BW %u at %u,%u %ux%u, %zu bytes: written otherwise\n", psm, bp, bw, x0, y0, w, h, bytes);
+            return false;
+        }
+    }
+    return true;
+}
+
 int main(int argc, char **argv) {
     std::vector<uint64_t> seeds;
     for (int i = 1; i < argc; i++) {
@@ -1345,6 +1404,7 @@ int main(int argc, char **argv) {
     for (uint64_t seed : seeds) {
         ok = run_seed(seed) && ok;
         ok = vram_round_trip(seed) && ok;
+        ok = whole_blocks_same(seed) && ok;
         ok = pages_of_rules(seed) && ok;
         ok = known_uploads_same(seed) && ok;
         ok = held_blocks_same(seed) && ok;

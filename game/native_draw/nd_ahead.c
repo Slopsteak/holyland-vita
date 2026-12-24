@@ -11,8 +11,12 @@
    through before the game sets it up (NativeDraw_NextMap): its models as the set-up will leave them, and its
    textures, sent and read as its first draws would (docs/port/VITA.md, "The next map made ready").
 
-   KF4_VITA_AHEAD=us: the time a frame for it on the game's thread (1500); 0: none. KF4_VITA_NEXT=0: not the next
-   map; KF4_VITA_NEXT_TEXELS=KB: the textures a frame of it (64; 0: its models alone). KF4_AHEAD_LOG=1 says when a map
+   Each frame has as much of it as the threads had time left in the last one (room_measure): 1.5 to 8 ms, 64 to 256 KB of
+   the next map's textures. A map crossed quickly was reached with a part of the next one still to make.
+
+   KF4_VITA_AHEAD_ROOM=0: 1.5 ms and 64 KB in every frame, as it was.
+   KF4_VITA_AHEAD=us: the time a frame for it on the game's thread; 0: none. KF4_VITA_NEXT=0: not the next
+   map; KF4_VITA_NEXT_TEXELS=KB: the textures a frame of it (0: its models alone). KF4_AHEAD_LOG=1 says when a map
    is done. */
 #include "common.h"
 #include "model/model.h"
@@ -24,6 +28,7 @@
 #include "port/platform.h"
 #include "port/profile.h"
 #include "port/render.h"
+#include "port/stage.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,6 +93,55 @@ static ModelInstance *model_at(int map, int index, int *end) {
     return NULL;
 }
 
+/* What the last frame left the two threads, with what was made ahead in it counted as free */
+static struct {
+    int us, texels;      /* this frame's: the game's thread's time, the next map's textures (KB) */
+    u32 idle, work;      /* the threads' counts as the frame before began */
+    u64 at;              /* ... and when that was */
+    u64 spent_ns;        /* on the game's thread, this frame */
+    int sent;            /* KB of textures, this frame */
+} room = {1500, 64, 0, 0, 0, 0, 0};
+
+#define ROOM_KEPT 5000    /* us of a frame's two vblanks left alone, for what the next frame has more */
+#define ROOM_US_A_KB 72   /* the DMA thread's time for a KB of new textures: named, given to the store, read, put in the chip's memory */
+
+extern int rd_making_ahead; /* (port/render/render.cpp, KF4_ENTER_LOG: what is made here is not counted) */
+
+static void room_measure(void) {
+#ifdef __vita__
+    static int on = -1;
+    const u64 now = port_profile_now_ns();
+    const u32 idle = port_hud_game_idle_us, work = port_hud_dma_work_us;
+    const int took = (int)((now - room.at) / 1000);
+
+    if (on < 0) {
+        const char *set = getenv("KF4_VITA_AHEAD_ROOM");
+
+        on = set == NULL || atoi(set) != 0;
+    }
+    if (!on) {
+        return;
+    }
+    port_hud = 1; /* (the threads' times are counted while it is set) */
+    room.us = 1500;
+    room.texels = 64;
+    if (room.at != 0 && took > 0 && took < 60000 && work != room.work) {
+        const int frame = took < 25000 ? 16683 : 33366;
+        const int game = frame - (took - (int)(idle - room.idle)) + (int)(room.spent_ns / 1000) - ROOM_KEPT;
+        const int dma = frame - (int)(work - room.work) - ROOM_KEPT;
+        const int us = game < dma ? game : dma, texels = dma / ROOM_US_A_KB + room.sent;
+
+        room.us = us < 1500 ? 1500 : us > 8000 ? 8000 : us;
+        room.texels = texels < 64 ? 64 : texels > 256 ? 256 : texels;
+    }
+    room.at = now;
+    room.idle = idle;
+    room.work = work;
+    room.spent_ns = 0;
+    room.sent = 0;
+#endif
+}
+
 /* The time a frame for it, in us */
 static int ahead_budget(void) {
     static int budget = -1;
@@ -96,12 +150,15 @@ static int ahead_budget(void) {
         const char *us = getenv("KF4_VITA_AHEAD");
 
 #ifdef __vita__
-        budget = us ? atoi(us) : 1500;
+        budget = us ? atoi(us) : -2; /* (room_measure's) */
 #else
         budget = us ? atoi(us) : 0;
 #endif
+        if (budget == -2) {
+            budget = 1 << 30;
+        }
     }
-    return budget;
+    return budget == 1 << 30 ? room.us : budget;
 }
 
 /* The meshes named to the renderer, which makes them; with_textures: and what each is drawn with */
@@ -303,7 +360,7 @@ static void next_map(int map, int late) {
         const char *kb = getenv("KF4_VITA_NEXT_TEXELS"), *off = getenv("KF4_VITA_NEXT");
 
         on = !(off && atoi(off) == 0);
-        texels = kb ? atoi(kb) : 64;
+        texels = kb ? atoi(kb) : -1;
     }
     if (!on || ahead_budget() <= 0 || map == current_map_slot || map_load_state.step != 5 || header == NULL || header->file_size <= 0) {
         return;
@@ -324,7 +381,7 @@ static void next_map(int map, int late) {
     }
     next.frames++;
     until = port_profile_now_ns() + (u64)ahead_budget() * 1000;
-    left = texels;
+    left = texels >= 0 ? texels : room.texels;
     while (next.phase != NEXT_DONE) {
         RdMesh meshes[AHEAD_MESHES + 1];
         const int objects = next.phase == NEXT_OBJECTS;
@@ -400,7 +457,7 @@ static void next_map(int map, int late) {
             while (count - first < AHEAD_MESHES && next.block < part->data_count) {
                 const char *block = next.at + part->data_offset + next.offset;
                 const u32 qwords = *(const u16 *)block;
-                const int kilobytes = texels > 0 ? next_texture(block) : 0;
+                const int kilobytes = texels != 0 ? next_texture(block) : 0;
 
                 meshes[count] = next_mesh(block, next.part == next.palette_part && next.block == next.palette_block, flags);
                 if (meshes[count] == 0) {
@@ -413,7 +470,8 @@ static void next_map(int map, int late) {
                 next.block++;
                 next.offset += (qwords + 1) * 16;
                 left -= kilobytes;
-                if (texels > 0 && left <= 0) {
+                room.sent += kilobytes;
+                if (texels != 0 && left <= 0) {
                     full = 1;
                     break;
                 }
@@ -424,11 +482,11 @@ static void next_map(int map, int late) {
                     next.wait = NEXT_AGAIN;
                     return;
                 }
-                if (texels > 0 && sent_for != (objects ? next.model : -2)) {
+                if (texels != 0 && sent_for != (objects ? next.model : -2)) {
                     sent_for = objects ? next.model : -2;
                     next_send_textures(header, file);
                 }
-                queue_prepare(NativeDraw_CurrentCamera(), meshes, count, texels > 0);
+                queue_prepare(NativeDraw_CurrentCamera(), meshes, count, texels != 0);
             }
         }
         if (next.block >= part->data_count) {
@@ -447,8 +505,14 @@ static void next_map(int map, int late) {
    texture of their own and take what is there (map 6's, 17's and 23's), and what the game took as sent is not there any
    more. */
 void NativeDraw_NextMap(int map, int late) {
+    u64 from;
+
     next.sent_now = 0;
+    from = port_profile_now_ns();
+    rd_making_ahead = 1;
     next_map(map, late);
+    rd_making_ahead = 0;
+    room.spent_ns += port_profile_now_ns() - from;
     if (next.sent_now) {
         static const u8 orders[2][4] = {{2, 0, 1, 5}, {0, 1, 2, 5}};
         int i;
@@ -461,8 +525,7 @@ void NativeDraw_NextMap(int map, int late) {
     }
 }
 
-/* Once a frame, after its first camera is known (native_draw.c) */
-void NativeDraw_MakeAhead(u32 camera) {
+static void make_ahead(u32 camera) {
     static RdMesh meshes[AHEAD_MESHES];
     const int budget = ahead_budget();
     u64 until = 0;
@@ -556,6 +619,18 @@ void NativeDraw_MakeAhead(u32 camera) {
     }
 }
 
+/* Once a frame, after its first camera is known (native_draw.c) */
+void NativeDraw_MakeAhead(u32 camera) {
+    u64 from;
+
+    room_measure();
+    from = port_profile_now_ns();
+    rd_making_ahead = 1;
+    make_ahead(camera);
+    rd_making_ahead = 0;
+    room.spent_ns += port_profile_now_ns() - from;
+}
+
 /* KF4_ENTER_LOG=1: what each step of a map's set-up took (map_load.c calls this after each; NULL: they begin) */
 void MapLoad_StepTime(const char *what) {
     static int on = -1;
@@ -574,7 +649,9 @@ void MapLoad_StepTime(const char *what) {
     if (what != NULL) {
         fprintf(stderr, "[enter] %7.2f ms %s\n", (double)(now - from) * 1000.0 / port_ticks_per_second(), what);
     } else {
-        fprintf(stderr, "[enter] map %d\n", map_slots[current_map_slot == 0].tag);
+        fprintf(stderr, "[enter] map %d; made ready: %s, %u blocks and %u KB of textures in %u frames; %d us and %d KB a frame now\n",
+                map_slots[current_map_slot == 0].tag, next.phase == NEXT_DONE ? "all" : "not all", next.blocks, next.kilobytes,
+                next.frames, room.us, room.texels);
     }
     from = port_ticks();
 }

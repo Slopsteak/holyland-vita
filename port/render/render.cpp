@@ -870,6 +870,55 @@ static uint32_t gen_of_block(const uint8_t *bytes, uint32_t qwords) {
     return uint32_t(h ^ (h >> 32)) | 1u;
 }
 
+// KF4_ENTER_LOG=1: the frames that make many meshes, and why each was not there: never made, let go by the sweep, or made
+// from other bytes (the key is the block's place in memory)
+struct MadeLog {
+    struct Frame {
+        uint32_t made, qwords, first, swept, other_bytes;
+        uint32_t lowest, highest;
+    };
+    std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> known; // a key: its gen when made, the frame it was let go
+    Frame now{};
+    uint32_t frame = 0;
+    bool on() {
+        static const bool set = getenv("KF4_ENTER_LOG") != nullptr;
+        return set;
+    }
+    void end() {
+        if (now.made >= 40) {
+            fprintf(stderr, "[made] frame %u: %u meshes, %u KB: %u never made before, %u let go since, %u of other bytes; places %#x to %#x; %u KB held%s\n",
+                    frame, now.made, now.qwords / 64, now.first, now.swept, now.other_bytes, now.lowest, now.highest,
+                    unsigned(rd_stats.mesh_bytes / 1024), __atomic_load_n(&rd_heap_tight, __ATOMIC_RELAXED) ? ", the heap nearly full" : "");
+        }
+        now = Frame{};
+        now.lowest = ~0u;
+    }
+    void made(uint32_t key, uint32_t gen, uint32_t qwords, bool ahead) {
+        if (frame != frame_count) {
+            end();
+            frame = frame_count;
+        }
+        auto it = known.find(key);
+        if (!ahead) {
+            now.made++;
+            now.qwords += qwords;
+            now.lowest = std::min(now.lowest, key);
+            now.highest = std::max(now.highest, key);
+            if (it == known.end()) {
+                now.first++;
+            } else if (it->second.first != gen) {
+                now.other_bytes++;
+            } else {
+                now.swept++;
+            }
+        }
+        known[key] = {gen, 0};
+    }
+};
+MadeLog made_log;
+extern "C" int rd_making_ahead;
+int rd_making_ahead = 0; // (nd_ahead.c, while it makes them: not counted by MadeLog)
+
 // rd_mesh_from_block with the gen worked out
 static RdMesh mesh_from_block(const uint8_t *bytes, uint32_t qwords, uint32_t key, uint32_t want, RdVertexFormat fmt) {
     auto it = cache.find(key);
@@ -891,6 +940,9 @@ static RdMesh mesh_from_block(const uint8_t *bytes, uint32_t qwords, uint32_t ke
         return it->second.mesh->id;
     }
     PortGameStage parsing(GST_PARSE);
+    if (made_log.on()) {
+        made_log.made(key, want, qwords, rd_making_ahead != 0);
+    }
     auto mesh = std::make_shared<RdMeshData>();
     mesh->key = key;
     mesh->gen = want;

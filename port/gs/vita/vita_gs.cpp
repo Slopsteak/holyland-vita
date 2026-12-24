@@ -5505,10 +5505,12 @@ private:
     // top and the left of the picture. They are given the second row and the second column of the frame on the
     // screen (the frame before this one: a buffer cannot be read by its own scene), and black when there is none.
     // Not black always: a screen pass that reads the frame takes a little of the line into the pixels beside it.
+    // The last column is given the last but one's in the same way: in some places nothing drawn reaches its middle (at
+    // 960 across it held what was in memory, and a smaller size drawn larger mixed it into the column beside it).
     // (KF4_VITA_GS_EDGES=0: left as they are.)
     void edges() {
         static const bool on = !getenv("KF4_VITA_GS_EDGES") || atoi(getenv("KF4_VITA_GS_EDGES")) != 0;
-        uint8_t *v = on && open_ >= 0 && open_ < SCREENS ? static_cast<uint8_t *>(take_prims(12 * PRIM_VERTEX, 16)) : nullptr;
+        uint8_t *v = on && open_ >= 0 && open_ < SCREENS ? static_cast<uint8_t *>(take_prims(18 * PRIM_VERTEX, 16)) : nullptr;
         if (!v) {
             return;
         }
@@ -5518,13 +5520,14 @@ private:
         // (in the view's clip space, as the bars: a pixel is 2 / view_w_ across and 2 / SCREEN_H down)
         const float px = 2.0f / view_w_, py = 2.0f / float(SCREEN_H);
         const float left = from ? from->vx : 0.0f, fvw = from ? from->vw : view_w_; // the view's first column, its width, in the other frame's pixels
-        const float box[2][4] = {{-1.0f, 1.0f - py, 1.0f, 1.0f}, {-1.0f, -1.0f, -1.0f + px, 1.0f}}; // x0 y0 x1 y1
+        const float box[3][4] = {{-1.0f, 1.0f - py, 1.0f, 1.0f}, {-1.0f, -1.0f, -1.0f + px, 1.0f}, {1.0f - px, -1.0f, 1.0f, 1.0f}}; // x0 y0 x1 y1
         const int corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
         uint8_t *at = v;
-        for (int side = 0; side < 2; side++) {
+        for (int side = 0; side < 3; side++) {
             for (int i = 0; i < 6; i++) {
-                // (the row: the other frame's row 1, each column its own; the column: its column 1, each row its own)
-                float u = side ? left + 1.5f : left + (corner[i][0] ? fvw : 0.0f);
+                // (the row: the other frame's row 1, each column its own; the columns: its column 1 and its last but one,
+                // each row its own)
+                float u = side == 2 ? left + fvw - 1.5f : side ? left + 1.5f : left + (corner[i][0] ? fvw : 0.0f);
                 float t = side ? (corner[i][1] ? 0.0f : float(from ? from->h : SCREEN_H)) : 1.5f;
                 float f[7] = {box[side][corner[i][0] * 2], box[side][corner[i][1] * 2 + 1], 0.0f, 1.0f,
                               from ? u / float(from->stride) : 0.0f, from ? t / float(from->h) : 0.0f, 1.0f};
@@ -5555,7 +5558,7 @@ private:
         }
         if (apply(s, prim_program_, 0)) {
             stream(v);
-            checked(draw_call(prim_indices_, 12), "sceGxmDraw (the frame's first row and column)");
+            checked(draw_call(prim_indices_, 18), "sceGxmDraw (the frame's first row and its outer columns)");
         }
         if (from) {
             texture_set_ = false; // (b is gone)

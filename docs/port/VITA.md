@@ -1197,6 +1197,11 @@ when there is none. Black always was tried first and showed in the screen passes
 line went into the pixels beside it. `KF4_VITA_GS_EDGES=0` leaves them. 40 maps' pictures against those from before:
 none differs past the second row and column, one in the second (a screen pass's read of the first).
 
+The last column had the same (2026-12-23): in some places nothing drawn reaches its middle, so at full size it held what
+was in memory, and a smaller size drawn larger mixed it into the column beside it. `edges()` gives it the last but one's of
+the frame before as well. 22 pictures of the walk at full size: 11 had such a column, 1 has now (at vblank 3380 both side
+columns are too bright, drawn over by something else; not looked into).
+
 **The title screen at four fifths of its speed, its music broken up.** The title sends its pictures with the SDK's
 `sceGsExecLoadImage` every vblank, 2 MB of them from files it read once: the tag in one packet, the pixels in the next
 from where the game keeps them. Only uploads whose tag and data are in one feed were known by their place
@@ -2000,7 +2005,11 @@ session of 89 s, its uploads and TEX0 writes taken from the same session played 
 - **Tests**: `pcr_textures_test` plays frames of packs, textures, palettes, copies and pictures with no name by place, by
   block and into a plain GS memory; `known_uploads_test` holds the two ways to look against each other.
   `block_owners_bench` (built by name, not one of ctest's) tells times for a pattern like map 13's.
-- **Not timed on a Vita yet.** `KF4_VITA_BY_PLACE=0` and `KF4_VITA_NAME_PLACES=0` are the ways before.
+- **On a Vita** (the same build, both switches at 0 and as built; the 89 s walk): the DMA thread's work in a game frame of
+  map 13 with 230 to 260 uploads, 32.1 ms before and 28.0 now, over the whole walk 24.2 and 21.0; 56.1 pictures a second
+  before and 58.0 now, a picture between left out or back again 19 times before and 7 now, lines with a picture that
+  stayed three vblanks 9 and 1. 22 pictures of the walk the same, the frame's last column aside (below); 0 uploads lost.
+  `KF4_VITA_BY_PLACE=0` and `KF4_VITA_NAME_PLACES=0` are the ways before.
 
 ### The times (perf.csv)
 

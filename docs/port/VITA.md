@@ -2204,7 +2204,8 @@ session of 89 s, its uploads and TEX0 writes taken from the same session played 
 
 ### Textures straight from their uploads (2026-12-24)
 
-Not timed on a Vita yet: the times on one below are those from before.
+On a Vita the menu's first frame takes 24 to 31 ms (six runs), 73 with `KF4_VITA_STRAIGHT=0` (three runs; 1 MB of new textures,
+the DMA thread's time 22 to 29 and 72; earlier builds had 52, below): the picture before it stays no longer than it should.
 
 The first frame of the menu took 52 ms, 38 of them the DMA thread's for its ten textures: 10 the store given the 92 uploads
 that had waited (the menu's file is sent all at once, 84 uploads and 1 MB, in the frame before), 19 the texels read out of
@@ -2226,8 +2227,8 @@ blank top, the letters' too, mod or none), the copy to the chip, and a look at w
   rows go by; what is learnt is kept with the texels, and another palette looks only for what is not known.
 - **A mod's finer pictures**: nothing is hashed when no mod has one (`port_buttons_any`). The North American disc's hints
   are known by a hash of 64 bytes at a time.
-- **Naming** (10 ms in the frame before the menu's): the copy kept of a new upload is made 1 KB at a time, the next 1 KB asked
-  for meanwhile, and a picture compared whole is compared so too.
+- **Naming**, the copy kept of a new upload (some 9 ms of that frame): tried 1 KB at a time, the next 1 KB asked for
+  meanwhile. No faster on a Vita (28 to 30 ms for the frame, 24 to 31 without) and taken out: the C library's.
 - **On an M4 Max**: `straight_texels_bench` (built by name), from the uploads there to the texels in the chip's memory, and
   the bytes gone through:
 
@@ -2243,13 +2244,12 @@ blank top, the letters' too, mod or none), the copy to the chip, and a look at w
   first frame 9 to 12 times less, the frames that enter a map 4 to 6, without the look for a mod's picture and the copy to the
   chip that only the store's way had besides. The palettes left are read where nothing in the recordings, which begin at vblank 1700,
   had written yet; the texture left has an upload of another format over a part of it.
-- The naming's copy cannot be judged on a computer (there it is slower than the C library's).
 - **Tests**: `pcr_textures_test` holds the texels, the looks and the palettes against a plain GS memory, over the kinds
   above and over random uploads cut anywhere and over one another; `pcr_textures_plain` is the same without NEON.
 - `BlockOwners::rect` wraps an upload's coordinates at 2048, as the GS does. (The random uploads found it; nothing in the
   recordings goes there.)
 - `--stats` counts them; `KF4_DECODE_LOG=1` prints each with its uploads and its time. `KF4_VITA_STRAIGHT=0`: all by the
-  store; `KF4_VITA_NAME_COPY=0`: the C library's copy and compare.
+  store.
 
 ### The times (perf.csv)
 
@@ -2314,8 +2314,7 @@ as `NAME=value` options of `vita_run.sh`:
   fetched and tested one by one ("Set-ups kept").
 - `KF4_VITA_BY_PLACE=0`: each upload written into the tables by block at once, and TEX0's palette looked at each time;
   `KF4_VITA_NAME_PLACES=0`: an upload's bytes compared with the kept copy where it is ("An upload sent again, by place").
-- `KF4_VITA_STRAIGHT=0`: every texture and palette read by the texture store; `KF4_VITA_NAME_COPY=0`: a new upload's bytes
-  kept by the C library's copy ("Textures straight from their uploads"). `KF4_DECODE_LOG=1`: each texture read, from what and
+- `KF4_VITA_STRAIGHT=0`: every texture and palette read by the texture store ("Textures straight from their uploads"). `KF4_DECODE_LOG=1`: each texture read, from what and
   how long it took.
 - `KF4_REGISTER_PACKETS=0` (any host): the game's register packets through VIF1, VU1 and the GIF code by code
   ("Register packets taken whole").

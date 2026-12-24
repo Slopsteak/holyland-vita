@@ -54,36 +54,6 @@ bool same_memory(const uint8_t *a, const uint8_t *b, size_t bytes) {
 #endif
 }
 
-// A copy of bytes that are in neither cache, into memory that is not either: 1 KB at a time, the next 1 KB of both asked
-// for meanwhile. The C library's took a Vita 10 ms for the menu's 1 MB, the time of a wait for each line of 32 bytes.
-// (The reads are there to go no faster than the lines come: a Cortex-A9 has room for four asked for.)
-// KF4_VITA_NAME_COPY=0: the C library's copy, and its memcmp for a block compared whole, as until 2026-12-24
-bool copy_ahead() {
-    static const bool ahead = !(getenv("KF4_VITA_NAME_COPY") && atoi(getenv("KF4_VITA_NAME_COPY")) == 0);
-    return ahead;
-}
-KnownBlocks::Bytes kept_copy(std::span<const uint8_t> data) {
-    constexpr size_t part = 1024, line = 32;
-    if (data.size() < 2 * part || !copy_ahead()) {
-        return std::make_shared<const std::vector<uint8_t>>(data.begin(), data.end());
-    }
-    auto copy = std::make_shared<std::vector<uint8_t>>();
-    copy->reserve(data.size());
-    const uint8_t *from = data.data(), *to = copy->data();
-    for (size_t at = 0; at < data.size(); at += part) {
-        const size_t n = std::min(part, data.size() - at);
-        uint32_t read = 0;
-        for (size_t i = at; i < at + n; i += line) {
-            __builtin_prefetch(from + i + part);
-            __builtin_prefetch(to + i + part);
-            read += from[i];
-        }
-        asm volatile("" : : "r"(read));
-        copy->insert(copy->end(), from + at, from + at + n);
-    }
-    return copy;
-}
-
 // Where a block of 4 KB or more is looked at (same_bytes): 16 bytes at each of 16 places spread over it
 constexpr size_t PLACES = 16, PLACED = 4096;
 size_t place_step(size_t bytes) {
@@ -235,8 +205,7 @@ uint32_t KnownUploads::name(uint64_t key, std::span<const uint8_t> data, bool st
 #ifdef __vita__
         if (steady ? steady_bytes(*b.bytes, data, b.next_part)
                    : key >> 31 & 1 ? b.bytes->size() == data.size() &&
-                                         (copy_ahead() ? same_memory(b.bytes->data(), data.data(), data.size())
-                                                       : std::memcmp(b.bytes->data(), data.data(), data.size()) == 0)
+                                         std::memcmp(b.bytes->data(), data.data(), data.size()) == 0
                                    : same_bytes(b, data)) {
 #else
         (void)steady;
@@ -257,7 +226,7 @@ uint32_t KnownUploads::name(uint64_t key, std::span<const uint8_t> data, bool st
 uint32_t KnownUploads::add(uint64_t key, std::span<const uint8_t> data) {
     Block b;
     b.id = next_id_++;
-    b.bytes = kept_copy(data);
+    b.bytes = std::make_shared<const std::vector<uint8_t>>(data.begin(), data.end());
     b.last_named = serial_;
     if (look_ == Look::places && data.size() >= PLACED) {
         for (size_t i = 0; i < PLACES; i++) {

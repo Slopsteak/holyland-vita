@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
             }
             best = std::min(best, ms_since(began));
         }
-        printf("84 uploads, 1 MB, named for the first time: %.3f ms (KF4_VITA_NAME_COPY=0 in the environment: as it was)\n", best);
+        printf("84 uploads, 1 MB, named for the first time: %.3f ms\n", best);
     }
     if (wrong) {
         printf("straight_texels_bench: %d wrong\n", wrong);

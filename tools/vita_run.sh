@@ -8,6 +8,9 @@
 # sends another build. A run with options shows the counts on the screen (frames a second, draw calls, the two threads'
 # time a frame: KF4_VITA_HUD=1), which VITA_HUD=0 leaves out. After the run the app is started again to wait on a black screen (see the end); "--quit" alone
 # closes it.
+# A run with no end by its limit is taken for a freeze: the Vita is restarted (vitacompanion's reboot; back in about 20 s),
+# which VITA_REBOOT=0 leaves out. One that no longer answers at all (a crash of its graphics driver takes the network
+# with it) ends the run with exit code 3: it has to be restarted by hand.
 # "--install" alone installs the whole package over the app there and runs nothing: the Vita takes a new icon, name or
 # LiveArea (tools/make_vita_livearea.py) only then, where a run replaces just the program. The saves stay.
 set -eu
@@ -33,6 +36,25 @@ say() { # a command to the Vita
 }
 send() { # a file, to a path under ux0:
     curl -q -sS --connect-timeout 10 --ftp-create-dirs -T "$1" "$ftp/$2"
+}
+
+answers() { # whether the Vita is there
+    curl -q -s -m 8 --connect-timeout 5 -l "$ftp/data/" > "$work/there.txt" 2> /dev/null
+}
+restart() { # after a freeze: vitacompanion is the shell's, and answers while an app does not
+    echo "restarting the Vita"
+    say "reboot" || true
+    sleep 10
+    tries=0
+    until answers; do
+        tries=$((tries + 1))
+        if [ $tries -ge 30 ]; then
+            echo "the Vita did not come back"
+            exit 3
+        fi
+        sleep 3
+    done
+    sleep 5
 }
 
 install_app() { # the whole package, from an unpacked folder
@@ -86,16 +108,29 @@ send "$work/log.txt" data/holyland/log.txt
 say "screen on"
 say "launch $title"
 waited=0
+silent=0
 while [ $waited -lt "$limit" ]; do
     sleep 5
     waited=$((waited + 5))
-    curl -q -s --connect-timeout 10 -o "$work/log.txt" "$ftp/data/holyland/log.txt" || continue
+    if ! curl -q -s -m 60 --connect-timeout 10 -o "$work/log.txt" "$ftp/data/holyland/log.txt"; then
+        silent=$((silent + 1))
+        if [ $silent -ge 8 ] && ! answers; then # (some two minutes)
+            [ ! -f "$work/log.txt" ] || cat "$work/log.txt"
+            echo "the Vita no longer answers: restart it by hand"
+            exit 3
+        fi
+        continue
+    fi
+    silent=0
     if grep -q '^\[vita\] end\|^\[fatal\]' "$work/log.txt"; then
         break
     fi
 done
 cat "$work/log.txt"
-[ $waited -lt "$limit" ] || echo "no end after $limit seconds"
+if [ $waited -ge "$limit" ]; then
+    echo "no end after $limit seconds"
+    [ "${VITA_REBOOT:-1}" = 0 ] || restart
+fi
 # Until the next run the app waits on a black screen and keeps the Vita awake (port/platform/vita.c): the home screen
 # is a still picture, and a Vita in standby locks. VITA_LEAVE=1 leaves the home screen; "tools/vita_run.sh --quit"
 # closes the app later.

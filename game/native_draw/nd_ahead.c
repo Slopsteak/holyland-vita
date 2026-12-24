@@ -21,6 +21,7 @@
 #include "map_object/map_object.h"
 #include "gfx/gs.h"
 #include "gfx/texture.h"
+#include "port/platform.h"
 #include "port/profile.h"
 #include "port/render.h"
 
@@ -553,4 +554,27 @@ void NativeDraw_MakeAhead(u32 camera) {
             }
         }
     }
+}
+
+/* KF4_ENTER_LOG=1: what each step of a map's set-up took (map_load.c calls this after each; NULL: they begin) */
+void MapLoad_StepTime(const char *what) {
+    static int on = -1;
+    static uint64_t from;
+    uint64_t now;
+
+    if (on < 0) {
+        const char *set = getenv("KF4_ENTER_LOG");
+
+        on = set != NULL && atoi(set) != 0;
+    }
+    if (!on) {
+        return;
+    }
+    now = port_ticks();
+    if (what != NULL) {
+        fprintf(stderr, "[enter] %7.2f ms %s\n", (double)(now - from) * 1000.0 / port_ticks_per_second(), what);
+    } else {
+        fprintf(stderr, "[enter] map %d\n", map_slots[current_map_slot == 0].tag);
+    }
+    from = port_ticks();
 }

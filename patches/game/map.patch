@@ -1147,14 +1147,16 @@ index b6d9f0e111e1c029c9fd11e439004f80a0b651ca..4fbb2625354ea4367b41fb50db7aaa86
      fog = &map_draw_state.current_fog_color;
      *fog = ((MapSlotUnk08 *)map_slots[0].header)->fog_color;
 diff --git a/src/game/map/map_load.c b/src/game/map/map_load.c
-index 75d13e205ec0fe6ed66f482f61f10d55071b0946..97821323535ba99ba4b58203c13533547970d106 100644
+index 75d13e205ec0fe6ed66f482f61f10d55071b0946..9bf5d0999a9259b657cd1295abd272773581856a 100644
 --- a/src/game/map/map_load.c
 +++ b/src/game/map/map_load.c
-@@ -8,10 +8,11 @@
+@@ -8,10 +8,13 @@
  #include "map_object/map_object.h"
  #include "effect/effect.h"
  #include "map/map_scroll.h"
 +#include "collision/collision.h" /* PC: MapRecordBounds, CollisionMesh, for neighbour_trigger_here */
++
++void MapLoad_StepTime(const char *what); /* PC: KF4_ENTER_LOG (game/native_draw/nd_ahead.c) */
  
  extern void (*map_load_steps[])(void);
  void GameLoop_RunSoundLoads(void);
@@ -1163,7 +1165,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..97821323535ba99ba4b58203c1353354
  int File_IsLocked(void);
  void File_Unlock(void);
  void Packet_SwapBuffers(void);
-@@ -29,7 +30,6 @@ void func_001A15F8(void);
+@@ -29,7 +32,6 @@ void func_001A15F8(void);
  void MapItem_UnloadMap(int);
  void File_Lock(void);
  int File_GetSize(int);
@@ -1171,7 +1173,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..97821323535ba99ba4b58203c1353354
  void Map_ParseFile(int);
  void Map_BuildModels(int);
  void Map_OffsetRecords(int, f32 *);
-@@ -68,11 +68,116 @@ void MapLoad_Reset(void) {
+@@ -68,11 +70,116 @@ void MapLoad_Reset(void) {
      map_load_request.map = 0xFFFF;
  }
  
@@ -1288,7 +1290,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..97821323535ba99ba4b58203c1353354
      MapLoadRequest *request;
  
      if (map_load_committed != 0) {
-@@ -84,8 +189,12 @@ void MapLoad_Update(void) {
+@@ -84,8 +191,12 @@ void MapLoad_Update(void) {
      } else {
          record = NULL;
      }
@@ -1303,7 +1305,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..97821323535ba99ba4b58203c1353354
          if (current->tag != request->map) {
              if (other->loaded == 0 || other->tag != request->map) {
                  if (map_load_state.request == NULL || map_load_state.request->map != request->map) {
-@@ -100,6 +209,10 @@ void MapLoad_Update(void) {
+@@ -100,6 +211,10 @@ void MapLoad_Update(void) {
      }
      if (map_load_state.next_request != NULL && map_load_state.step != 4) {
          map_load_state.step = 2;
@@ -1314,7 +1316,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..97821323535ba99ba4b58203c1353354
          map_load_state.request = map_load_state.next_request;
          map_load_state.next_request = NULL;
          if (map_load_state.file_handle != -1) {
-@@ -117,7 +230,8 @@ void MapLoad_Update(void) {
+@@ -117,7 +232,8 @@ void MapLoad_Update(void) {
          }
      }
      if (!((s32)(map_load_state.flags.raw >> 1) & 1)) {
@@ -1324,7 +1326,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..97821323535ba99ba4b58203c1353354
              if ((u32)(map_load_state.step - 1) < 5) {
                  Input_StopRumble();
                  while (map_load_state.step != 5) {
-@@ -243,6 +357,7 @@ void MapLoad_OpenFile(void) {
+@@ -243,6 +359,7 @@ void MapLoad_OpenFile(void) {
          }
          memset(memory->file_base, 0, other->rounded_file_size);
          memset(memory->work_base, 0, map_work_area_size / 2);
@@ -1332,6 +1334,64 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..97821323535ba99ba4b58203c1353354
          map_load_state.step++;
      }
  }
+@@ -291,18 +408,31 @@ void MapLoad_SetUpMap(void) {
+     } else {
+         map_slots[other_slot].tag = map_load_request.map;
+     }
++    MapLoad_StepTime(NULL); /* PC: what each takes (KF4_ENTER_LOG) */
+     Map_ParseFile(other_slot);
++    MapLoad_StepTime("Map_ParseFile"); /* PC */
+     Map_BuildModels(other_slot);
++    MapLoad_StepTime("Map_BuildModels"); /* PC */
+     Map_OffsetRecords(other_slot, offset);
++    MapLoad_StepTime("Map_OffsetRecords"); /* PC */
+     Map_PlaceRecordModels(other_slot);
++    MapLoad_StepTime("Map_PlaceRecordModels"); /* PC */
+     MapScroll_ClearPairs(other_slot);
++    MapLoad_StepTime("MapScroll_ClearPairs"); /* PC */
+     func_001A15F0();
++    MapLoad_StepTime("func_001A15F0"); /* PC */
+     MapObject_InitMap(other_slot);
++    MapLoad_StepTime("MapObject_InitMap"); /* PC */
+     MapObject_OffsetAll(other_slot, offset);
++    MapLoad_StepTime("MapObject_OffsetAll"); /* PC */
+     MapItem_InitMap(other_slot);
++    MapLoad_StepTime("MapItem_InitMap"); /* PC */
+     MapItem_MoveMap(other_slot, offset);
++    MapLoad_StepTime("MapItem_MoveMap"); /* PC */
+     Gold_InitMap(other_slot);
++    MapLoad_StepTime("Gold_InitMap"); /* PC */
+     Gold_MoveMap(other_slot, offset);
++    MapLoad_StepTime("Gold_MoveMap"); /* PC */
+     map_load_state.step++;
+ }
+ 
+@@ -326,15 +456,25 @@ void MapLoad_ActivateMap(void) {
+     offset[2] = -map_load_state.request->z;
+     offset[3] = 0.0f;
+     slot->loaded = 1;
++    MapLoad_StepTime(NULL); /* PC: what each takes (KF4_ENTER_LOG) */
+     MapObject_StartMap(other_slot);
++    MapLoad_StepTime("MapObject_StartMap"); /* PC */
+     Entity_InitFromMapSpawns(other_slot);
++    MapLoad_StepTime("Entity_InitFromMapSpawns"); /* PC */
+     Entity_OffsetAllInSlot(other_slot, offset);
++    MapLoad_StepTime("Entity_OffsetAllInSlot"); /* PC */
+     Entity_AddGroupToWaiting(other_slot);
++    MapLoad_StepTime("Entity_AddGroupToWaiting"); /* PC */
+     MapItem_RollFixedItems(other_slot);
++    MapLoad_StepTime("MapItem_RollFixedItems"); /* PC */
+     Entity_ClearFlag10InSlot(other_slot);
++    MapLoad_StepTime("Entity_ClearFlag10InSlot"); /* PC */
+     MapScroll_CarryPairs(current_map_slot, other_slot);
++    MapLoad_StepTime("MapScroll_CarryPairs"); /* PC */
+     MapSetup_RunForMap(other_slot);
++    MapLoad_StepTime("MapSetup_RunForMap"); /* PC */
+     Game_MarkMapVisited(slot->tag);
++    MapLoad_StepTime("Game_MarkMapVisited"); /* PC */
+     map_load_state.position.x = map_load_state.request->x;
+     map_load_state.position.y = map_load_state.request->y;
+     map_load_state.position.z = map_load_state.request->z;
 diff --git a/src/game/map/map_scroll.c b/src/game/map/map_scroll.c
 index eb723d385b7af778ae5ea3ccbe0c9da67d9c59fa..df4d00bca861d262f28a6a8cbafe89797afb1e9f 100644
 --- a/src/game/map/map_scroll.c

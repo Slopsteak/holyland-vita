@@ -721,7 +721,8 @@ between to frame: 6.4 and 0.5 pixels before, 4.7 and 4.5 now; the game's own fra
 **The mirrored world every other game frame** (`NativeDraw_KeepReflection`), only while the camera stands still. Walking
 too, the walk above ran at 56.2 pictures a second against 52.9, but the old picture is looked up where the frame before saw
 the water's point, and what is mirrored does not move with the water: every other frame was off, and the reflection
-shook. `KF4_REFLECTION_EVERY=1`: every frame; `=3`: every other frame walking too. (The cameras of two frames are paired
+shook. The maps' moving textures are moved a step by each world drawn, two a frame on the
+PS2: a frame that leaves the mirrored world out moves them all the same (`MapScroll_StepUndrawn`). `KF4_REFLECTION_EVERY=1`: every frame; `=3`: every other frame walking too. (The cameras of two frames are paired
 by their kind now, not their number alone: with the mirror's left out of one of them the world's camera was paired
 with the mirror's, which made no picture between at all.)
 
@@ -1147,10 +1148,14 @@ where it is seen, and draws it in that frame. `NativeDraw_NextMap` (nd_ahead.c),
   a frame (one that is larger goes alone). The list is gone through again every 1800 frames, as what is not used is let go.
 - A waiting file can be replaced by another request while a frame that names its textures is still being drawn:
   `NativeDraw_NextMapInUse` makes the load wait for two frames.
+- In a frame that sent some, the textures of the map the player is in are sent again after them: a few of its objects and
+  records have none of their own and take what is there (maps 6, 17 and 23; found by reading every map's data).
+- What was made ready is forgotten when the file area is cleared for another file (`NativeDraw_NextMapForget`).
 
 The walk replayed: entering map 14 took 131 ms for a frame before, and no frame of the walk took over 63 after. Map 6 is made
 ready in about 92 frames (46 textures, 2.6 MB), map 14 in 50 (13 textures, 1.8 MB). The 3-minute session above: 52.2 pictures a
-second before, 56.9 after. `KF4_VITA_NEXT=0`: off; `KF4_VITA_NEXT_TEXELS=KB`: the textures a frame; `KF4_AHEAD_LOG=1`: when a map
+second before, 56.9 after. 22 pictures of the walk,
+on against off, differ no more than two runs alike do (7 and 9 of them by specks, the rest the same). `KF4_VITA_NEXT=0`: off; `KF4_VITA_NEXT_TEXELS=KB`: the textures a frame; `KF4_AHEAD_LOG=1`: when a map
 is ready.
 
 ### Large textures read a block at a time (2026-12-23)

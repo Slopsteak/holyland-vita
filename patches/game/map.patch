@@ -1147,7 +1147,7 @@ index b6d9f0e111e1c029c9fd11e439004f80a0b651ca..4fbb2625354ea4367b41fb50db7aaa86
      fog = &map_draw_state.current_fog_color;
      *fog = ((MapSlotUnk08 *)map_slots[0].header)->fog_color;
 diff --git a/src/game/map/map_load.c b/src/game/map/map_load.c
-index 75d13e205ec0fe6ed66f482f61f10d55071b0946..b4fb85818afbeb22b369aab5642a8a29481d7349 100644
+index 75d13e205ec0fe6ed66f482f61f10d55071b0946..97821323535ba99ba4b58203c13533547970d106 100644
 --- a/src/game/map/map_load.c
 +++ b/src/game/map/map_load.c
 @@ -8,10 +8,11 @@
@@ -1171,7 +1171,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..b4fb85818afbeb22b369aab5642a8a29
  void Map_ParseFile(int);
  void Map_BuildModels(int);
  void Map_OffsetRecords(int, f32 *);
-@@ -68,11 +68,115 @@ void MapLoad_Reset(void) {
+@@ -68,11 +68,116 @@ void MapLoad_Reset(void) {
      map_load_request.map = 0xFFFF;
  }
  
@@ -1277,6 +1277,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..b4fb85818afbeb22b369aab5642a8a29
 +}
 +
 +int NativeDraw_NextMapInUse(void); /* PC */
++void NativeDraw_NextMapForget(void); /* PC */
 +
  /* Starts, queues and steps the background load of the map next to where the player stands. */
  void MapLoad_Update(void) {
@@ -1287,7 +1288,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..b4fb85818afbeb22b369aab5642a8a29
      MapLoadRequest *request;
  
      if (map_load_committed != 0) {
-@@ -84,8 +188,12 @@ void MapLoad_Update(void) {
+@@ -84,8 +189,12 @@ void MapLoad_Update(void) {
      } else {
          record = NULL;
      }
@@ -1302,7 +1303,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..b4fb85818afbeb22b369aab5642a8a29
          if (current->tag != request->map) {
              if (other->loaded == 0 || other->tag != request->map) {
                  if (map_load_state.request == NULL || map_load_state.request->map != request->map) {
-@@ -100,6 +208,10 @@ void MapLoad_Update(void) {
+@@ -100,6 +209,10 @@ void MapLoad_Update(void) {
      }
      if (map_load_state.next_request != NULL && map_load_state.step != 4) {
          map_load_state.step = 2;
@@ -1313,7 +1314,7 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..b4fb85818afbeb22b369aab5642a8a29
          map_load_state.request = map_load_state.next_request;
          map_load_state.next_request = NULL;
          if (map_load_state.file_handle != -1) {
-@@ -117,7 +229,8 @@ void MapLoad_Update(void) {
+@@ -117,7 +230,8 @@ void MapLoad_Update(void) {
          }
      }
      if (!((s32)(map_load_state.flags.raw >> 1) & 1)) {
@@ -1323,11 +1324,44 @@ index 75d13e205ec0fe6ed66f482f61f10d55071b0946..b4fb85818afbeb22b369aab5642a8a29
              if ((u32)(map_load_state.step - 1) < 5) {
                  Input_StopRumble();
                  while (map_load_state.step != 5) {
+@@ -243,6 +357,7 @@ void MapLoad_OpenFile(void) {
+         }
+         memset(memory->file_base, 0, other->rounded_file_size);
+         memset(memory->work_base, 0, map_work_area_size / 2);
++        NativeDraw_NextMapForget(); /* PC: what was made ready of the file before (nd_ahead.c) */
+         map_load_state.step++;
+     }
+ }
 diff --git a/src/game/map/map_scroll.c b/src/game/map/map_scroll.c
-index eb723d385b7af778ae5ea3ccbe0c9da67d9c59fa..aea0d1135e035716616b0a3449608778b5de42d6 100644
+index eb723d385b7af778ae5ea3ccbe0c9da67d9c59fa..df4d00bca861d262f28a6a8cbafe89797afb1e9f 100644
 --- a/src/game/map/map_scroll.c
 +++ b/src/game/map/map_scroll.c
-@@ -155,22 +155,29 @@ void MapScroll_UpdateCopy(int map, int mode) {
+@@ -23,6 +23,24 @@ static MapSlotPair map_scroll_draw_pairs[2][16];  /* 0x471FE0 */
+ u32 *MapScroll_AppendBitblt(u32 *packet, int end_of_packet, int format, int buffer_width, int width, int height,
+                                int source_base, int source_x, int source_y, int dest_base, int dest_x, int dest_y);
+ 
++/* PC: a pair moved by a step and kept inside the texture (MapScroll_StepUndrawn) */
++static void step_pair(MapSlotPair *pair, int step_x, int step_y, int width, int height) {
++    pair->scroll_x += step_x;
++    pair->scroll_y += step_y;
++    if (pair->scroll_x < 0) {
++        pair->scroll_x += width;
++    }
++    if (pair->scroll_x >= width) {
++        pair->scroll_x -= width;
++    }
++    if (pair->scroll_y < 0) {
++        pair->scroll_y += height;
++    }
++    if (pair->scroll_y >= height) {
++        pair->scroll_y -= height;
++    }
++}
++
+ /* Clears the copy and draw scroll offsets for one map slot. */
+ void MapScroll_ClearPairs(int map_slot) {
+     int i;
+@@ -155,22 +173,29 @@ void MapScroll_UpdateCopy(int map, int mode) {
     TEXFLUSH) and returns where the next packet goes. */
  u32 *MapScroll_AppendBitblt(u32 *packet, int end_of_packet, int format, int buffer_width, int width, int height,
                                 int source_base, int source_x, int source_y, int dest_base, int dest_x, int dest_y) {
@@ -1364,7 +1398,7 @@ index eb723d385b7af778ae5ea3ccbe0c9da67d9c59fa..aea0d1135e035716616b0a3449608778
      *packet++ = 0x3F;
      *packet++ = 0;
      return packet;
-@@ -241,8 +248,8 @@ void MapScroll_UpdateDraw(int map, int mode) {
+@@ -241,8 +266,8 @@ void MapScroll_UpdateDraw(int map, int mode) {
                  Packet_EndGsRegisters();
                  GsDraw_QueueFlush();
                  quad.tag = (s64)texture->base | ((s64)texture->width >> 6 << 14) | ((s64)texture->format << 20) |
@@ -1375,7 +1409,7 @@ index eb723d385b7af778ae5ea3ccbe0c9da67d9c59fa..aea0d1135e035716616b0a3449608778
                  quad.unk08 = 0x60;
                  quad.prim = 0x156;
                  half = texture->target_width >> 1;
-@@ -254,7 +261,9 @@ void MapScroll_UpdateDraw(int map, int mode) {
+@@ -254,7 +279,9 @@ void MapScroll_UpdateDraw(int map, int mode) {
                  quad.first_z = 0xFFFFFFFF;
                  quad.first_u = 0;
                  quad.first_v = 0;
@@ -1386,6 +1420,46 @@ index eb723d385b7af778ae5ea3ccbe0c9da67d9c59fa..aea0d1135e035716616b0a3449608778
                  quad.second_z = 0xFFFFFFFF;
                  quad.second_u = width * texture->scale_x;
                  quad.second_v = height * texture->scale_y;
+@@ -299,3 +326,28 @@ void MapScroll_CarryPairs(int from_slot, int to_slot) {
+         map_scroll_draw_pairs[to_slot][8] = map_scroll_draw_pairs[from_slot][7];
+     }
+ }
++
++/* PC: moves both maps' pairs as MapScroll_UpdateDraw and MapScroll_UpdateCopy do, and draws nothing: for a frame whose
++   mirrored world is left out (game_loop.c, mode 2). The PS2 draws the maps twice in such a frame, and each time
++   moves the textures a step. */
++void MapScroll_StepUndrawn(void) {
++    int map;
++    int i;
++
++    for (map = 0; map < 2; map++) {
++        MapScrollCopy *copy = (MapScrollCopy *)map_slots[map].scroll_copy_textures;
++        MapScrollTexture *drawn = (MapScrollTexture *)map_slots[map].scroll_draw_textures;
++
++        if (map_slots[map].loaded == 0) {
++            continue;
++        }
++        for (i = 0; i < 16; i++, copy++, drawn++) {
++            if (copy->base != 0 && copy->mode < 2 && (copy->period == 0 || frame_counter % copy->period == 0)) {
++                step_pair(&map_scroll_copy_pairs[map][i], (s8)copy->step_x, (s8)copy->step_y, copy->width, copy->height);
++            }
++            if (drawn->target_base != 0 && drawn->mode < 2 && (drawn->period == 0 || frame_counter % drawn->period == 0)) {
++                step_pair(&map_scroll_draw_pairs[map][i], drawn->step_x, drawn->step_y, drawn->width << 4, drawn->height << 4);
++            }
++        }
++    }
++}
+diff --git a/src/game/map/map_scroll.h b/src/game/map/map_scroll.h
+index 7fc4a1bcf2fdc58157c7dbbc1639c44ec6bac234..31ec090b4afab29798e219a11eb926398c845718 100644
+--- a/src/game/map/map_scroll.h
++++ b/src/game/map/map_scroll.h
+@@ -9,5 +9,6 @@ void MapScroll_UpdateCopy(int map, int mode);
+ void MapScroll_PrepareDraw(void);
+ void MapScroll_UpdateDraw(int map, int mode);
+ void MapScroll_CarryPairs(int from_slot, int to_slot);
++void MapScroll_StepUndrawn(void); /* PC */
+ 
+ #endif
 diff --git a/src/game/map/map_setup.c b/src/game/map/map_setup.c
 index f30749e5611f3477eaa009b0150758456ac9236f..ba12ca6a390dac3ddfa187b3d46c8f6e0d162e54 100644
 --- a/src/game/map/map_setup.c

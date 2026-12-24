@@ -32,6 +32,7 @@ void Packet_BeginGsRegisters(void);
 void Packet_AddGsRegister(int reg, s64 value);
 void Packet_EndGsRegisters(void);
 void Map_QueuePacket(int *);
+void Map_QueueSlotPacket(int, int);
 void GsDraw_QueueTexFlush(void);
 void TextureTable_QueueEnabled(TextureTableHeader *, s32);
 void ModelTexture_ResetSlots(void);
@@ -144,6 +145,7 @@ static struct {
     int refused;
     int wait;                      /* frames until it is gone through again */
     int sent;                      /* the file's textures have been sent: the frame in flight may read them */
+    int sent_now;                  /* ... in this list's place of this frame */
     u32 blocks, qwords, textures, kilobytes, frames; /* (KF4_AHEAD_LOG) */
     int texture_count;
     u64 texture_seen[NEXT_TEXTURES];
@@ -157,6 +159,12 @@ int NativeDraw_NextMapInUse(void) {
     next.file = NULL;
     next.sent = 0;
     return sent;
+}
+
+/* (map_load.c) The file area cleared for another file: it can be at the same place and as large as the one before, and
+   what was made of a file entered long ago may have been let go */
+void NativeDraw_NextMapForget(void) {
+    next.file = NULL;
 }
 
 static const char *next_records(const MapSlotUnk08 *header) {
@@ -267,7 +275,6 @@ static int next_texture(const char *block) {
 static void next_send_textures(const MapSlotUnk08 *header, const PosedModelFile *model) {
     if (next.phase == NEXT_OBJECTS) {
         TextureTable_QueueEnabled((TextureTableHeader *)((const char *)model + model->size), 0);
-        ModelTexture_ResetSlots(); /* (what the game took as sent may be written over) */
     } else {
         const u32 *packet = (const u32 *)((const char *)header + header->packet_table_offset);
         const int sends = next.phase == NEXT_RECORDS ? 1 << 0 | 1 << 1 | 1 << 5 : 1 << 2 | 1 << 5;
@@ -281,11 +288,11 @@ static void next_send_textures(const MapSlotUnk08 *header, const PosedModelFile 
         }
     }
     GsDraw_QueueTexFlush();
-    next.sent = 1;
+    next.sent = next.sent_now = 1;
 }
 
-/* (map.c) In the place of the next map's draws, once a frame for each of the two lists, while it is not loaded */
-void NativeDraw_NextMap(int map, int late) {
+/* The next map's part of a frame */
+static void next_map(int map, int late) {
     static int on = -1, texels;
     const MapSlotUnk08 *header = (const MapSlotUnk08 *)map_slot_memory[map].file_base;
     int left, sent_for = -1;
@@ -431,6 +438,25 @@ void NativeDraw_NextMap(int map, int late) {
         if (full) {
             return;
         }
+    }
+}
+
+/* (map.c) In the place of the next map's draws, once a frame for each of the two lists, while it is not loaded. The
+   textures of the map the player is in are sent again after the next one's: some of its objects and records have no
+   texture of their own and take what is there (map 6's, 17's and 23's), and what the game took as sent is not there any
+   more. */
+void NativeDraw_NextMap(int map, int late) {
+    next.sent_now = 0;
+    next_map(map, late);
+    if (next.sent_now) {
+        static const u8 orders[2][4] = {{2, 0, 1, 5}, {0, 1, 2, 5}};
+        int i;
+
+        for (i = 0; i < 4 && map_slots[current_map_slot].loaded; i++) {
+            Map_QueueSlotPacket(current_map_slot, orders[late != 0][i]);
+        }
+        GsDraw_QueueTexFlush();
+        ModelTexture_ResetSlots();
     }
 }
 

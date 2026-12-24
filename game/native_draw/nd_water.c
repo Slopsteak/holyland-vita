@@ -236,7 +236,7 @@ int NativeDraw_RippledModel(ModelInstance *model, u32 *packet_start, u32 *packet
 /* The reflection drawn every other game frame while the camera stands still (a PS Vita: port_reflection_kept). The
    mirrored world is a second world to make each frame. 1: this frame leaves it out, its buffer's clear too, and its
    water shows the reflection of the frame before. What moves in it moves half as often. Asked once a frame, by
-   GameLoop_DrawFrame's mode 2.
+   GameLoop_DrawFrame's mode 2 (unseen: this frame's port_reflection_unseen).
 
    Not while the camera moves. The old picture can be looked up where the frame before saw the water's point
    (vita_gs.cpp's draw_ripple), but what is mirrored is farther off than the water: walking, it went with the water for a
@@ -245,7 +245,7 @@ int NativeDraw_RippledModel(ModelInstance *model, u32 *packet_start, u32 *packet
 #define REFLECTION_MOVE 0.5f    /* (units) */
 #define REFLECTION_TURN 0.0002f /* (radians: a tenth of a pixel) */
 
-int NativeDraw_KeepReflection(const CameraState *camera) {
+int NativeDraw_KeepReflection(const CameraState *camera, int unseen) {
     static int every = -1;
     static int drawn;
     static u32 drawn_frame;
@@ -262,7 +262,7 @@ int NativeDraw_KeepReflection(const CameraState *camera) {
             turn = 0.07f;
         }
     }
-    if (every < 2 || !port_reflection_kept() || !port_native_draw(PORT_ND_WATER) || port_reflection_unseen()) {
+    if (every < 2 || !port_reflection_kept() || !port_native_draw(PORT_ND_WATER) || unseen) {
         drawn = 0;
         return 0;
     }

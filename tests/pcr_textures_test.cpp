@@ -1421,8 +1421,7 @@ struct OwnedStore {
     // (true: the blocks held it already)
     bool upload(const pcr::TransferRegs &t, const std::vector<uint8_t> &bytes, uint32_t block, uint64_t bytes_name) {
         pcr::BlockOwners::Rect &r = rect_written(owners, t);
-        const uint64_t name = (((bytes_name * 0x9E3779B97F4A7C15ull ^ t.bitbltbuf) * 0xC2B2AE3D27D4EB4Full ^ t.trxpos) *
-                               0x165667B19E3779F9ull ^ t.trxreg) * 0x9E3779B97F4A7C15ull;
+        const uint64_t name = pcr::BlockOwners::upload_name(bytes_name, t);
         if (owners.holds(r, name)) {
             return true;
         }
@@ -1819,6 +1818,16 @@ bool block_owners_places_apart() {
             s.upload(last, once, pcr::BlockOwners::kNoBlock, 77);
             gs.upload(last, once);
             right(tex0_of(0xC88, 1, GSN_PSMCT32, 3, 3), "block_owners: a part of a block forgotten under another part of it");
+        }
+        // (known blocks: two uploads that share blocks, 64 blocks apart, whose ids differ by 64)
+        owners_blocks.assign(200, nullptr);
+        for (const auto &[bp, id] : {std::pair{0x1000u, 1u}, {0x1040u, 1u ^ 0x40u}, {0x1000u, 2u}}) {
+            const pcr::TransferRegs regs = upload_regs(bp, 2, GSN_PSMT8, 128, 256);
+            const std::vector<uint8_t> all = bytes_from(rng, 128 * 256);
+            owners_blocks[id] = std::make_shared<const std::vector<uint8_t>>(all);
+            s.upload(regs, all, id, id);
+            gs.upload(regs, all);
+            right(tex0_of(0x1040, 2, GSN_PSMT8, 7, 7), "block_owners: two known uploads that share blocks under one name");
         }
     }
     return ok;

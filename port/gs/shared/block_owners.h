@@ -99,7 +99,9 @@ public:
     // Moves with each write that changes what the blocks hold
     uint64_t epoch() const { return epoch_; }
 
-    // Whether an upload of this name (of its bytes, its place and its size) to r would change nothing: its blocks hold it
+    // An upload's name: of its bytes' (a known block's id, or a hash of them), its place and its size
+    static uint64_t upload_name(uint64_t bytes, const TransferRegs &regs);
+    // Whether an upload of this name to r would change nothing: its blocks hold it
     bool holds(Rect &r, uint64_t name);
     // An upload that does (not `holds`). block: the known block its bytes are, looked up when they are needed; or
     // kNoBlock, and the bytes. size: the bytes the transfer takes. Over parts of blocks each block holds what it held

@@ -3680,7 +3680,7 @@ private:
             }
         }
         const uint64_t bytes_name = h;
-        h = mix(mix(mix(h, t.bitbltbuf >> 32), t.trxpos >> 32), t.trxreg);
+        h = BlockOwners::upload_name(h, {t.bitbltbuf, t.trxpos, t.trxreg});
         if (owners_.holds(blocks, h)) {
             counts_.uploads_same++;
             feed_parts_[3] += clock_us() - t0;

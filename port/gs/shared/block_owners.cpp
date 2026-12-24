@@ -261,6 +261,12 @@ uint64_t BlockOwners::signature(Rect &r) {
     return signature;
 }
 
+// (the bytes' name hashed before the place is put in: a known block's id is a small number, and laid over the place 64
+// blocks on, with the id that differs by 64, it gave two uploads that share blocks one name)
+uint64_t BlockOwners::upload_name(uint64_t bytes, const TransferRegs &regs) {
+    return mix(mix(mix(mix(0, bytes), regs.bitbltbuf >> 32), regs.trxpos >> 32), regs.trxreg);
+}
+
 bool BlockOwners::holds(Rect &r, uint64_t name) {
     if (by_place_) {
         if (r.writer < 0 || r.name != name || name == 0) {

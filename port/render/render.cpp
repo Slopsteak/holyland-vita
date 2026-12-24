@@ -963,10 +963,11 @@ static uint32_t gen_of_block(const uint8_t *bytes, uint32_t qwords) {
 // from other bytes (the key is the block's place in memory)
 struct MadeLog {
     struct Frame {
-        uint32_t made, qwords, first, swept, other_bytes;
+        uint32_t made, qwords, first, swept, other_bytes, other_format;
+        uint32_t formats[4]; // (RdVertexFormat)
         uint32_t lowest, highest;
     };
-    std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> known; // a key: its gen when made, the frame it was let go
+    std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> known; // a key: its gen and format when made
     Frame now{};
     uint32_t frame = 0;
     bool on() {
@@ -975,14 +976,15 @@ struct MadeLog {
     }
     void end() {
         if (now.made >= 40) {
-            fprintf(stderr, "[made] frame %u: %u meshes, %u KB: %u never made before, %u let go since, %u of other bytes; places %#x to %#x; %u KB held%s\n",
-                    frame, now.made, now.qwords / 64, now.first, now.swept, now.other_bytes, now.lowest, now.highest,
+            fprintf(stderr, "[made] frame %u: %u meshes, %u KB: %u never made before, %u let go since, %u of other bytes, %u made as another format; %u packed, %u skinned, %u silhouettes; places %#x to %#x; %u KB held%s\n",
+                    frame, now.made, now.qwords / 64, now.first, now.swept, now.other_bytes, now.other_format,
+                    now.formats[0], now.formats[1], now.formats[3], now.lowest, now.highest,
                     unsigned(rd_stats.mesh_bytes / 1024), __atomic_load_n(&rd_heap_tight, __ATOMIC_RELAXED) ? ", the heap nearly full" : "");
         }
         now = Frame{};
         now.lowest = ~0u;
     }
-    void made(uint32_t key, uint32_t gen, uint32_t qwords, bool ahead) {
+    void made(uint32_t key, uint32_t gen, uint32_t format, uint32_t qwords, bool ahead) {
         if (frame != frame_count) {
             end();
             frame = frame_count;
@@ -991,17 +993,20 @@ struct MadeLog {
         if (!ahead) {
             now.made++;
             now.qwords += qwords;
+            now.formats[format == RD_VF_PACKED16 ? 0 : format == RD_VF_FLOAT_SKIN ? 1 : format == RD_VF_SILHOUETTE ? 3 : 2]++;
             now.lowest = std::min(now.lowest, key);
             now.highest = std::max(now.highest, key);
             if (it == known.end()) {
                 now.first++;
+            } else if (it->second.second != format) {
+                now.other_format++;
             } else if (it->second.first != gen) {
                 now.other_bytes++;
             } else {
                 now.swept++;
             }
         }
-        known[key] = {gen, 0};
+        known[key] = {gen, format};
     }
 };
 MadeLog made_log;
@@ -1030,7 +1035,7 @@ static RdMesh mesh_from_block(const uint8_t *bytes, uint32_t qwords, uint32_t ke
     }
     PortGameStage parsing(GST_PARSE);
     if (made_log.on()) {
-        made_log.made(key, want, qwords, rd_making_ahead != 0);
+        made_log.made(key, want, uint32_t(fmt), qwords, rd_making_ahead != 0);
     }
     auto mesh = std::make_shared<RdMeshData>();
     mesh->key = key;
@@ -1410,11 +1415,11 @@ extern "C" uint64_t rd_begin_frame(void) {
     // meshes not asked for in a while leave the cache (a slot that still names one keeps it alive)
     if (frame_count % 64 == 0) {
 #ifdef __vita__
-        // (a Vita's heap is 100 MB for everything: past 8 MB of meshes, as after a change of map, only the last 96
+        // (a Vita's heap is 100 MB for everything: past 11 MB of meshes, some five maps', only the last 96
         // frames' stay. A part's list then asks the cache again within 40 frames, so a mesh in use is never that old. On
         // 2026-12-13 twelve maps loaded one after another held 25 MB of them, and the heap ran out.)
-        const bool tight = rd_stats.mesh_bytes > (8u << 20) || __atomic_load_n(&rd_heap_tight, __ATOMIC_RELAXED);
-        const uint64_t keep_frames = tight ? 96 : 600;
+        const bool tight = rd_stats.mesh_bytes > (11u << 20) || __atomic_load_n(&rd_heap_tight, __ATOMIC_RELAXED);
+        const uint64_t keep_frames = tight ? 96 : 2400; // (80 s: who walks back finds them)
         if (tight && list_asks != 32) {
             // (until now a part's list asked the cache for its meshes every 200 frames, with 8 for its turn: one
             // asked for that lately may be in use, and counts as asked for now)
@@ -1943,8 +1948,13 @@ struct SkinBox {
     uint32_t count = 0, sets = 0;
     float box[2][6] = {};
     float w = 0.0f;
+    uint32_t when = 0; // (the put it is of)
 };
-constexpr uint32_t SKIN_BOXES = 4096; // (a power of two)
+// (Eight places for each hash. With one, of the 150 parts of the creatures about some two always fell on one place, the
+// one put first was never known again, and its creature was sent every frame, seen or not: 1 to 3 ms of the drawing
+// thread's time a frame, by the numbers the meshes happened to have)
+constexpr uint32_t SKIN_BOXES = 4096, SKIN_BOX_WAYS = 8; // (powers of two)
+uint32_t skin_box_puts = 0;
 SkinBox skin_boxes[SKIN_BOXES];
 std::mutex skin_boxes_lock;
 std::atomic<uint32_t> window_bits[2][4];
@@ -1956,14 +1966,28 @@ uint64_t skin_box_hash(const RdMesh *meshes, uint32_t count) {
         h = (h ^ meshes[i]) * 0x100000001B3ull;
         h ^= h >> 29;
     }
-    return h | 1u;
+    return h ? h : 1u;
+}
+SkinBox *skin_box_set(uint64_t h) {
+    return &skin_boxes[(h >> 20 ^ h) & (SKIN_BOXES - 1) & ~(SKIN_BOX_WAYS - 1)];
 }
 } // namespace
 
 extern "C" void rd_skin_box_put(const RdMesh *meshes, uint32_t count, uint32_t sets, const float box[2][6], float w) {
     const uint64_t h = skin_box_hash(meshes, count);
     std::lock_guard<std::mutex> lock(skin_boxes_lock);
-    SkinBox &b = skin_boxes[h & (SKIN_BOXES - 1)];
+    SkinBox *const set = skin_box_set(h), *into = set;
+    for (uint32_t i = 0; i < SKIN_BOX_WAYS; i++) {
+        if (set[i].hash == h || set[i].hash == 0) {
+            into = &set[i];
+            break;
+        }
+        if (skin_box_puts - set[i].when > skin_box_puts - into->when) {
+            into = &set[i];
+        }
+    }
+    SkinBox &b = *into;
+    b.when = ++skin_box_puts;
     b.hash = h;
     b.count = count;
     b.sets = sets;
@@ -1974,13 +1998,16 @@ extern "C" void rd_skin_box_put(const RdMesh *meshes, uint32_t count, uint32_t s
 extern "C" uint32_t rd_skin_box_get(const RdMesh *meshes, uint32_t count, float box[2][6], float *w) {
     const uint64_t h = skin_box_hash(meshes, count);
     std::lock_guard<std::mutex> lock(skin_boxes_lock);
-    const SkinBox &b = skin_boxes[h & (SKIN_BOXES - 1)];
-    if (b.hash != h || b.count != count) {
-        return 0;
+    const SkinBox *const set = skin_box_set(h);
+    for (uint32_t i = 0; i < SKIN_BOX_WAYS; i++) {
+        const SkinBox &b = set[i];
+        if (b.hash == h && b.count == count) {
+            memcpy(box, b.box, sizeof(b.box));
+            *w = b.w;
+            return b.sets;
+        }
     }
-    memcpy(box, b.box, sizeof(b.box));
-    *w = b.w;
-    return b.sets;
+    return 0;
 }
 
 extern "C" void rd_view_window_put(uint32_t mode, const float window[4]) {

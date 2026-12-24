@@ -14,6 +14,9 @@
    Each frame has as much of it as the threads had time left in the last one (room_measure): 1.5 to 8 ms, 64 to 256 KB of
    the next map's textures. A map crossed quickly was reached with a part of the next one still to make.
 
+   The creatures about are made ready too, and the objects with a skinned model (KF4_VITA_AHEAD_SKINNED=0: not those that
+   walk).
+
    KF4_VITA_AHEAD_ROOM=0: 1.5 ms and 64 KB in every frame, as it was.
    KF4_VITA_AHEAD=us: the time a frame for it on the game's thread; 0: none. KF4_VITA_NEXT=0: not the next
    map; KF4_VITA_NEXT_TEXELS=KB: the textures a frame of it (0: its models alone). KF4_AHEAD_LOG=1 says when a map
@@ -23,6 +26,7 @@
 #include "map/map.h"
 #include "collision/collision.h"
 #include "map_object/map_object.h"
+#include "entity/entity.h"
 #include "gfx/gs.h"
 #include "gfx/texture.h"
 #include "port/platform.h"
@@ -64,13 +68,13 @@ static struct {
     u32 blocks, qwords, parts_refused, objects_from; /* (KF4_AHEAD_LOG) */
 } ahead[2];
 
-/* The model at place `index` of a map's list: NULL for one left out; *end set past the last */
-static ModelInstance *model_at(int map, int index, int *end) {
+/* The model at place `index` of a map's list: NULL for one left out; *end set past the last, *skinned for a skinned one */
+static ModelInstance *model_at(int map, int index, int *end, int *skinned) {
     MapSlot *slot = &map_slots[map];
     MapSlotUnk08 *header = (MapSlotUnk08 *)slot->header;
     int records = header->record_count;
 
-    *end = 0;
+    *end = *skinned = 0;
     if (index < records) {
         MapRecordBounds *record = (MapRecordBounds *)slot->records + index;
 
@@ -84,9 +88,10 @@ static ModelInstance *model_at(int map, int index, int *end) {
     if (index < map_object_counts[map]) {
         MapObject *object = &map_slot_objects[map][index];
 
-        if (object->definition == NULL || object->definition->model_index == 0xFFFF || (MAP_OBJECT_DEF_WORD(object) & 0x100)) {
-            return NULL; /* (no model, or a skinned one) */
+        if (object->definition == NULL || object->definition->model_index == 0xFFFF) {
+            return NULL; /* (no model) */
         }
+        *skinned = (MAP_OBJECT_DEF_WORD(object) & 0x100) != 0;
         return object->model;
     }
     *end = 1;
@@ -525,6 +530,118 @@ void NativeDraw_NextMap(int map, int late) {
     }
 }
 
+/* ---- Skinned models: the creatures and people about, and the objects with one (doors, levers, chests) ----------------
+   A part's blocks are one draw's, whose meshes the renderer puts together the first time it is drawn (skin_list_of): so a
+   part is made whole. *part: the first still to do. 0: the frame's time is spent. */
+#define SKIN_MESHES 256
+
+static int parts_ahead(u32 camera, ModelInstance *model, RdVertexFormat format, u32 its_program, int *part_at, u64 *until, int budget) {
+    static RdMesh meshes[SKIN_MESHES];
+
+    if (model == NULL || model->parts == NULL) {
+        return 1;
+    }
+    for (; *part_at < model->part_count; (*part_at)++) {
+        ModelPart *part = (ModelPart *)model->parts + *part_at;
+        ModelPartData *data;
+        u32 program;
+
+        if (part->data_count == 0 || part->data_count > SKIN_MESHES || (MODEL_PART_FLAG_WORD(part) & MODEL_PART_BIT40)) {
+            continue;
+        }
+        if (*until == 0) {
+            *until = port_profile_now_ns() + (u64)budget * 1000;
+        } else if (port_profile_now_ns() >= *until) {
+            return 0;
+        }
+        data = EE_PTR(ModelPartData *, part->data_addr);
+        if (!rd_meshes_from_blocks(data, (u32)part->data_count, (u32)EE_WORD(data), format, meshes, &program) || program != its_program) {
+            continue; /* (the part is drawn the PS2's way) */
+        }
+        if (!rd_meshes_keep(meshes, (u32)part->data_count, AHEAD_KEEP_FRAMES)) {
+            break; /* (enough is held: the rest when it is seen) */
+        }
+        queue_prepare(camera, meshes, part->data_count, 0);
+    }
+    return 1;
+}
+
+/* The kinds of creature about: all of one kind share its file's blocks, so one of each is gone through */
+#define CREATURE_KINDS 8
+extern ModelInstance entity_models[ENTITY_POOL_SLOT_COUNT]; /* each kind's shadow (entity/entity_pools.c) */
+static struct {
+    const void *blocks; /* the first of its file's */
+    u32 kind;
+    u32 seen;           /* the last frame one was about */
+    int part, done;     /* 1: its own model, 2: its shadow too */
+} creature[CREATURE_KINDS];
+
+static int creatures_ahead(u32 camera, u64 *until, int budget) {
+    static int on = -1;
+    static u32 frame;
+    Entity *entity;
+
+    if (on < 0) {
+        const char *set = getenv("KF4_VITA_AHEAD_SKINNED");
+
+        on = set == NULL || atoi(set) != 0;
+    }
+    if (!on) {
+        return 1;
+    }
+    frame++;
+    for (entity = active_entities_head; entity != NULL; entity = entity->next) {
+        ModelInstance *model = ENTITY_MODEL(entity);
+        const void *blocks = NULL;
+        u32 kind = entity->params != NULL ? *(const u16 *)entity->params : 0xFFFF; /* (its model file's number) */
+        int i, at = 0;
+
+        if (model == NULL || model->parts == NULL) {
+            continue;
+        }
+        for (i = 0; i < model->part_count && blocks == NULL; i++) {
+            if (model->parts[i].data_count != 0) {
+                blocks = EE_PTR(const void *, model->parts[i].data_addr);
+            }
+        }
+        if (blocks == NULL) {
+            continue;
+        }
+        for (i = 0; i < CREATURE_KINDS && (creature[i].blocks != blocks || creature[i].kind != kind); i++) {
+            if (frame - creature[i].seen > frame - creature[at].seen) {
+                at = i;
+            }
+        }
+        if (i < CREATURE_KINDS) {
+            at = i;
+        }
+        if (i == CREATURE_KINDS || frame - creature[at].seen > 1) { /* (new, or none was about for a time) */
+            creature[at].blocks = blocks;
+            creature[at].kind = kind;
+            creature[at].part = creature[at].done = 0;
+        }
+        creature[at].seen = frame;
+        if (creature[at].done < 2) {
+            if (creature[at].done == 0) {
+                if (!parts_ahead(camera, model, RD_VF_FLOAT_SKIN, 0x280, &creature[at].part, until, budget)) {
+                    return 0;
+                }
+                creature[at].part = 0;
+                creature[at].done = 1;
+            }
+            /* (its kind's shadow: Entity_DrawPoolModels) */
+            if ((entity->flags & (1 << 17)) && !parts_ahead(camera, &entity_models[entity->pool_slot_index], RD_VF_SILHOUETTE, 0x5A0, &creature[at].part, until, budget)) {
+                return 0;
+            }
+            creature[at].done = 2;
+            if (getenv("KF4_AHEAD_LOG")) {
+                fprintf(stderr, "[ahead] creature %u: ready at frame %u, %d parts, blocks at %#x\n", kind, frame, model->part_count, (u32)EE_WORD(blocks));
+            }
+        }
+    }
+    return 1;
+}
+
 static void make_ahead(u32 camera) {
     static RdMesh meshes[AHEAD_MESHES];
     const int budget = ahead_budget();
@@ -540,15 +657,15 @@ static void make_ahead(u32 camera) {
             ahead[i].tag = (u32)map_slots[i].tag;
         }
     }
-    if (budget <= 0) {
+    if (budget <= 0 || !creatures_ahead(camera, &until, budget)) {
         return;
     }
     for (i = 0; i < 2; i++) {
         int map = i == 0 ? current_map_slot : !current_map_slot;
 
         while (ahead[map].file != NULL && !ahead[map].done) {
-            int end;
-            ModelInstance *model = model_at(map, ahead[map].model, &end);
+            int end, skinned;
+            ModelInstance *model = model_at(map, ahead[map].model, &end, &skinned);
             ModelPart *part;
 
             if (end) {
@@ -564,6 +681,13 @@ static void make_ahead(u32 camera) {
                 ahead[map].part = 0;
                 ahead[map].block = 0;
                 ahead[map].offset = 0;
+                continue;
+            }
+            if (skinned) {
+                if (!parts_ahead(camera, model, RD_VF_FLOAT_SKIN, 0x280, &ahead[map].part, &until, budget)) {
+                    return;
+                }
+                ahead[map].part = model->part_count;
                 continue;
             }
             if (until == 0) {

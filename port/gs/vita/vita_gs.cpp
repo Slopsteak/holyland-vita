@@ -1959,6 +1959,7 @@ struct SkinGroup {
 struct SkinList {
     bool valid = false, ok = false; // (ok: drawn as one; else mesh by mesh)
     uint32_t used = 0, hash = 0;    // the scene it was last asked for in; its meshes' (skin_list_of)
+    uint32_t told = 0;              // the scene its box was last told in (tell_box)
     std::vector<std::shared_ptr<const RdMeshData>> meshes;
     uint8_t *vertices = nullptr;
     uint16_t *indices = nullptr;
@@ -8187,8 +8188,23 @@ private:
         if (d.program == RD_PROGRAM_PREPARE) {
             // (made now, some a frame, rather than all in the frame that sees them. Not when little memory is left:
             // a full one has everything let go and made again)
-            for (uint32_t i = 0; i < held.count && meshes_arena_.used + meshes_more_.used + MESH_MORE_BYTES < meshes_arena_.size + meshes_more_.size; i++) {
-                if (held.meshes[i]->format == uint32_t(RD_VF_PACKED16)) {
+            const auto room = [&]() {
+                return meshes_arena_.used + meshes_more_.used + MESH_MORE_BYTES < meshes_arena_.size + meshes_more_.size;
+            };
+            if (held.count != 0 && held.meshes[0]->format == uint32_t(RD_VF_FLOAT_SKIN)) { // (a part's, drawn together)
+                if (skin_merge_ && keep_ && cull_ && room()) {
+                    PORT_STAGE(ST_MESH);
+                    counts_.meshes_ahead += held.count;
+                    if (!skin_list_of(held).ok) {
+                        for (uint32_t i = 0; i < held.count && room(); i++) {
+                            skin_mesh_of(*held.meshes[i]);
+                        }
+                    }
+                }
+                return;
+            }
+            for (uint32_t i = 0; i < held.count && room(); i++) {
+                if (held.meshes[i]->format == uint32_t(RD_VF_PACKED16) || held.meshes[i]->format == uint32_t(RD_VF_SILHOUETTE)) {
                     PORT_STAGE(ST_MESH);
                     const GpuMesh &g = mesh_of(*held.meshes[i]);
                     counts_.meshes_ahead++;
@@ -9659,13 +9675,17 @@ private:
         l.net_count = uint32_t(net.size());
         l.ok = true;
         counts_.mesh_bytes += vertices * SKIN_VERTEX + indices * 2;
-        { // (for the game's thread: creatures wholly out of view are not sent, rd_skin_box_get)
-            std::vector<RdMesh> ids(l.meshes.size());
-            for (size_t i = 0; i < ids.size(); i++) {
-                ids[i] = l.meshes[i]->id;
-            }
-            rd_skin_box_put(ids.data(), uint32_t(ids.size()), l.sets, l.box, l.w);
+        tell_box(l);
+    }
+
+    // For the game's thread: creatures wholly out of view are not sent (rd_skin_box_get)
+    void tell_box(SkinList &l) {
+        std::vector<RdMesh> ids(l.meshes.size());
+        for (size_t i = 0; i < ids.size(); i++) {
+            ids[i] = l.meshes[i]->id;
         }
+        rd_skin_box_put(ids.data(), uint32_t(ids.size()), l.sets, l.box, l.w);
+        l.told = uint32_t(counts_.scenes);
     }
 
     // VU1's set-up for a model matrix in plain floats. The vertex matrix: world to screen by the model
@@ -10082,6 +10102,9 @@ private:
                     counts_.meshes_culled += l.meshes.size();
                     counts_.reflection_skipped += unseen ? l.meshes.size() : 0;
                     counts_.mirror_out += cam.mode == 1;
+                    if (uint32_t(counts_.scenes) - l.told > 600) { // (it was sent: its box may have made room for another's)
+                        tell_box(l);
+                    }
                     leave();
                     return;
                 }

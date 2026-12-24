@@ -1421,7 +1421,7 @@ Now (`pace_frame`, `between_room`, the late rule in `between_vsync`; `KF4_VITA_B
   is, and the picture drawn. The game's clock is then behind by that much for good, where before it ran fast to catch up.
 - **Sizes**: the third late picture in a second makes the world smaller at once; the next 8 pictures are not counted.
 
-**Not measured on a Vita yet.** The code of the rule, compiled for a computer, was run over the frames of 19 recordings (57
+**Computed first.** The code of the rule, compiled for a computer, was run over the frames of 19 recordings (57
 minutes). It takes each frame's work from the recording, less what keeping the draws (1.8 us a draw) and the picture (6 us a
 draw) took, both read from the recordings' own changes; a frame lasts as long as its slower thread; the chip's waits are the
 recording's, but for a size too big being left at once. The old rule run so gives 0.2 pictures a second more than the
@@ -1440,6 +1440,19 @@ rule run over them does not give what was recorded.)
 
 The mean hardly moves: most of what is under 60 is work that does not fit, and only less work changes that. What changes is
 how often the rate does. `KF4_VITA_BETWEEN_LOG=N` writes each rest's beginning and end with the threads' times into the log.
+
+**Measured on the owner's Vita** (the same build, `KF4_VITA_BETWEEN_ROOM=0` and 1; while the player moves):
+
+| | 89 s walk, old | new | 186 s session, old | new |
+| --- | --- | --- | --- | --- |
+| pictures a second | 56.5 | 57.5 | 58.9 | 59.6 |
+| a picture left out or back again | 71 | 13 | 72 | 46 |
+| stretches at 60 under a second long | 25 | 2 | 8 | 5 |
+| lines with a picture that stayed three vblanks or more | 15 | 13 | 19 | 3 |
+| the game's speed | 99.9% | 99.6% | 99.5% | 99.8% |
+
+(A menu timed with `--no-audio` alone waits 31 ms for the screen in every sixth frame, whichever the rule: the game's clock
+is then not the sound's. `KF4_AUDIO_DEVICE_CLOCK=1` gives it the one it has in play, and the menu runs at 60.)
 
 ### Dots and stripes in the walls, and pictures between at 16:9 (2026-12-14)
 

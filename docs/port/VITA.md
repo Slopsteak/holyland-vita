@@ -36,7 +36,10 @@ since the C library's offsets stop there), the options (as there is no command l
 environment variable) and `log.txt` (what the program prints). The options are two files: `args.txt` is the player's
 own, read at every start; `run.txt` is read in its place by the one start that finds it, which removes it. Both scripts
 write `run.txt` and print the log, so a test leaves the player's options alone.
-The first `vita_run.sh` installs the app; later ones replace its program.
+The first `vita_run.sh` installs the app; later ones replace its program. A run that has not ended by its limit is taken for a
+freeze and the Vita is restarted (vitacompanion's `reboot`: back in about 20 s with its plugins loaded, where Ensō is
+installed), unless `VITA_REBOOT=0`. A crash of the graphics driver takes the Vita's network with it: the run ends with exit
+code 3, and only a hand on the power button brings it back.
 
 On the home screen the app is "King's Field IV+", as a longer name is cut short there (its title ID and data folder keep their names, so the saves
 do too). Its icon, its LiveArea and the picture shown while it starts are the title's own art, which is the game's and so
@@ -722,6 +725,13 @@ shook. `KF4_REFLECTION_EVERY=1`: every frame; `=3`: every other frame walking to
 by their kind now, not their number alone: with the mirror's left out of one of them the world's camera was paired
 with the mirror's, which made no picture between at all.)
 
+**The water worked out in plain floats (2026-12-23).** The strips' corners were made as the EE makes them, in VU0's arithmetic
+bit by bit in whole numbers (`ripple_place`), two places a corner. The stage sampler counted that under "native: record and
+matrices", 2.5 ms a vblank over the whole walk; its own stage is "the reflection's water" now. In plain floats a place is at
+most a sixteenth of a pixel from the EE's: 15 pictures of map 14's water, walking, were the same byte for byte. The walk
+replayed: 50.2 pictures a second before, 55.6 after; pictures that stayed for three vblanks 63 before, 19 after.
+`KF4_VITA_WATER_EXACT=1`: the EE's.
+
 Other ways to a cheaper reflection, not done: fewer of its kinds (its effects are about a tenth of its draws); a smaller
 buffer (the chip's time is not what holds it: the game's and the DMA thread's are).
 
@@ -1123,6 +1133,35 @@ minutes. `heap_valve` (vita_gs.cpp) looks every 64 scenes: past 65% used, the me
 sooner, and the copies 8 (`rd_heap_tight`); past 78%, all the renderer keeps is let go between two scenes, as when the
 models' memory is full, at most once in 300 scenes. The survey of 40 maps then went to at most 75 MB, with two of
 those let-gos. About 11 MB the memory report does not name grow over the maps and are still to be found.
+
+### The next map made ready (2026-12-23)
+
+The two frames left above, at a map's edge, were the next map's models and textures all at once: a neighbour's file is read
+long before (map_load.c's step 5, the file in memory and not set up), but the game sets it up only when the player stands
+where it is seen, and draws it in that frame. `NativeDraw_NextMap` (nd_ahead.c), called from `Map_DrawRecords` and
+`Map_DrawLateRecords` in the place of the slot that is not loaded, goes through the waiting file in the frames before:
+
+- Each block's mesh is made from a copy of the block with the changes the set-up will make in it (the palette's load flag,
+  PRIM's bits, the blend), so that the mesh the first draw asks for is the one that is kept.
+- The textures are sent as the first draw would send them and read for the chip (`textures_ahead`), at most 64 KB of new ones
+  a frame (one that is larger goes alone). The list is gone through again every 1800 frames, as what is not used is let go.
+- A waiting file can be replaced by another request while a frame that names its textures is still being drawn:
+  `NativeDraw_NextMapInUse` makes the load wait for two frames.
+
+The walk replayed: entering map 14 took 131 ms for a frame before, and no frame of the walk took over 63 after. Map 6 is made
+ready in about 92 frames (46 textures, 2.6 MB), map 14 in 50 (13 textures, 1.8 MB). The 3-minute session above: 52.2 pictures a
+second before, 56.9 after. `KF4_VITA_NEXT=0`: off; `KF4_VITA_NEXT_TEXELS=KB`: the textures a frame; `KF4_AHEAD_LOG=1`: when a map
+is ready.
+
+### Large textures read a block at a time (2026-12-23)
+
+A texture is often a part of a larger upload in another format (a 4-bit one of 256 by 256 inside a 32-bit picture of 128 by
+896), and each of its texels was looked up in the GS's memory alone: 50 to 310 ns a texel, 13 ms for one of 512 by 512, in the
+frame that first shows it. `gsn_vram_read_indices_rect` reads a block's 256 bytes with NEON's table look-ups, and
+`write_whole_blocks` lays a 32-bit upload's blocks out whole. The walk's 158 textures took 351 ms before and 115 after (512 by
+512: 13.2 and 4.2 ms; 256 by 256: 4.1 and 1.2). A 24-bit picture is taken as it was sent (23.3 and 4.8 ms).
+`tests/pcr_textures_test.cpp` (`whole_blocks_same`) compares both with the texel-by-texel reader; `KF4_DECODE_LOG=1` prints each
+texture's time.
 
 ### What a load is, and why the game's files are not converted ahead (2026-12-20)
 
@@ -1861,6 +1900,11 @@ stretches of up to 20 s were one line.)
 | vblank | the game's vblanks so far (a session's: from its start); 60 a second is full speed |
 | waited_ms | of dma_ms, waiting for the screen's buffers or the chip, not work |
 | rest | why no pictures between are made: 1 the game was slow, 2 the screen was behind |
+| stayed | the most vblanks any one picture of the line stayed on the screen: 1 at 60 pictures a second, 2 at 30, 3 and more a hitch that can be seen |
+| flips | the pictures put on the screen in the line |
+
+What the player sees is `stayed`, not `frame_ms`: a frame can take long to make and still be shown in time, and one with a
+large `waited_ms` only waited for its turn. `to_screen_ms` is a wait in the queue, not a time on the screen.
 
 ### Crash dumps
 

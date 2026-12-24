@@ -23,7 +23,7 @@ index 2366513dbc4cd516fbbd51c4f03a15002050487d..78d55b70b6fa42641af8a6e734dd85e2
  static void func_0019B4A0(void);
  static void func_0019B4A8(void);
 diff --git a/src/game/gfx/draw_list.c b/src/game/gfx/draw_list.c
-index 5bc75d8d049dfcc5589abe1734fb50485638a320..ef000786ebdf15322c9a4e4fc498efe195490493 100644
+index 5bc75d8d049dfcc5589abe1734fb50485638a320..5601e2cf95dbb7d9714fa40fd47f334b4e876a38 100644
 --- a/src/game/gfx/draw_list.c
 +++ b/src/game/gfx/draw_list.c
 @@ -1,7 +1,7 @@
@@ -35,20 +35,71 @@ index 5bc75d8d049dfcc5589abe1734fb50485638a320..ef000786ebdf15322c9a4e4fc498efe1
  void Vector_Subtract(void *, void *, void *);
  float sqrtf(float);
  
-@@ -30,7 +30,7 @@ void DrawList_Add(ModelInstance *model, s32 layer, s32 list) {
+@@ -9,10 +9,32 @@ extern f32 player_state[];
+ 
+ /* the draw lists: 5 layers, 2 lists each, 1000 depth buckets of models */
+ static ModelInstance *draw_buckets[5][2][1000];
++/* PC: a bit for each bucket that holds a model; a bucket without its bit is empty whatever it says. The PS2 code cleared
++   the buckets' 40 KB and read them all every frame: more than the Vita's first cache holds, for some hundred models. */
++static u32 draw_buckets_used[5][2][32];
++
++/* PC: the deepest bucket of a list that holds a model, from `depth` down; -1: none */
++static int deepest_used(const u32 *used, int depth) {
++    int word;
++    u32 bits;
++
++    if (depth < 0) {
++        return -1;
++    }
++    word = depth >> 5;
++    bits = used[word] & (0xFFFFFFFFu >> (31 - (depth & 31)));
++    while (bits == 0) {
++        if (word == 0) {
++            return -1;
++        }
++        bits = used[--word];
++    }
++    return word * 32 + 31 - __builtin_clz(bits);
++}
+ 
+ /* Forgets every model in the draw lists. */
+ void DrawList_Clear(void) {
+-    memset(draw_buckets, 0, sizeof(draw_buckets));
++    memset(draw_buckets_used, 0, sizeof(draw_buckets_used));
+ }
+ 
+ /* Puts a model in the draw list bucket for its distance from the player (1000 buckets over 5000 units). */
+@@ -21,6 +43,8 @@ void DrawList_Add(ModelInstance *model, s32 layer, s32 list) {
+     ModelInstance **bucket;
+     ModelInstance *next;
+     s32 depth;
++    u32 *used;
++    u32 bit;
+ 
+     if (model->part_count != 0 && (u32)layer < 5 && (u32)list < 2) {
+         Vector_Subtract(delta, &model->position, player_state);
+@@ -30,8 +54,11 @@ void DrawList_Add(ModelInstance *model, s32 layer, s32 list) {
          } else if (depth >= 1000) {
              depth = 999;
          }
 -        bucket = (ModelInstance **)((char *)draw_buckets + (depth * 4 + list * 0xFA0 + layer * 0x1F40));
+-        next = *bucket;
 +        bucket = &draw_buckets[layer][list][depth];
-         next = *bucket;
++        used = &draw_buckets_used[layer][list][depth >> 5];
++        bit = 1u << (depth & 31);
++        next = (*used & bit) ? *bucket : 0;
++        *used |= bit;
          *bucket = model;
          model->draw_next[list] = next;
-@@ -45,7 +45,7 @@ void DrawList_Draw(u32 layer, u32 list) {
+     }
+@@ -44,8 +71,9 @@ void DrawList_Draw(u32 layer, u32 list) {
+     ModelInstance **bucket;
  
      if (layer < 5U && list < 2U) {
-         for (depth = 999; depth >= 0; depth--) {
+-        for (depth = 999; depth >= 0; depth--) {
 -            bucket = (ModelInstance **)((char *)draw_buckets + (depth * 4 + list * 0xFA0 + layer * 0x1F40));
++        /* (the bits read again after each bucket: a model drawn may add nearer ones) */
++        for (depth = 999; (depth = deepest_used(draw_buckets_used[layer][list], depth)) >= 0; depth--) {
 +            bucket = &draw_buckets[layer][list][depth];
              model = *bucket;
              if (model != 0) {

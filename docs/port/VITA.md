@@ -706,9 +706,24 @@ pictures), the water is the same as with the reflection never left out (`KF4_VIT
 with the creatures calm, skip on against off: 53.0 pictures a second against 51.1 over the whole; at 40 s by the water
 44.8 against 39.0, at 60 s 59.4 against 54.2, at 80 s 31.2 against 28.8.
 
-Other ways to a cheaper reflection, not done: drawing the mirrored world every other game frame and keeping the buffer
-for the next (half its cost, the reflection a frame late); fewer of its kinds (its effects are about a tenth of its
-draws); a smaller buffer (the chip's time is not what holds it: the game's and the DMA thread's are).
+**The water stood still in every other picture (2026-12-23).** The reflection's strips are placed on the screen by the CPU
+and are the GS's own primitives, which the pictures between left where they are, while the walls and the water's surface
+mesh moved with the camera: the reflection shook from side to side as the player walked or turned. A corner's place and
+depth on the screen are enough to move it as the models are moved (`water_move`, `water_between`): the tape is given
+corners of its own for the same draw. The mirror image is still the frame's, and what is mirrored is farther off than the
+water, so S and T are moved as if it were twice as far. The near water, strafing past it in map 14, frame to picture
+between to frame: 6.4 and 0.5 pixels before, 4.7 and 4.5 now; the game's own frames are the same to the pixel.
+`KF4_VITA_BETWEEN_WATER=0`: as it was; `KF4_VITA_BETWEEN_WATER_DEPTH=N`: how many times as far (2; 1: on the surface).
+
+**The mirrored world every other game frame** (`NativeDraw_KeepReflection`), only while the camera stands still. Walking
+too, the walk above ran at 56.2 pictures a second against 52.9, but the old picture is looked up where the frame before saw
+the water's point, and what is mirrored does not move with the water: every other frame was off, and the reflection
+shook. `KF4_REFLECTION_EVERY=1`: every frame; `=3`: every other frame walking too. (The cameras of two frames are paired
+by their kind now, not their number alone: with the mirror's left out of one of them the world's camera was paired
+with the mirror's, which made no picture between at all.)
+
+Other ways to a cheaper reflection, not done: fewer of its kinds (its effects are about a tenth of its draws); a smaller
+buffer (the chip's time is not what holds it: the game's and the DMA thread's are).
 
 ### Two threads, and a C++ library that saw one (2026-12-13)
 
@@ -984,7 +999,7 @@ is 0 there, so the game's thread and VIF1 work as at 30).
 - **What moves and what does not.** The map's meshes and the skinned models move with the camera. Their own motion
   (a creature's step, a door) is the newer frame's. The interface, the game's 2D primitives, the effects' own pictures
   and the small buffers the game draws into (the reflection, the textures that scroll) are the newer frame's as they
-  are. The pieces the game marks as of one frame only and the questions asked of the chip (the water's) are left out.
+  are (but the reflection's water is moved: "The water's reflection"). The pieces the game marks as of one frame only and the questions asked of the chip (the water's) are left out.
 - **The arm and what it holds** (2026-12-21; `arm_between`) are drawn half way between their places before the eye in the
   two frames: the turn by its quaternion, the place straight, and the view's own projection half way too (a bow drawn
   zooms in). Moved with the world's camera, as before, they kept their place on the screen for two pictures and jumped

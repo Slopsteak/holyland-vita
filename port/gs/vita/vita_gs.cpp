@@ -162,6 +162,7 @@ struct TapeCamera {
     bool known = false;
     bool moves = false; // paired with the frame before's, which was elsewhere: `before` is made
     bool cut = false;   // (the mirror's) `plane` is made
+    int from = -1;      // the frame before's it is paired with
     RdCamera cam;
     float before[16];   // from this camera's screen space to the frame before's camera's: S D S^-1
     float at[16];       // and to the picture's
@@ -373,8 +374,8 @@ InterpCamera interp_of(const RdCamera &c, bool &proper) {
 
 // For camera c, the move in its screen's space that is the camera going to `to`: S (to's view) (c's view)^-1 S^-1.
 // What c's world_screen is besides S and its view (the mirror) stays as it is: the move goes in front of it.
-bool screen_move(const RdCamera &c, const InterpCamera &to, float out[16]) {
-    double v[16], v_inv[16], sc[16], sc_inv[16], vt[16] = {}, d[16], sd[16], p[16];
+bool screen_move_exact(const RdCamera &c, const InterpCamera &to, double p[16]) {
+    double v[16], v_inv[16], sc[16], sc_inv[16], vt[16] = {}, d[16], sd[16];
     for (int i = 0; i < 16; i++) {
         v[i] = (&c.view[0][0])[i];
         sc[i] = (&c.screen[0][0])[i];
@@ -392,6 +393,14 @@ bool screen_move(const RdCamera &c, const InterpCamera &to, float out[16]) {
     mul4(d, vt, v_inv);
     mul4(sd, sc, d);
     mul4(p, sd, sc_inv);
+    return true;
+}
+
+bool screen_move(const RdCamera &c, const InterpCamera &to, float out[16]) {
+    double p[16];
+    if (!screen_move_exact(c, to, p)) {
+        return false;
+    }
     for (int i = 0; i < 16; i++) {
         out[i] = float(p[i]);
     }
@@ -1968,7 +1977,7 @@ struct Counts {
     uint64_t uploads_applied = 0, bind_fast = 0, clut_late = 0, ad_writes = 0;
     uint64_t uploads_parts = 0;
     uint64_t copies = 0, copies_unnamed = 0, copies_same = 0, copies_applied = 0;
-    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, mirror_draws = 0, mirror_out = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0, heap_resets = 0;
+    uint64_t runs_seen = 0, runs_empty = 0, bind_misses = 0, clut_loads = 0, uploads_all = 0, vertex_uniforms = 0, uploads_same = 0, frame_source = 0, no_texture = 0, never = 0, other_target = 0, lost = 0, points_lines = 0, frame_uploads = 0, surface_reads = 0, surface_copies = 0, snapshots = 0, held = 0, ripples = 0, gs_strips = 0, reflection_skipped = 0, mirror_cuts = 0, mirror_draws = 0, mirror_out = 0, mirror_made = 0, mirror_kept = 0, mirror_dead = 0, mirror_behind = 0, vis_none = 0, vis_passed = 0, vis_hidden = 0, vis_out = 0, fresh_tokens = 0, ripples_culled = 0, uploads_kept = 0, frame_pictures = 0, movie_pictures = 0, resets_forced = 0, frame_copies_lost = 0, scenes_refused = 0, heap_resets = 0;
     uint64_t occl_asked = 0, occl_answers = 0, occl_hidden = 0, occl_skipped = 0, occl_boxes = 0, occl_shadows = 0, occl_spoiled = 0;
     uint64_t alpha_tests_other = 0, flat = 0, shader_misses = 0;
     uint64_t self_products = 0, self_products_none = 0; // (add_primitive: the menus' brightness)
@@ -1982,7 +1991,7 @@ struct Counts {
     uint64_t lists_merged = 0, merged_bytes = 0, merged_runs = 0, merged_blocks = 0;
     uint64_t setups_kept = 0, setups_made = 0, lists_kept = 0, lists_made = 0, lists_culled = 0;
     uint64_t us_native = 0, us_prims = 0, us_scene = 0, us_uploads = 0, us_setup = 0;
-    uint64_t between_drawn = 0, between_shown = 0, between_bad = 0, between_cuts = 0, between_words = 0, us_between = 0, between_arm = 0;
+    uint64_t between_drawn = 0, between_shown = 0, between_bad = 0, between_cuts = 0, between_words = 0, us_between = 0, between_arm = 0, between_water = 0;
     uint64_t between_slow = 0, between_slow_windows = 0, between_rests = 0;
     uint64_t blended_runs[5] = {}, blended_tris[5] = {};
     uint64_t us_hashed = 0, bytes_hashed = 0, uploads_hashed = 0, us_copied = 0, bytes_copied = 0;
@@ -2624,10 +2633,10 @@ public:
             fprintf(out,
                     "[stats] vita gs pictures between: %llu drawn (%.2f ms and %.0f KB of kept draws each), %llu shown; frames "
                     "without one for a camera that jumped %llu, for something that cannot be drawn again %llu; %llu meshes "
-                    "drawn for the frame before's camera alone; %llu draws of the arm half way\n",
+                    "drawn for the frame before's camera alone; %llu draws of the arm half way, %llu of the reflection's water moved\n",
                     (unsigned long long)c.between_drawn, double(c.us_between) / 1000.0 / n, double(c.between_words) * 4.0 / 1024.0 / n,
                     (unsigned long long)c.between_shown, (unsigned long long)c.between_cuts, (unsigned long long)c.between_bad,
-                    (unsigned long long)c.between_widened, (unsigned long long)c.between_arm);
+                    (unsigned long long)c.between_widened, (unsigned long long)c.between_arm, (unsigned long long)c.between_water);
             fprintf(out,
                     "[stats] vita gs pictures between, the chip's time (KF4_VITA_GPU_TIME=1): %.2f ms for a picture between, "
                     "%.2f ms left of the frame's own scenes when it was whole; scenes begun in a buffer on the screen with the "
@@ -2741,8 +2750,10 @@ public:
                 (unsigned long long)c.reflection_skipped, (unsigned long long)c.mirror_cuts, (unsigned long long)c.vis_passed,
                 (unsigned long long)c.vis_hidden, (unsigned long long)c.vis_out, (unsigned long long)c.vis_none);
         fprintf(out, "[stats] vita gs the mirror image (the water's reflection): %llu draws handed over, %llu of them wholly out "
-                     "of view\n",
-                (unsigned long long)c.mirror_draws, (unsigned long long)c.mirror_out);
+                     "of view; made in %llu frames, water drawn by the frame before's camera %llu times (KF4_REFLECTION_EVERY=1: never; "
+                     "%llu with its memory written over since, %llu points behind that camera)\n",
+                (unsigned long long)c.mirror_draws, (unsigned long long)c.mirror_out, (unsigned long long)c.mirror_made,
+                (unsigned long long)c.mirror_kept, (unsigned long long)c.mirror_dead, (unsigned long long)c.mirror_behind);
         fprintf(out, "[stats] vita gs hidden behind walls (KF4_VITA_OCCLUSION=0: off): %llu creatures' and objects' draws asked "
                      "after, %llu answers, %llu of them nothing seen; %llu draws left out (%llu boxes drawn to ask again), "
                      "%llu shadows with them; %llu drawn partly in another scene (their answers not used)\n",
@@ -6637,11 +6648,26 @@ private:
         }
         c.known = true;
         c.cam = cam;
-        if (cam.mode == 2 || !prev_cams_ok_ || index >= prev_cams_.size() || !prev_cams_[index].known) {
+        if (cam.mode == 2 || !prev_cams_ok_) {
             return c; // (before the eye: where it is whatever the camera does; or no frame before)
         }
-        const RdCamera &prev = prev_cams_[index].cam;
-        if (prev.mode != cam.mode || prev.projection != cam.projection || memcmp(prev.view, cam.view, sizeof(cam.view)) == 0) {
+        // (the frame before's of its own kind, in their order: the mirrored world is drawn every other frame
+        // (NativeDraw_KeepReflection), and by its index alone the world's camera was paired with the mirror's)
+        int nth = 0;
+        for (uint32_t i = 0; i < index; i++) {
+            nth += tape_cams_[i].known && tape_cams_[i].cam.mode == cam.mode && tape_cams_[i].cam.projection == cam.projection;
+        }
+        for (size_t i = 0; i < prev_cams_.size() && c.from < 0; i++) {
+            if (prev_cams_[i].known && prev_cams_[i].cam.mode == cam.mode && prev_cams_[i].cam.projection == cam.projection &&
+                nth-- == 0) {
+                c.from = int(i);
+            }
+        }
+        if (c.from < 0) {
+            return c;
+        }
+        const RdCamera &prev = prev_cams_[c.from].cam;
+        if (memcmp(prev.view, cam.view, sizeof(cam.view)) == 0) {
             return c;
         }
         bool proper_a = false, proper_b = false;
@@ -6668,7 +6694,7 @@ private:
                 continue;
             }
             bool proper = false;
-            const InterpCamera a = interp_of(prev_cams_[i].cam, proper), b = interp_of(c.cam, proper);
+            const InterpCamera a = interp_of(prev_cams_[c.from].cam, proper), b = interp_of(c.cam, proper);
             const InterpCamera m = interp_camera_between(&a, &b, t);
             if (!screen_move(c.cam, m, c.at)) {
                 memcpy(c.at, c.before, sizeof(c.at));
@@ -7093,9 +7119,9 @@ private:
                 fprintf(stderr, "[vita gs]   camera %u: mode %d, projection %d, %s; eye %.1f %.1f %.1f, looks %.3f %.3f %.3f", unsigned(i),
                         int(c.cam.mode), int(c.cam.projection), c.moves ? "moves" : "still", now.eye[0], now.eye[1], now.eye[2],
                         now.r[2][0], now.r[2][1], now.r[2][2]);
-                if (i < prev_cams_.size() && prev_cams_[i].known) {
-                    const InterpCamera was = interp_of(prev_cams_[i].cam, proper);
-                    fprintf(stderr, "; before: mode %d, eye %.1f %.1f %.1f, looks %.3f %.3f %.3f", int(prev_cams_[i].cam.mode), was.eye[0],
+                if (c.from >= 0) {
+                    const InterpCamera was = interp_of(prev_cams_[c.from].cam, proper);
+                    fprintf(stderr, "; before: mode %d, eye %.1f %.1f %.1f, looks %.3f %.3f %.3f", int(prev_cams_[c.from].cam.mode), was.eye[0],
                             was.eye[1], was.eye[2], was.r[2][0], was.r[2][1], was.r[2][2]);
                 }
                 fprintf(stderr, "\n");
@@ -7368,6 +7394,11 @@ private:
             memcpy(v, f, sizeof(f));
             uint32_t rgba = smooth ? g.rgba : last.rgba;
             memcpy(v + 28, &rgba, 4);
+            if (water_moves_) { // (the primitives' memory is slow to read back)
+                water_corners_.resize(water_corners_.size() + PRIM_VERTEX);
+                memcpy(water_corners_.data() + water_corners_.size() - PRIM_VERTEX, f, sizeof(f));
+                memcpy(water_corners_.data() + water_corners_.size() - 4, &rgba, 4);
+            }
             v += PRIM_VERTEX;
         };
         // A frame read with no filter from whole texels (the under-water grid, the menus' backdrop): the GS takes
@@ -7607,6 +7638,87 @@ private:
         fog_ab_[1] = fog_was[1];
     }
 
+    // The reflection's water in a picture between. Its strips are placed on the CPU, on the screen: left where they are,
+    // the water stood still in every other picture while the walls around it moved, and shook from side to side as the
+    // camera walked or turned. A corner's place on the screen and its depth are enough to move it: the same move as the
+    // models' (T_MOVE), of the screen's space. The mirror image is the frame's still, so S and T say where in it to
+    // look: what is mirrored is farther off than the water's surface, and moves less across the screen than the
+    // surface does; taken as twice as far (water_depth_).
+    void water_move(const RdCamera &cam, const TapeCamera &tc) {
+        static const char *const off = getenv("KF4_VITA_BETWEEN_WATER");
+        static const float depth = getenv("KF4_VITA_BETWEEN_WATER_DEPTH") ? float(atof(getenv("KF4_VITA_BETWEEN_WATER_DEPTH"))) : 2.0f;
+        water_moves_ = false;
+        if ((off && atoi(off) == 0) || tc.from < 0 || size_t(tc.from) >= prev_cams_.size()) {
+            return;
+        }
+        bool proper = false;
+        const InterpCamera a = interp_of(prev_cams_[tc.from].cam, proper), b = interp_of(cam, proper);
+        const InterpCamera m = interp_camera_between(&a, &b, 0.5);
+        const float *const screen = &cam.screen[0][0];
+        if (screen[11] == 0.0f || !screen_move_exact(cam, m, water_at_)) {
+            return;
+        }
+        water_far_ = double(screen[10]) / double(screen[11]); // (the depth of what is without end far: Z there is this and more by 1 / w)
+        water_nearer_ = 1.0 / std::max(double(depth), 1.0);
+        water_moves_ = true;
+        water_corners_.clear();
+    }
+
+    const uint8_t *water_between(uint32_t count, const Setup &s) {
+        const size_t bytes = size_t(count) * PRIM_VERTEX;
+        const bool whole = water_corners_.size() == bytes;
+        uint8_t *out = whole ? static_cast<uint8_t *>(take_prims(uint32_t(bytes), 4)) : nullptr;
+        if (!out) {
+            water_corners_.clear();
+            return nullptr;
+        }
+        // (the chip's clip space to the GS's screen: X = cx sx + ox and so on, w 1)
+        const double sx = s.gw * 0.5, sy = -s.gh * 0.5, sz = s.zmax * 0.5;
+        const double ox = double(s.ofx) - 0.5 + s.gw * 0.5, oy = double(s.ofy) - 0.5 + s.gh * 0.5, oz = s.zmax * 0.5;
+        const double p[16] = {sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, ox, oy, oz, 1};
+        const double back[16] = {1 / sx, 0, 0, 0, 0, 1 / sy, 0, 0, 0, 0, 1 / sz, 0, -ox / sx, -oy / sy, -oz / sz, 1};
+        double t[16], md[16];
+        mul4(t, water_at_, p);
+        mul4(md, back, t);
+        float m[16];
+        for (int i = 0; i < 16; i++) {
+            m[i] = float(md[i]);
+        }
+        const float far_z = float((water_far_ - oz) / sz), nearer = float(water_nearer_);
+        const float to_u = s.texture ? s.texture->sx * s.gw / (2.0f * 640.0f) : 0.0f;
+        const float to_v = s.texture ? -s.texture->sy * s.gh / (2.0f * 448.0f) : 0.0f;
+        for (size_t i = 0; i < bytes; i += 3 * PRIM_VERTEX) {
+            float f[3][8];
+            memcpy(f, water_corners_.data() + i, sizeof(f));
+            bool behind = false;
+            for (auto &c : f) {
+                const float over = 1.0f / c[3], x = c[0] * over, y = c[1] * over, z = c[2] * over;
+                const float px = m[0] * x + m[4] * y + m[12], py = m[1] * x + m[5] * y + m[13], pw = m[3] * x + m[7] * y + m[15];
+                const float w = pw + m[11] * z;
+                const float zd = far_z + (z - far_z) * nearer, wd = pw + m[11] * zd;
+                if (!(w > 0.1f) || !(wd > 0.1f)) {
+                    behind = true;
+                    break;
+                }
+                const float qx = (px + m[8] * z) / w, qy = (py + m[9] * z) / w;
+                c[4] += (qx - (px + m[8] * zd) / wd) * to_u;
+                c[5] += (qy - (py + m[9] * zd) / wd) * to_v;
+                c[0] = qx * c[3];
+                c[1] = qy * c[3];
+                c[2] = (m[2] * x + m[6] * y + m[10] * z + m[14]) / w * c[3];
+            }
+            if (behind) { // (past the eye by then: no triangle)
+                for (auto &c : f) {
+                    c[0] = c[1] = c[2] = 0.0f;
+                    c[3] = 1.0f;
+                }
+            }
+            memcpy(out + i, f, sizeof(f));
+        }
+        water_corners_.clear();
+        return out;
+    }
+
     void flush_prims() {
         if (!in_effect_) {
             effects_flush();
@@ -7650,7 +7762,15 @@ private:
         if (open_ != prim_setup_.screen || !apply(prim_setup_, prim_program_, 0)) {
             return;
         }
-        stream(first);
+        const uint8_t *then = water_moves_ && tape_open_ && !tape_pause_ ? water_between(count, prim_setup_) : nullptr;
+        if (then) {
+            sceGxmSetVertexStream(context_, 0, first);
+            tape_2(T_STREAM, then); // (the picture between's own corners, the same draw)
+            last_stream_ = nullptr;
+            counts_.between_water++;
+        } else {
+            stream(first);
+        }
         checked(draw_call(prim_indices_, count),
                 "sceGxmDraw (primitives)");
         if (water_now_ && open_ < SCREENS && water_batches_.size() < 64) {
@@ -7863,6 +7983,14 @@ private:
         const RdDraw &d = *held.draw;
         const RdCamera &cam = *held.camera;
         counts_.mirror_draws += cam.mode == 1;
+        if (cam.projection == 1 && d.kind != RD_KIND_PASS) { // (the reflection's own; a screen pass can have mode 1's too)
+            mirror_new_ = true;
+        } else if (mirror_new_ && cam.mode == 0) {
+            mirror_cam_ = cam; // (the world's camera of the frame that drew the mirror image: draw_ripple)
+            mirror_new_ = false;
+            mirror_cam_ok_ = true;
+            counts_.mirror_made++;
+        }
         if (d.program == RD_PROGRAM_PREPARE) {
             // (made now, some a frame, rather than all in the frame that sees them. Not when little memory is left:
             // a full one has everything let go and made again)
@@ -7915,7 +8043,7 @@ private:
         }
         if (d.program == RD_PROGRAM_RIPPLE || d.program == RD_PROGRAM_GS_STRIP) {
             if (d.program == RD_PROGRAM_RIPPLE) {
-                draw_ripple(d, cam);
+                draw_ripple(d, cam, tc);
             } else {
                 draw_gs_strip();
             }
@@ -8764,12 +8892,37 @@ private:
     // the CPU, in the EE's arithmetic for the places and plain floats for S and T, and given to the packet reader:
     // PRIM 0x54, then S, T and Q, and XYZ2 with its ADC, a vertex. The strip reads the reflection's buffer by where
     // on the screen the water's point, lifted by the frame's sine, is.
-    void draw_ripple(const RdDraw &d, const RdCamera &cam) {
+    void draw_ripple(const RdDraw &d, const RdCamera &cam, const TapeCamera *tc) {
         counts_.draws++;
         counts_.ripples++;
         RippleRecord k = ripple_record(d, cam);
+        // (the reflection the frame before drew, used again (NativeDraw_KeepReflection): looked up where that frame's
+        // camera saw the water's point. On the water's plane that is a map of the screen onto the old one, straight
+        // in S, T and Q when Q is the old w over the new)
+        const bool kept = mirror_cam_ok_ && memcmp(mirror_cam_.world_screen, cam.world_screen, sizeof(cam.world_screen)) != 0;
+        RippleRecord old;
+        if (kept) {
+            old = ripple_record(d, mirror_cam_);
+            counts_.mirror_kept++;
+        }
+        // (its pixels are a buffer's of our own: textures the game sent since to the same place in the GS's memory are
+        // not in them. The buffer again while the water is drawn, the camera moved or not)
+        int revived = -1;
+        for (int i = SCREENS; i < SNAPSHOT && mirror_cam_ok_; i++) {
+            if (screens_[i].pixels && screens_[i].fbp == 350 && screens_[i].fbw == 4 && !screens_[i].live) {
+                counts_.mirror_dead++;
+                screens_[i].live = true;
+                revived = i;
+            }
+        }
         state_changed();
         water_now_ = true;
+        const bool widen = tc && tc->moves && !cams_cut_ && tape_live_;
+        float before[16];
+        if (widen) {
+            water_move(cam, *tc);
+            moved(tc->before, k.vertex, before);
+        }
         if (log_targets_) {
             const GsRegisterFile &r = front_.registers();
             note_once(mix(r.reg[gs_reg::rgbaq], r.reg[gs_reg::tex0_1]),
@@ -8781,7 +8934,7 @@ private:
                       (unsigned long long)r.reg[gs_reg::clamp_1], (unsigned long long)r.reg[gs_reg::tex1_1],
                       (unsigned long long)r.reg[gs_reg::texa], (unsigned long long)r.reg[gs_reg::fogcol]);
         }
-        ViewPlanes planes;
+        ViewPlanes planes, planes_before;
         for (const auto &mesh : fetched_) {
             uint32_t n = uint32_t(mesh->vertices.size() / 16);
             if (mesh->format != RD_VF_PACKED16 || n == 0) {
@@ -8809,7 +8962,12 @@ private:
                                                                                (hi[2] - lo[2]) * 0.5f + 1.0f}).first;
                 }
                 view_planes(k.vertex, front_.registers(), planes);
-                if (planes.outside(box->second.data(), 1.0f)) {
+                bool out = planes.outside(box->second.data(), 1.0f);
+                if (out && widen) { // (or in the frame before's: the picture between sees some of it)
+                    view_planes(before, front_.registers(), planes_before);
+                    out = planes_before.outside(box->second.data(), 1.0f);
+                }
+                if (out) {
                     counts_.ripples_culled++;
                     continue;
                 }
@@ -8858,10 +9016,23 @@ private:
                 uint32_t sine = (int32_t(cube) < 0 ? 0u - cube : cube) & 31u;
                 RipplePlace lifted = ripple_place(k, float(q[0]), float(q[1]) + k.sines[sine] * 5.0f, float(q[2]));
                 float st[2] = {float(lifted.x - 0x6C00) / 10240.0f, float(lifted.y - 0x7200) / 7168.0f};
-                uint32_t sb, tb;
+                uint32_t sb, tb, qb = 0x3F800000u;
+                if (kept) {
+                    const float x = float(q[0]), y = float(q[1]), z = float(q[2]), ly = y + k.sines[sine] * 5.0f;
+                    auto row = [&](const float *m, int r, float py) { return m[r] * x + m[4 + r] * py + m[8 + r] * z + m[12 + r]; };
+                    const float wn = row(k.vertex, 3, y), wo = row(old.vertex, 3, ly);
+                    if (wn > 0.0f && wo > 0.0f) {
+                        const float over = 1.0f / wn, by = wo * over;
+                        st[0] = (row(old.vertex, 0, ly) * over * 16.0f - 27648.0f * by) / 10240.0f;
+                        st[1] = (row(old.vertex, 1, ly) * over * 16.0f - 29184.0f * by) / 7168.0f;
+                        memcpy(&qb, &by, 4);
+                    } else {
+                        counts_.mirror_behind += !ripple_adc_[v];
+                    }
+                }
                 memcpy(&sb, &st[0], 4);
                 memcpy(&tb, &st[1], 4);
-                front_.write_packed_qword(0x2, sb | uint64_t(tb) << 32, 0x3F800000u);
+                front_.write_packed_qword(0x2, sb | uint64_t(tb) << 32, qb);
                 // (Z a little less: the map draws its water's colour after this, a mesh in the same plane, which on the GS
                 // has the same whole Z and passes its test of at least as near. Here that mesh's Z is the chip's own
                 // sum, a few units to either side, and it lost to this strip in patches)
@@ -8870,7 +9041,11 @@ private:
             }
         }
         state_changed();
-        water_now_ = false;
+        if (revived >= 0) {
+            flush_prims();
+            screens_[revived].live = false;
+        }
+        water_now_ = water_moves_ = false;
     }
 
     // The weapon's trail (RD_PROGRAM_GS_STRIP: the game's own strip of colours and places, as it sends it to the
@@ -9930,9 +10105,14 @@ private:
     Vis vis_[SCREENS];
     std::vector<WaterBatch> water_batches_;
     bool vis_on_ = true, vis_scene_ = false, water_now_ = false;
+    bool water_moves_ = false; // (the water being drawn is moved for the picture between: water_move)
+    double water_at_[16] = {}, water_far_ = 0.0, water_nearer_ = 0.5;
+    std::vector<uint8_t> water_corners_; // its corners not drawn yet, as they are in the primitives' memory
     int vis_set_ = -1;
     uint64_t vis_tested_ = 0, vis_passed_ = 0, vis_polled_ = ~0ull;
     uint64_t water_seen_ = 0; // the last frame (of those shown) with some of the reflection's water on the screen
+    RdCamera mirror_cam_ = {}; // the world's camera of the frame that last drew the reflection's buffer
+    bool mirror_new_ = false, mirror_cam_ok_ = false;
     uint64_t water_near_ = 0; // the last with a block of it in view and points past the GS's range (draw_ripple)
     const bool skip_reflection_ = !getenv("KF4_VITA_GS_REFLECTION") || atoi(getenv("KF4_VITA_GS_REFLECTION")) == 0;
     Arena hold_; // the vertices of the batches kept (plain memory)

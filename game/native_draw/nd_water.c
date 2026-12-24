@@ -30,9 +30,12 @@
 #include "gfx/gs.h"
 #include "gfx/screen.h"
 #include "map/map.h"
+#include "core/game.h"
+#include "port/host.h"
 #include "port/render.h"
 #include "port/vu_float.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +48,7 @@ int NativeDraw_PartMeshes(ModelPart *part, RdMesh *meshes); /* (native_draw.c) *
 u32 NativeDraw_CurrentCamera(void);
 
 extern f32 world_screen_matrix[16]; /* (what Wobble_DrawRippledModel multiplies by) */
+extern u32 frame_counter;
 extern int port_fpu_round_nearest;  /* (--fpu-round nearest: port/include/port/platform.h) */
 
 #define ND_MAX_MESHES 2048 /* (native_draw.c's: ModelPart.data_count's 11 bits) */
@@ -227,6 +231,63 @@ int NativeDraw_RippledModel(ModelInstance *model, u32 *packet_start, u32 *packet
     Packet_AddGsRegister((int)(word64(end + 14) & 0xFF), (s64)word64(end + 12));
     Packet_EndGsRegisters();
     return 1;
+}
+
+/* The reflection drawn every other game frame while the camera stands still (a PS Vita: port_reflection_kept). The
+   mirrored world is a second world to make each frame. 1: this frame leaves it out, its buffer's clear too, and its
+   water shows the reflection of the frame before. What moves in it moves half as often. Asked once a frame, by
+   GameLoop_DrawFrame's mode 2.
+
+   Not while the camera moves. The old picture can be looked up where the frame before saw the water's point
+   (vita_gs.cpp's draw_ripple), but what is mirrored is farther off than the water: walking, it went with the water for a
+   frame and back the next, and the reflection shook from side to side. KF4_REFLECTION_EVERY=1: every frame, as on
+   the PS2; 3: every other frame moving too, to see that. */
+#define REFLECTION_MOVE 0.5f    /* (units) */
+#define REFLECTION_TURN 0.0002f /* (radians: a tenth of a pixel) */
+
+int NativeDraw_KeepReflection(const CameraState *camera) {
+    static int every = -1;
+    static int drawn;
+    static u32 drawn_frame;
+    static f32 at[5], move = REFLECTION_MOVE, turn = REFLECTION_TURN;
+    int keep;
+    int i;
+
+    if (every < 0) {
+        const char *v = getenv("KF4_REFLECTION_EVERY");
+
+        every = v != NULL ? atoi(v) : 2;
+        if (every >= 3) {
+            move = 300.0f;
+            turn = 0.07f;
+        }
+    }
+    if (every < 2 || !port_reflection_kept() || !port_native_draw(PORT_ND_WATER) || port_reflection_unseen()) {
+        drawn = 0;
+        return 0;
+    }
+    keep = drawn && frame_counter == drawn_frame + 1;
+    for (i = 0; i < 3 && keep; i++) {
+        keep = fabsf(camera->position[i] - at[i]) < move;
+    }
+    if (keep) {
+        f32 yaw = fabsf(camera->yaw - at[4]);
+
+        if (yaw > 3.1415927f) {
+            yaw = 6.2831855f - yaw;
+        }
+        keep = fabsf(yaw) < turn && fabsf(camera->pitch - at[3]) < turn;
+    }
+    if (keep) {
+        drawn = 0; /* (the next frame draws it) */
+        return 1;
+    }
+    drawn = 1;
+    drawn_frame = frame_counter;
+    memcpy(at, camera->position, 3 * sizeof(f32));
+    at[3] = camera->pitch;
+    at[4] = camera->yaw;
+    return 0;
 }
 
 /* ---- The wave UVs on the GPU (P6-2, --native-wave-uvs) ------------------------------------------------

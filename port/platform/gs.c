@@ -1447,6 +1447,14 @@ int port_reflection_unseen(void) {
 #endif
 }
 
+int port_reflection_kept(void) {
+#ifdef KF4_HAVE_VITA_GS
+    return have_vita;
+#else
+    return 0;
+#endif
+}
+
 void port_gs_set_native_draw(int kinds) {
     port_options.native_draw = 0;
 #ifdef KF4_HAVE_VITA_GS

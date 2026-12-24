@@ -311,6 +311,10 @@ int port_native_clips(void);
    the others, and with KF4_REFLECTION_SOURCE=0 (=always: 1 on any host, for tests). Nothing but drawing is left out: the game's state and its log are the
    same either way. */
 int port_reflection_unseen(void);
+/* 1 if the renderer keeps the reflection's buffer from one frame to the next and draws its water by the camera it was
+   drawn with, so that the game may leave the mirrored world out of a frame altogether, its clear too
+   (NativeDraw_KeepReflection, game/native_draw/nd_water.c). The PS Vita's alone. */
+int port_reflection_kept(void);
 #define PORT_GS_REG_NATIVE_DRAW 0x7B
 #define PORT_ND_MAP 0x1          /* map records (P1; in work: Map_DrawRecords, Map_DrawLateRecords) */
 #define PORT_ND_OBJECTS 0x2      /* map objects (P2-1: Model_DrawPosedWithAlpha) */

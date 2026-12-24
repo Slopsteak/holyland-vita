@@ -1406,10 +1406,10 @@ index 7e713c82bf342d08c684c940eee9f846d35a9fce..c273360f77d9fd746c04ece28dbc0f63
  
  #endif
 diff --git a/src/game/gfx/packet_buffer.c b/src/game/gfx/packet_buffer.c
-index dcf2a52beaaf10c4a77004b85984e517627efa29..9c3d18e4bb971c4d95e727ef7fc7aecf2575e44e 100644
+index dcf2a52beaaf10c4a77004b85984e517627efa29..4ae27e3a2c89a172461060b34650bb50d390acd2 100644
 --- a/src/game/gfx/packet_buffer.c
 +++ b/src/game/gfx/packet_buffer.c
-@@ -3,26 +3,27 @@
+@@ -3,26 +3,29 @@
  #include "common.h"
  #include <eeregs.h>
  #include <libdma.h>
@@ -1417,6 +1417,8 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..9c3d18e4bb971c4d95e727ef7fc7aecf
  #include "gfx/gs.h"
  #include "gfx/packet.h"
 +#include <string.h>
++#include <stdlib.h> /* PC: getenv */
++#include "port/host.h" /* PC: PORT_FATAL */
 +#include "port/platform.h" /* [port] port_dmac_wait */
  
  /* sends a packet to VIF1 and waits for the transfer to end */
@@ -1441,16 +1443,76 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..9c3d18e4bb971c4d95e727ef7fc7aecf
  extern char packet_overflow_message[];   /* a line of 70 '!', printed when a packet overruns the buffer */
  extern u32 *gs_register_list;       /* the register list being built, NULL: none */
  extern int gs_register_count;       /* registers in it */
-@@ -47,7 +48,7 @@ static int gs_send_pending[2];       /* 0x447028 [0] set while the GS reads a bu
+@@ -47,8 +50,10 @@ static int gs_send_pending[2];       /* 0x447028 [0] set while the GS reads a bu
  static void *packet_buffer[2];        /* 0x447030 start of each buffer */
  static void *packet_next;             /* 0x447038 next free quadword */
  static int packet_overflowed;        /* 0x44703C the buffer overflowed: everything after goes to its start */
 -static int spare_area_addr;          /* 0x447040 the area past both buffers */
 +static sptr spare_area_addr;         /* 0x447040 the area past both buffers */
  static int spare_area_size;          /* 0x447044 its size */
++/* PC: how many quadwords from each buffer's start may hold something (Packet_ClearBuffer) */
++static int packet_dirty_quadwords[2];
  
  /* Lays out the largest packet buffers and uploads the VU1 microprograms. */
-@@ -93,7 +94,7 @@ void Packet_AppendToChain(u32 *packet, u32 *packet_end) {
+ void Packet_Init(void) {
+@@ -75,12 +80,55 @@ void func_001095D0(void) {
+ void func_001095D8(void) {
+ }
+ 
++/* PC: KF4_PACKET_CHECK=1, a test: after each clear, the whole buffer looked at. */
++static void Packet_CheckCleared(const u32 *buffer) {
++    static int wanted = -1;
++    int i;
++
++    if (wanted < 0) {
++        wanted = getenv("KF4_PACKET_CHECK") != NULL;
++    }
++    if (wanted) {
++        for (i = 0; i < packet_buffers_size / 2 / 4; i++) {
++            if (buffer[i] != 0) {
++                PORT_FATAL("packet buffer %d not clear at 0x%X", packet_fill_index, i * 4);
++            }
++        }
++    }
++}
++
++/* PC: the packet area has been written by something else than Packet_Alloc's callers (the menus keep their second
++   allocator there: MenuArena_Init): both buffers are cleared whole the next time. */
++void Packet_AreaTaken(void) {
++    packet_dirty_quadwords[0] = packet_dirty_quadwords[1] = packet_buffers_size / 32;
++}
++
++/* PC: notes what the buffer being filled holds by now, before another is. (Packets may take more than their buffer:
++   Packet_Alloc's limit is both buffers' size. Then, and once they overflowed, both are cleared whole.) */
++static void Packet_NoteUsed(void) {
++    if (packet_overflowed || packet_quadwords_used > packet_buffers_size / 32 - 64) {
++        Packet_AreaTaken();
++    } else if (packet_dirty_quadwords[packet_fill_index] < packet_quadwords_used + 64) { /* (and a little after it) */
++        packet_dirty_quadwords[packet_fill_index] = packet_quadwords_used + 64;
++    }
++}
++
++/* PC: the memset of the buffer being filled, of what its last use wrote. (The PS2 clears it whole, 1.25 MB every game
++   frame, of which a frame uses some 130 KB on a Vita: the rest emptied the second cache, so after it the game fetched
++   everything it touches from memory again.) */
++static void Packet_ClearBuffer(void) {
++    memset(packet_next, 0, packet_dirty_quadwords[packet_fill_index] * 16);
++    packet_dirty_quadwords[packet_fill_index] = 0;
++    Packet_CheckCleared(packet_next);
++}
++
+ /* Starts filling the other packet buffer: its chain is emptied and the buffer cleared. */
+ void Packet_SwapBuffers(void) {
++    Packet_NoteUsed(); /* PC */
+     packet_fill_index = packet_fill_index == 0;
+     packet_chain_head[packet_fill_index] = packet_chain_tail[packet_fill_index] = NULL;
+     packet_next = packet_buffer[packet_fill_index];
+-    memset(packet_next, 0, packet_buffers_size / 2);
++    Packet_ClearBuffer(); /* PC */
+     packet_quadwords_used = 0;
+     packet_overflowed = 0;
+ }
+@@ -93,7 +141,7 @@ void Packet_AppendToChain(u32 *packet, u32 *packet_end) {
      packet_head = &packet_chain_head[packet_fill_index];
      packet_tail = &packet_chain_tail[packet_fill_index];
      if (packet_overflowed == 0) {
@@ -1459,7 +1521,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..9c3d18e4bb971c4d95e727ef7fc7aecf
              puts(packet_overflow_message);
              while (1) {
              }
-@@ -101,7 +102,7 @@ void Packet_AppendToChain(u32 *packet, u32 *packet_end) {
+@@ -101,7 +149,7 @@ void Packet_AppendToChain(u32 *packet, u32 *packet_end) {
              if (*packet_head != 0) {
                  DmaTag *tail_tag = *packet_tail;
                  tail_tag->id_and_qwc = 0x20000000;
@@ -1468,7 +1530,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..9c3d18e4bb971c4d95e727ef7fc7aecf
                  tail_tag->unk0C = tail_tag->unk08 = 0;
              } else {
                  *packet_head = packet;
-@@ -122,7 +123,7 @@ void Packet_SendChain(void) {
+@@ -122,7 +170,7 @@ void Packet_SendChain(void) {
          if (packet_overflowed == 0) {
              gs_send_pending[0] = 1;
              Packet_BeginGsRegisters();
@@ -1477,7 +1539,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..9c3d18e4bb971c4d95e727ef7fc7aecf
              Packet_EndGsRegisters();
              end_tag = packet_chain_tail[packet_fill_index];
              end_tag->id_and_qwc = 0x70000000;
-@@ -136,8 +137,14 @@ void Packet_SendChain(void) {
+@@ -136,8 +184,14 @@ void Packet_SendChain(void) {
              FlushCache(0);
              *D1_QWC = 0;
              *D1_MADR = 0;
@@ -1493,7 +1555,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..9c3d18e4bb971c4d95e727ef7fc7aecf
          }
      }
  }
-@@ -146,9 +153,11 @@ void Packet_SendChain(void) {
+@@ -146,9 +200,11 @@ void Packet_SendChain(void) {
  void Packet_WaitForSend(void) {
      if (gs_send_pending[0] != 0) {
          gs_send_pending[0] = 0;
@@ -1505,7 +1567,7 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..9c3d18e4bb971c4d95e727ef7fc7aecf
          do {
          } while ((*GS_CSR & 2) == 0);
      }
-@@ -157,7 +166,7 @@ void Packet_WaitForSend(void) {
+@@ -157,7 +213,7 @@ void Packet_WaitForSend(void) {
  /* Lays out the packet buffers in the packet area for the given size (0 = largest). */
  void Packet_LayOutBuffers(int size_index) {
      u32 size;
@@ -1514,7 +1576,15 @@ index dcf2a52beaaf10c4a77004b85984e517627efa29..9c3d18e4bb971c4d95e727ef7fc7aecf
      int half;
  
      packet_fill_index = 0;
-@@ -218,8 +227,8 @@ u32 *Packet_Alloc(int quadwords) {
+@@ -191,6 +247,7 @@ void Packet_LayOutBuffers(int size_index) {
+     packet_quadwords_used = 0;
+     packet_next = packet_buffer[0];
+     packet_overflowed = 0;
++    packet_dirty_quadwords[0] = packet_dirty_quadwords[1] = 0; /* PC */
+     if (size_index == 0) {
+         spare_area_addr = 0;
+         spare_area_size = 0;
+@@ -218,8 +275,8 @@ u32 *Packet_Alloc(int quadwords) {
  }
  
  /* Returns the spare area's address and size. */

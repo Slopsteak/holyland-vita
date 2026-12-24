@@ -5686,8 +5686,11 @@ private:
         if (wmt == 0 || wmt == 3 || rows == 0 || rows > th) {
             rows = th;
         }
-        // (what is read of TEX0: all but TCC, TFX and CLD; of TEX1 the filters)
-        uint64_t key = mix(mix(mix(mix(mix(tex0 & ~(uint64_t(7) << 34 | uint64_t(7) << 61), tex1 & 0x1E0), clamp), texa),
+        // (what is read of TEX0: all but TCC, TFX and CLD; of TEX1 the filters, four bits put where those three were, and
+        // the two hashed before CLAMP is put in: laid over TBP's own bits, a texture and the one 256 blocks from it that
+        // is filtered with mipmaps were one)
+        const uint64_t filters = (tex1 & 0xE0) << 56 | (tex1 & 0x100) << 26;
+        uint64_t key = mix(mix(mix(mix(mix(0, (tex0 & ~(uint64_t(7) << 34 | uint64_t(7) << 61)) | filters), clamp), texa),
                                uint64_t(cols) << 16 | rows),
                            indexed_psm(psm) ? clut_id_ : 0);
         Bound *found = bound_recent_.find(key);

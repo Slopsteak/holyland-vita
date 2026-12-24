@@ -1392,6 +1392,15 @@ int watch_thread(SceSize, void *) {
     return 0;
 }
 
+// The pictures between's pace by the threads' own times (docs/port/VITA.md, "Rests by the threads' own times"): rests that
+// begin when there is no room for the pictures and end when there is, and a size too big for the chip left at once.
+// KF4_VITA_BETWEEN_ROOM=0: the rests by the clock alone and the sizes once a second, as it was (KF4_VITA_BETWEEN_OLD=1 too)
+bool pace_by_room() {
+    static const bool on = !getenv("KF4_VITA_BETWEEN_OLD") &&
+                           (!getenv("KF4_VITA_BETWEEN_ROOM") || atoi(getenv("KF4_VITA_BETWEEN_ROOM")) != 0);
+    return on;
+}
+
 // Dynamic resolution (docs/port/VITA.md, "Dynamic resolution"): the size the frames' worlds are drawn at, chosen from
 // how many pictures the chip was late with in each second (with pictures between: --frame-rate 60), by the display's
 // thread, and read by the renderer as each frame begins. KF4_VITA_DYNRES=0: always the whole size; KF4_VITA_SIZE=0, 1 or 2: always that size (SIZES), a test.
@@ -1401,13 +1410,20 @@ std::atomic<uint64_t> dynres_steps_down{0}, dynres_steps_up{0}, dynres_pictures[
 struct DynRes {
     int pictures = 0, late = 0, resting = 0, windows_calm = 0, windows_since_up = -1;
     int hold = 5; // (calm seconds before a bigger size is tried; twice as long after each try that was too much)
+    int settle = 0; // (pictures of the size before still to come: not counted)
 
     // A picture about to go on the screen, all of it drawn or being drawn (it is queued once its last scene is ended):
     // how long the chip still took, from the picture before's turn on the screen. Late when that left it under 4 ms of
     // its vblank, or of its two while the pictures between rest: the chip, and nothing else, is what holds it back.
     void seen(uint64_t waited_us, int vblanks) {
         static const bool on = !getenv("KF4_VITA_SIZE") && (!getenv("KF4_VITA_DYNRES") || atoi(getenv("KF4_VITA_DYNRES")) != 0);
+        static const bool at_once = pace_by_room();
         const bool late_now = waited_us + 4000 > uint64_t(16683 * vblanks);
+        if (settle > 0) {
+            settle--;
+            dynres_late_total.fetch_add(late_now, std::memory_order_relaxed);
+            return;
+        }
         late += late_now;
         dynres_late_total.fetch_add(late_now, std::memory_order_relaxed);
         if (!on) {
@@ -1415,10 +1431,12 @@ struct DynRes {
             return;
         }
         resting += vblanks > 1;
-        if (++pictures < 60) {
+        int want = dynres_want.load(std::memory_order_relaxed);
+        // (the third late picture says what the second's end would: a size up that was too much held every second frame
+        // for 59 ms until then, and the second it took had the pictures between rest for two more)
+        if (++pictures < 60 && !(at_once && late >= 3 && want < NSIZES - 1)) {
             return;
         }
-        int want = dynres_want.load(std::memory_order_relaxed);
         dynres_busy_permille.store(uint64_t(late), std::memory_order_relaxed);
         if (windows_since_up >= 0) {
             windows_since_up++;
@@ -1431,6 +1449,7 @@ struct DynRes {
             }
             windows_since_up = -1;
             windows_calm = 0;
+            settle = at_once ? 8 : 0;
         } else if (late == 0 && resting < pictures / 2 && want > 0 && ++windows_calm >= hold) {
             want--; // (tried while the pictures between are drawn: then the chip has a vblank for each)
             dynres_steps_up.fetch_add(1, std::memory_order_relaxed);
@@ -2493,6 +2512,7 @@ public:
         }
         int slot = screen_of(fbp, true);
         uint64_t t0 = now_us();
+        pace_waited_ = waited_all_; // (this vblank's own waits are in the DMA thread's time only once it is over)
         flush_prims();
         if (open_ != slot && has_held(slot)) { // (a frame of nothing but kept batches)
             if (open_ >= 0) {
@@ -6988,8 +7008,14 @@ private:
     // game under its speed for long; then they are tried again, and a try that is slow again at once rests twice as
     // long, up to 8 seconds. Once is not enough, and a vblank of over 100 ms counts as one of the PS2's: a map's
     // load or a mesh first seen is not the game running slow. (Not in a run that is not paced: --fast.)
-    void between_pace() {
+    // By the threads' own times (pace_by_room) that rest is only for what those do not show, the chip's lateness, and
+    // only if the last frames were slow too; it and the others then last until there is room (pace_frame).
+    void between_pace(bool shown) {
         const uint64_t now = now_us();
+        const bool by_room = pace_by_room() && !port_options.fast;
+        if (by_room) {
+            pace_frame(now, shown);
+        }
         if (pace_last_) {
             pace_sum_ += now - pace_last_ > 100000 ? 16683 : now - pace_last_;
         }
@@ -6999,7 +7025,7 @@ private:
         }
         if (!port_options.fast) {
             const bool slow_now = pace_sum_ > uint64_t(60.0 * 16683.4 * 1.025);
-            const bool slow = slow_now && pace_was_slow_;
+            const bool slow = slow_now && pace_was_slow_ && (!by_room || pace_slow());
             const bool active = between_active();
             pace_was_slow_ = slow_now;
             static const int log = getenv("KF4_VITA_BETWEEN_LOG") ? atoi(getenv("KF4_VITA_BETWEEN_LOG")) : 0;
@@ -7008,7 +7034,11 @@ private:
                         double(pace_sum_) / 1000.0, active ? "on" : "resting");
             }
             pace_was_active_ = active;
-            if (slow && active) {
+            if (slow && by_room) {
+                if (active) {
+                    between_rest(120);
+                }
+            } else if (slow && active) {
                 slow_until_ = vblanks_ + slow_rest_;
                 slow_rest_ = std::min<uint64_t>(slow_rest_ * 2, between_old() ? 1800 : 480);
                 slow_tried_ = 0;
@@ -7016,11 +7046,120 @@ private:
             } else if (slow) {
                 slow_until_ = std::max(slow_until_, vblanks_ + 120); // (without them: no use trying yet)
             } else if (active && ++slow_tried_ >= 3) {
-                slow_rest_ = between_old() ? 300 : 120; // (three seconds at speed with them)
+                slow_rest_ = between_old() ? 300 : by_room ? 30 : 120; // (three seconds at speed with them)
             }
         }
         pace_sum_ = 0;
         pace_count_ = 0;
+    }
+
+    // A game frame's times, taken as it is shown: the DMA thread's work with a picture between (its waits left out; what the
+    // picture took, or would, by its share of the last ones' frames, and a third of that for the draws kept) and the
+    // game's thread's. A rest ends when the last twelve frames had room for the pictures: 30 vblanks at least, twice as
+    // many after each that comes again within three seconds, up to 8 seconds: a place at the edge of it stays at 30.
+    void pace_frame(uint64_t now, bool shown) {
+        if (port_frame_interp()) {
+            port_hud = 1; // (the threads' times are counted while it is set)
+        }
+        pace_vblanks_since_++;
+        if (shown) {
+            const uint32_t dma_at = port_hud_dma_work_us, idle_at = port_hud_game_idle_us;
+            const uint32_t us = uint32_t(now - pace_from_), idle = idle_at - pace_idle_;
+            const uint32_t all = dma_at - pace_dma_, waited = pace_waited_ - pace_waited_from_;
+            const uint32_t dma = all > waited ? all - waited : 0;
+            // (not a load's, nor the first after the counting began)
+            if (pace_vblanks_since_ <= 4 && dma < 500000 && idle < us + 100000) {
+                const float work = dma > between_us_ ? float(dma - between_us_) : 0.0f;
+                if (between_us_ && work > 0.0f) {
+                    between_share_ += (std::min(float(between_us_) / work, 0.5f) - between_share_) / 16.0f;
+                }
+                pace_frames_[pace_frame_++ % PACE_FRAMES] = {uint32_t(work * (1.0f + between_share_ * (tape_live_ ? 1.0f : 1.35f))),
+                                                            us > idle ? us - idle : 0, us, pace_vblanks_since_};
+            }
+            pace_from_ = now;
+            pace_dma_ = dma_at;
+            pace_idle_ = idle_at;
+            pace_waited_from_ = pace_waited_;
+            pace_vblanks_since_ = 0;
+            between_us_ = 0;
+        }
+        if (slow_until_ == REST_OPEN) {
+            if (vblanks_ >= rest_least_ && between_room(985)) {
+                slow_until_ = vblanks_ + 8; // (the frames held for their turn are let go meanwhile: flips_held)
+                rest_ends_ = true;
+            }
+        } else if (rest_ends_ && vblanks_ >= slow_until_) {
+            rest_ends_ = false;
+            between_let_go(__atomic_load_n(&port_vita_late_us, __ATOMIC_RELAXED));
+            pace_log("made again");
+        }
+    }
+
+    // Whether the last frames' work, a picture between with each, took no more of their time than this (in thousandths).
+    // The longest is left out: a texture first seen, a file's reading.
+    bool between_room(uint32_t permille) const {
+        if (pace_frame_ < PACE_FRAMES) {
+            return false;
+        }
+        const PaceFrame *longest = &pace_frames_[0];
+        uint64_t dma = 0, game = 0, vblanks = 0;
+        for (const PaceFrame &f : pace_frames_) {
+            dma += f.dma;
+            game += f.game;
+            vblanks += f.vblanks;
+            if (uint64_t(f.dma) * longest->vblanks > uint64_t(longest->dma) * f.vblanks) {
+                longest = &f;
+            }
+        }
+        const uint64_t most = (vblanks - longest->vblanks) * 16683 * permille / 1000;
+        return dma - longest->dma <= most && game - longest->game <= most;
+    }
+
+    // Whether the last frames took over 2.5% longer than their vblanks
+    bool pace_slow() const {
+        uint64_t us = 0, vblanks = 0;
+        for (const PaceFrame &f : pace_frames_) {
+            us += std::min(f.us, f.vblanks * 100000);
+            vblanks += f.vblanks;
+        }
+        return us * 1000 > vblanks * 16683 * 1025;
+    }
+
+    // No pictures between from here on, for as many vblanks at least, and then until there is room for them
+    void between_rest(uint64_t least) {
+        least = std::max(least, slow_rest_);
+        rest_least_ = vblanks_ + least;
+        slow_rest_ = std::min<uint64_t>(least * 2, 480);
+        slow_until_ = REST_OPEN;
+        rest_ends_ = false;
+        slow_tried_ = 0;
+        late_score_ = 0;
+        counts_.between_slow_windows++;
+        pace_log("rest");
+    }
+
+    // The game lets go of its lateness, as it does of what it waited for the screen (port/platform/kernel.c): the time it is
+    // from has passed, and made up it would be a second or more with no picture between
+    static void between_let_go(int late_us) {
+        if (late_us > 0) {
+            __atomic_fetch_add(&port_vita_screen_waited_us, uint32_t(late_us), __ATOMIC_RELAXED);
+        }
+    }
+
+    // (KF4_VITA_BETWEEN_LOG: each rest's beginning and end, with the last frames' times)
+    void pace_log(const char *what) const {
+        static const bool log = getenv("KF4_VITA_BETWEEN_LOG") != nullptr;
+        if (!log) {
+            return;
+        }
+        double dma = 0, game = 0, us = 0, vblanks = 0;
+        for (const PaceFrame &f : pace_frames_) {
+            dma += f.dma, game += f.game, us += f.us, vblanks += f.vblanks;
+        }
+        vblanks = std::max(vblanks, 1.0) * 1000.0;
+        fprintf(stderr, "[vita gs] vblank %llu: pictures between %s; the last frames, ms a vblank: %.1f, the DMA thread with "
+                        "pictures between %.1f, the game %.1f; late by %.1f ms\n",
+                (unsigned long long)vblanks_, what, us / vblanks, dma / vblanks, game / vblanks, double(port_vita_late_us) / 1000.0);
     }
 
     // Whether pictures between are being made: not in the rests the game's pace (between_pace) and the screen's
@@ -7046,7 +7185,7 @@ private:
     // its next frame since. Then, at the first vblank after a frame's chain (the frame is whole, in the buffer the
     // game does not show yet), the picture between the frame on the screen and that one is drawn.
     void between_vsync(int slot, bool flipped) {
-        between_pace();
+        between_pace(flipped || rec_early_);
         if (between_ready_ >= 0) {
             if (!flipped) {
                 show(between_[between_ready_]);
@@ -7090,9 +7229,22 @@ private:
         // frame or two later. (In the rooms too full for both the game ran at 70% of its speed with half the pictures
         // between: now it keeps its speed, at fewer pictures.) KF4_VITA_BETWEEN_LATE=0: as it was
         static const int late_most = getenv("KF4_VITA_BETWEEN_LATE") ? atoi(getenv("KF4_VITA_BETWEEN_LATE")) : 4000;
-        if (late_most && !always && !port_options.fast && __atomic_load_n(&port_vita_late_us, __ATOMIC_RELAXED) > late_most) {
-            counts_.between_hurried++;
-            return;
+        // Late from before, with room for the picture now (up to the 2.5% over that is not slow): the lateness is let go
+        // and the picture drawn. With no room, five frames without one in a row, or more than one in five for a while, are
+        // a rest: the draws kept for pictures not drawn take up to 2 ms of each frame, which can hold a place under its
+        // speed by themselves, and one picture left out here and there is seen as shaking. (pace_by_room)
+        const int late_us = __atomic_load_n(&port_vita_late_us, __ATOMIC_RELAXED);
+        if (late_most && !always && !port_options.fast && late_us > late_most) {
+            if (!pace_by_room() || !port_vita_lets_go() || !between_room(1025)) {
+                counts_.between_hurried++;
+                if (pace_by_room() && (late_score_ += 4) >= 20) {
+                    between_rest(0);
+                }
+                return;
+            }
+            between_let_go(late_us);
+        } else if (late_score_ > 0) {
+            late_score_--;
         }
         if (display_queued.load() - (flipped ? 1 : 0) >= 2 && !always) {
             counts_.between_behind++;
@@ -7209,7 +7361,8 @@ private:
         flow.note("picture between drawn", sc.phys);
         counts_.between_drawn++;
         counts_.between_words += tape_.size();
-        counts_.us_between += now_us() - t0;
+        between_us_ = uint32_t(now_us() - t0);
+        counts_.us_between += between_us_;
     }
 
     // ---- The GIF's primitives -------------------------------------------------------------------------
@@ -10184,6 +10337,7 @@ private:
     bool leaving_ = false; // (show_swapped)
     void screen_waited(uint64_t us) {
         waited_us_ += uint32_t(us);
+        waited_all_ += uint32_t(us);
         __atomic_fetch_add(&port_vita_screen_waited_us, uint32_t(us), __ATOMIC_RELAXED);
     }
     uint32_t waited_us_ = 0; // (this thread's waits for the chip and the screen: the performance recording)
@@ -10206,7 +10360,21 @@ private:
     int between_ready_ = -1;          // the picture (between_'s index) drawn at the last vblank, to be shown at this one
     int between_last_ = 0;
     uint64_t between_frames_ = 0, between_off_until_ = 0, between_behind_from_ = 0; // (in moving frames)
-    uint64_t pace_last_ = 0, pace_sum_ = 0, slow_until_ = 0, slow_rest_ = 120;
+    uint64_t pace_last_ = 0, pace_sum_ = 0, slow_until_ = 0, slow_rest_ = pace_by_room() ? 30 : 120;
+    // (the pace by the threads' own times: pace_frame)
+    struct PaceFrame {
+        uint32_t dma, game, us, vblanks; // the work, a picture between with it; the game's thread's; how long it was
+    };
+    static constexpr uint32_t PACE_FRAMES = 12;
+    static constexpr uint64_t REST_OPEN = ~uint64_t(0) >> 1; // (slow_until_: until there is room)
+    PaceFrame pace_frames_[PACE_FRAMES] = {};
+    uint32_t pace_frame_ = 0, pace_vblanks_since_ = 0, pace_dma_ = 0, pace_idle_ = 0;
+    uint64_t pace_from_ = 0, rest_least_ = 0;
+    uint32_t waited_all_ = 0, pace_waited_ = 0, pace_waited_from_ = 0; // (as waited_us_, never begun again)
+    uint32_t between_us_ = 0; // the last picture between's time on this thread; 0: none since the last frame shown
+    float between_share_ = 0.09f; // ... as a part of its frame's (0.09: the mean of the recordings)
+    int late_score_ = 0;
+    bool rest_ends_ = false;
     uint32_t slow_tried_ = 0;
     bool pace_was_active_ = true, pace_was_slow_ = false;
     bool tape_live_ = false;          // the frame's draws are kept (said at its first scene)

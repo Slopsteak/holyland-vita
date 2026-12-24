@@ -1029,7 +1029,8 @@ is 0 there, so the game's thread and VIF1 work as at 30).
   those in 64 frames and none are made for 240 vblanks. When 60 vblanks take over 2.5% longer than the PS2's twice in
   a row, none are made for 300 vblanks, then 600 and so on up to 1800 if the next try is slow at once
   (`between_pace`). While none are made nothing is kept either. So a heavy place plays at 30 as it would without the
-  option, after about two seconds in which the option cost it speed.
+  option, after about two seconds in which the option cost it speed. (Since 2026-12-23 the rests go by the threads' own
+  times: "Rests by the threads' own times".)
 
 Two things found on the way cost the chip more than the picture's triangles, and the first is now gone at 30 too:
 
@@ -1387,6 +1388,59 @@ playing one session again and again:
 `KF4_VITA_FLOW=FROM,TO` writes a timeline of the buffers between two of the game's vblanks into the log: each one drawn, queued,
 on the screen, waited for.
 
+### Rests by the threads' own times (2026-12-23)
+
+Two recordings had stretches of 30 to 45 pictures a second with time to spare on both threads. A second there is not one
+thing, and four were told apart:
+
+- **A size too big, for a second.** 186 s session, 20 s in, map 0: the dynamic resolution tried the whole size as the
+  view filled up. The chip was late with every second picture, the DMA thread waited 20 ms for it in every second frame (59 ms,
+  24 ms, 59 ms), and it took the second's end to go back. The wait had by then made two slow seconds, so a rest of two more
+  came 0.7 s after the load had gone (DMA thread 18 to 20 ms of 33.4 all through it).
+- **A rest longer than what it was for.** 89 s walk, 58 to 60 s, map 14: the DMA thread at 34.5 ms, too much. It rested at
+  59.8 s, had 20 ms at 60.5 s, and rested on until 61.8 s.
+- **Late from before.** The same walk at 8 to 12.5 s, 34 to 39 s and 45 to 50 s: a real overload (34 to 39 ms), then
+  30 to 32 ms and no picture between for another second or more, the last of it not resting, until the game had made up what
+  it was late by.
+  Meanwhile the draws were kept for pictures that were not drawn (0.7 ms a frame, up to 2: at 59.8 s the frame went from 34.5 to
+  32.5 ms as the rest began), and the frames were not held for their turn.
+- **Nothing moves.** 140 to 144 s in map 96 and 185 s on in map 0 of the first, 84.5 s on in the second: the player stands
+  still or is in a menu. No camera moves, so there is no picture between to make. 30 is right there.
+
+Now (`pace_frame`, `between_room`, the late rule in `between_vsync`; `KF4_VITA_BETWEEN_ROOM=0`: all of it as it was):
+
+- **Room.** Of the last twelve game frames, less the longest, the DMA thread's work (its waits left out) with a picture
+  between added, and the game's thread's. What a picture takes is measured as they are drawn, as a part of its frame's work. The
+  threads' times are the performance recording's; they are now counted whenever the frame rate is 60.
+- **A rest begins** after five frames in a row late with no room (or more than one in five for a while), not after two slow
+  seconds. The two slow seconds still rest them where the threads' times do not say why, but only if the last twelve frames
+  were slow too.
+- **A rest ends** when there is room, with 1.5% to spare: half a second at the soonest, twice as long each time it comes again
+  within three seconds, up to 8 s.
+- **Late with room** (up to the 2.5% over that does not count as slow): the lateness is let go, as what was waited for the screen
+  is, and the picture drawn. The game's clock is then behind by that much for good, where before it ran fast to catch up.
+- **Sizes**: the third late picture in a second makes the world smaller at once; the next 8 pictures are not counted.
+
+**Not measured on a Vita yet.** The code of the rule, compiled for a computer, was run over the frames of 19 recordings (57
+minutes). It takes each frame's work from the recording, less what keeping the draws (1.8 us a draw) and the picture (6 us a
+draw) took, both read from the recordings' own changes; a frame lasts as long as its slower thread; the chip's waits are the
+recording's, but for a size too big being left at once. The old rule run so gives 0.2 pictures a second more than the
+recordings on average, 0.9 at most. (Six recordings more, of 2026-12-19's earlier builds and of a test, are left out: the old
+rule run over them does not give what was recorded.)
+
+| 19 recordings | recorded | the old rule, computed | the new, computed |
+| --- | --- | --- | --- |
+| pictures a second while moving | 56.0 | 56.2 | 56.6 |
+| a picture left out or back again | 2720 | 1921 | 415 |
+| stretches at 60 under a second long | 121 | 109 | 17 |
+| the game's speed | 99.4% | 99.5% | 99.2% |
+| 186 s session, 20 to 25 s | 45.0 | 44.7 | 59.0 |
+| 89 s walk, 45 to 50 s | 32.5 | 32.7 | 37.2 |
+| 89 s walk, 60 to 65 s | 49.0 | 49.0 | 56.7 |
+
+The mean hardly moves: most of what is under 60 is work that does not fit, and only less work changes that. What changes is
+how often the rate does. `KF4_VITA_BETWEEN_LOG=N` writes each rest's beginning and end with the threads' times into the log.
+
 ### Dots and stripes in the walls, and pictures between at 16:9 (2026-12-14)
 
 - **Two layers of the same triangles.** Some surfaces of the maps are two layers: the second is the same triangles with
@@ -1581,7 +1635,7 @@ Killzone: Mercenary and WipEout 2048 did, and the HUD, the menus and the text st
   it at map 9 2.8 ms against 3.8) and neither reads nor writes the world's depth (10 MB each way with 4x).
 - **The choice** (`DynRes`, on the display's thread): a picture is late when the chip still drew it to within 4 ms of
   the vblank it was due at (it is queued once all of it is sent, so only the chip holds it). Three late in a second: a
-  size smaller. A second with none, for 5 seconds while the pictures between are drawn: a size bigger tried, and if
+  size smaller, at the third (at the second's end until 2026-12-23). A second with none, for 5 seconds while the pictures between are drawn: a size bigger tried, and if
   that is late again at once, the next try waits twice as long (up to a minute).
 - Map 9 at 720x408: the chip's time for a frame 13.0 ms against 15.5 at the whole size (the world 10.2, the rest 2.8,
   of which 0.5 the scaling up). With the pictures between always drawn (`KF4_VITA_BETWEEN_ALWAYS=1`), map 0's pictures
@@ -1857,7 +1911,8 @@ given.
 
 **The game's speed before the pictures between** (`between_vsync`): no picture between is drawn while the game is more than
 4 ms late by its clock (`port_vita_late_us`). Before, the rests (above) came only after two seconds of it: in the fullest
-rooms the game ran at 60 to 80% of its speed with two thirds of the pictures. `KF4_VITA_BETWEEN_LATE=0`: as it was.
+rooms the game ran at 60 to 80% of its speed with two thirds of the pictures. `KF4_VITA_BETWEEN_LATE=0`: as it was. (Since
+2026-12-23 only where the threads have no room for it: "Rests by the threads' own times".)
 
 `KF4_VITA_STAGES_SLOW=MS`, with `KF4_VITA_STAGES`, writes what each vblank longer than that was made of.
 
@@ -1904,7 +1959,7 @@ stretches of up to 20 s were one line.)
 | map, x, z, heading | where the player was |
 | vblank | the game's vblanks so far (a session's: from its start); 60 a second is full speed |
 | waited_ms | of dma_ms, waiting for the screen's buffers or the chip, not work |
-| rest | why no pictures between are made: 1 the game was slow, 2 the screen was behind |
+| rest | why no pictures between are made: 1 no room on the threads, or the game was slow; 2 the screen was behind |
 | stayed | the most vblanks any one picture of the line stayed on the screen: 1 at 60 pictures a second, 2 at 30, 3 and more a hitch that can be seen |
 | flips | the pictures put on the screen in the line |
 

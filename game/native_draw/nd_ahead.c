@@ -782,6 +782,9 @@ void NativeDraw_FrameBegins(void) {
 void NativeDraw_FrameWhole(void) {
     u32 camera;
     int budget;
+#ifdef __vita__
+    u32 from;
+#endif
 
     if (!port_native_draw(PORT_ND_ALL)) { /* (no frame of the renderer's is begun then: nothing would ever clear it) */
         next.asked = 0;
@@ -800,10 +803,19 @@ void NativeDraw_FrameWhole(void) {
     }
     until = port_profile_now_ns() + (u64)budget * 1000;
     rd_making_ahead = 1;
+#ifdef __vita__
+    from = port_hud_us();
+#endif
     make_ahead(camera);
     next_map_made();
     rd_making_ahead = 0;
 #ifdef __vita__
+    /* (time the frame had left, which this gives up as soon as the frame needs it: not the game's work to whoever asks
+       whether there is room for the pictures between, vita_gs.cpp's between_room. Beside a passage, the map behind it
+       being made ready for seconds, there was none) */
+    if (port_hud) {
+        port_hud_game_idle_us += port_hud_us() - from;
+    }
     vita_gs_flow_note("    ... and what is made ahead is named", (int)waiting());
 #endif
 }

@@ -1298,6 +1298,25 @@ C heap is nearly full; the log then says so.
 `KF4_VITA_LET_GO=MB`: with so much used, for 20; 0: never, as before. `KF4_VITA_LET_GO_LOG=1`: a line each time. Checked with
 1 MB, which has something let go every three seconds: the walk's 22 pictures the same to the last bit as with 0.
 
+### Back at 60 sooner, and the size down at once (2026-12-24)
+
+What the survey still found under 60 were mostly rules that waited too long, in places like the passage of map 43:
+
+- **A rest of the pictures between** that came soon after another lasted for 120 vblanks and more, whatever was seen: two
+  seconds at 30 facing a wall, with a third of the time left. With a seventh left it ends after 24 now
+  (`KF4_VITA_REST_SOON=0`: not). Two views of map 43 and one of 36 went from 30 pictures a second to 51 to 57.
+- **What is made ahead** on the game's thread counted as the game's work, though it gives way to anything: beside a passage
+  the map behind it is made ready for seconds, and there was "no room" for the pictures. It counts as time left over.
+- **The size** went down one step for each three late pictures, and then waited for eight more. A heavy view come upon at the
+  whole size had a dozen frames of 65 to 75 ms. A picture that took the chip more than its vblank counts as two late ones, and
+  one that took half as long again is enough alone, for the smallest size (`KF4_VITA_SIZE_FAST=0`: as before). In the 186 s
+  session 72% of the pictures have the world at its full size, 25% the middle one.
+
+Not everything there is at 60: some views of maps 36 and 43 are at 40 to 50, a dozen creatures moving and running into each
+other, 24 ms of the game's thread with nothing drawn. Tried for it: the matrices' product and the copies to the EE's vector
+registers by the float unit's own loads and stores (`Matrix_Multiply`, the longest of its functions). 1.12 ms a vblank
+before, 1.17 after: taken out again.
+
 ### Frames held from the first still one (2026-12-24)
 
 While no camera moves there are no pictures between, and a frame is held on the screen for its two vblanks (`FlipPace`). That

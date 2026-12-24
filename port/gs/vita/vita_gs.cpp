@@ -1501,7 +1501,12 @@ struct DynRes {
             dynres_late_total.fetch_add(late_now, std::memory_order_relaxed);
             return;
         }
-        late += late_now;
+        // (one that took the chip more than its whole time counts as two; one that took half as long again is enough alone,
+        // and for the smallest size: a heavy view come upon at the whole size had a dozen frames of 65 to 75 ms, the size
+        // going down a step for each three late. KF4_VITA_SIZE_FAST=0: as it was)
+        static const bool fast = at_once && (!getenv("KF4_VITA_SIZE_FAST") || atoi(getenv("KF4_VITA_SIZE_FAST")) != 0);
+        const bool far_too_much = fast && waited_us * 2 > uint64_t(16683 * vblanks) * 3;
+        late += far_too_much ? 3 : fast && waited_us > uint64_t(16683 * vblanks) ? 2 : late_now;
         dynres_late_total.fetch_add(late_now, std::memory_order_relaxed);
         if (!on) {
             late = 0;
@@ -1519,7 +1524,7 @@ struct DynRes {
             windows_since_up++;
         }
         if (late >= 3 && want < NSIZES - 1) {
-            want++;
+            want = far_too_much ? NSIZES - 1 : want + 1;
             dynres_steps_down.fetch_add(1, std::memory_order_relaxed);
             if (windows_since_up >= 0 && windows_since_up <= 2) {
                 hold = std::min(hold * 2, 60); // (the size up just tried was too much)
@@ -7395,7 +7400,10 @@ private:
             between_us_ = 0;
         }
         if (slow_until_ == REST_OPEN) {
-            if (vblanks_ >= rest_least_ && between_room(985)) {
+            // (the least time grows with each rest soon after another, up to eight seconds, for a place that is just too
+            // much: looked away from, with a seventh of the time left, there is nothing to wait for)
+            static const bool soon = !getenv("KF4_VITA_REST_SOON") || atoi(getenv("KF4_VITA_REST_SOON")) != 0;
+            if ((vblanks_ >= rest_least_ && between_room(985)) || (soon && vblanks_ >= rest_began_ + 24 && between_room(850))) {
                 slow_until_ = vblanks_ + 8; // (the frames held for their turn are let go meanwhile: flips_held)
                 rest_ends_ = true;
             }
@@ -7440,6 +7448,7 @@ private:
     void between_rest(uint64_t least) {
         least = std::max(least, slow_rest_);
         rest_least_ = vblanks_ + least;
+        rest_began_ = vblanks_;
         slow_rest_ = std::min<uint64_t>(least * 2, 480);
         slow_until_ = REST_OPEN;
         rest_ends_ = false;
@@ -11071,7 +11080,7 @@ private:
     static constexpr uint64_t REST_OPEN = ~uint64_t(0) >> 1; // (slow_until_: until there is room)
     PaceFrame pace_frames_[PACE_FRAMES] = {};
     uint32_t pace_frame_ = 0, pace_vblanks_since_ = 0, pace_dma_ = 0, pace_idle_ = 0;
-    uint64_t pace_from_ = 0, rest_least_ = 0;
+    uint64_t pace_from_ = 0, rest_least_ = 0, rest_began_ = 0;
     uint32_t waited_all_ = 0, pace_waited_ = 0, pace_waited_from_ = 0; // (as waited_us_, never begun again)
     uint32_t between_us_ = 0; // the last picture between's time on this thread; 0: none since the last frame shown
     float between_share_ = 0.09f; // ... as a part of its frame's (0.09: the mean of the recordings)

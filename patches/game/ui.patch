@@ -6401,7 +6401,7 @@ index 2d93d8ffe6c19858a638f7e6f0beb307be469ea1..f48acf85cb9be806604f186fda5f12c7
  
  /* Whether the player has any item other than the keys and the "none" items (the main menu's item screen). */
 diff --git a/src/game/ui/trade.c b/src/game/ui/trade.c
-index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..f9a43da9ea0a067fe725f54c899c5588527bb7ff 100644
+index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..71dcf42b065f36a471308d732668d183476820c7 100644
 --- a/src/game/ui/trade.c
 +++ b/src/game/ui/trade.c
 @@ -17,6 +17,12 @@
@@ -6576,6 +6576,15 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..f9a43da9ea0a067fe725f54c899c5588
      }
      sceGsSyncPath(0, 0);
      while (sceGsSyncV(0) != 0) {
+@@ -611,7 +622,7 @@ void Trade_Run(s32 value) {
+     MenuHeap_FreeToMark();
+     trade_run_step = 0;
+     sceGsSyncPath(0, 0);
+-    sceGsSyncV(0);
++    /* PORT: no sceGsSyncV more, as in Menu_Run: the frame shown next then comes two vblanks sooner */
+ }
+ 
+ /* Copies the shown frame buffer into a work buffer and draws that back into both frame buffers, then steps the screen counter. */
 @@ -628,7 +639,7 @@ static s32 Trade_CopyFrameToTexture(void) {
      packet[1] = 0x100B4000; // match: the tag word packet[0] is written last
      packet[2] = 0xE;
@@ -7126,6 +7135,15 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..f9a43da9ea0a067fe725f54c899c5588
      }
      sceGsSyncPath(0, 0);
      while (sceGsSyncV(0) != 0) {
+@@ -2895,7 +2964,7 @@ void Smith_Run(void) {
+     MenuHeap_FreeToMark();
+     smith_run_step = 0;
+     sceGsSyncPath(0, 0);
+-    sceGsSyncV(0);
++    /* PORT: no sceGsSyncV more (as Trade_Run) */
+ }
+ 
+ /* Start-up step of the screen Smith_UpdateSelectScreen runs: loads its textures and blocks, clears the alpha tables and moves on. */
 @@ -2927,7 +2996,7 @@ static s32 Smith_Start(void) {
      packet[7] = 0;
      while ((*D2_CHCR & D_CHCR_STR) || (*GIF_STAT & GIF_STAT_APATH));
@@ -8027,6 +8045,15 @@ index 1fa1e2e263be3170d4e7d5a334417a1db1053a38..f9a43da9ea0a067fe725f54c899c5588
      }
      sceGsSyncPath(0, 0);
      while (sceGsSyncV(0) != 0) {
+@@ -5322,7 +5627,7 @@ void SaveScreen_Run(void) {
+     save_screen_step = 0;
+     save_screen_run_step = 0;
+     sceGsSyncPath(0, 0);
+-    sceGsSyncV(0);
++    /* PORT: no sceGsSyncV more (as Trade_Run) */
+ }
+ 
+ /* Fills the GIF packet that draws the screen background and sends it over DMA channel 2. */
 @@ -5400,7 +5705,7 @@ static s32 SaveScreen_DrawBackground(void) {
      packet->first_frame_z_corner1 = 0;
      packet->first_frame_xy_corner1_register = 5;

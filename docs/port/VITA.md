@@ -1934,6 +1934,24 @@ the world had been drawn at another size.
 **Hidden behind walls: not done.** Counted with the chip's visibility test in six heavy maps, under 2% of what is drawn is
 behind something else: the game already leaves out the rooms that cannot be seen.
 
+### Pictures that stay, other than while walking (2026-12-23)
+
+Three recorded sessions' pictures that stayed for 4 vblanks or more, set beside what the player pressed (`input.pad`):
+
+- **The longest are the game's own pause.** START holds the last picture until START again (`GameLoop_UpdatePause`): the
+  picture that stays for 22 vblanks, and the one for 206, begin at a START and end at the next. perf.csv has them as one
+  long frame with little work in it.
+- **A real save** (only in a session's `recorded.csv`: a replay has `--saves none`): 193 vblanks of choosing in the
+  system's screen, and about 1.5 s in which the game's thread was at work and no vblank passed. That was the list and the
+  write ("Saves", above).
+- **The save, shop and smith screens closing**: 5 vblanks. The screen waited for a field, then for one more, and the first
+  frame after it needs the other field, so for two more. The menu (`Menu_Run`) ends without the one more; now these three
+  do too (ui/trade.c in ui.patch), and it is 3. The fields come in the same order, so the game's frames fall on the same
+  ones as before.
+- **The first of these screens in a run** makes the button hints' sheet for the chip as it is first drawn: 4 MB with
+  hints drawn 1024 pixels across, about 50 ms on the DMA thread. **The first frame of the world after a shop** has cost the
+  DMA thread 120 ms. Both are the renderer's, and still there.
+
 ### The times (perf.csv)
 
 While a session is recorded or `KF4_EXTRAS=record` is on, the renderer writes a line for each frame shown into the session's

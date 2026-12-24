@@ -693,6 +693,14 @@ if(KF4_TESTS)
     add_test(NAME scn_group COMMAND scn_group_test)
 endif()
 
+# The Vita's models' and textures' memory given out and back in any order (port/gs/vita/chip_store.h)
+add_executable(chip_store_test tests/chip_store_test.cpp)
+set_target_properties(chip_store_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_compile_options(chip_store_test PRIVATE -Wall -Wextra -Wshadow)
+if(KF4_TESTS)
+    add_test(NAME chip_store COMMAND chip_store_test)
+endif()
+
 # The function profiler: its counts, the ELF symbols that name them, and a live run on a busy thread
 # (port/platform/sample_table.c, elf_symbols.c, sampler.c)
 add_executable(sampler_test tests/sampler_test.c)

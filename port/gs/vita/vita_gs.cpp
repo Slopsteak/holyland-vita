@@ -18,6 +18,7 @@
 //
 // One GXM scene is one of the game's frames: opened at the first draw into a frame's buffer, ended when a vblank
 // shows that buffer. All of it runs on the DMA controller's thread.
+#include "chip_store.h"
 #include "vita_gs.h"
 
 #include <arm_neon.h>
@@ -928,9 +929,17 @@ struct FragmentProgram {
 enum : uint32_t { F_TME = 1, F_TFX = 2 /* two bits */, F_TCC = 8, F_AT = 16, F_FOG = 32 /* two bits */, F_AFIX = 128, F_SURF = 256 };
 
 // ---- What a draw needs of the GS's registers ----------------------------------------------------------
+struct Texels;
+struct KeptPalette {
+    void *at = nullptr;
+    mutable uint32_t drawn = 0; // (the scene it was last drawn with, as far as the last look: Renderer::textures_let_go)
+};
 struct Bound {
     uint64_t epoch = 0;
     bool ok = false;
+    mutable uint32_t used = 0;            // the scene it was last asked for in
+    const Texels *from = nullptr;         // the memory it names, which is let go with every Bound of it
+    const KeptPalette *palette = nullptr;
     SceGxmTexture texture;
     float sx = 1.0f, sy = 1.0f; // (a texture coordinate of the GS's, 0 to 1 over TW and TH, to the kept texture's)
     float w = 1.0f, h = 1.0f;   // the kept texture's size
@@ -941,6 +950,20 @@ struct Bound {
     uint64_t content = 0;       // (by_content_'s key it was last found or made by, 0: none)
     BlockOwners::Rect *rect = nullptr; // (the blocks it is read from, of this generation of owners_'s rectangles)
     uint32_t rect_generation = 0;
+};
+
+// A texture's texels in the chip's memory
+struct Texels {
+    const uint8_t *data = nullptr; // (null: not of the textures' store, a mod's file)
+    uint32_t bytes = 0;
+    mutable uint32_t drawn = 0; // (as KeptPalette's)
+    SceGxmTexture texture{};
+    uint32_t w = 0, h = 0;
+    bool indexed = false;
+    bool soft = false;  // (not indexed) some texel's alpha is under 0x80
+    // (indexed) the palette's entries known to be used by a texel, and those known to be used by none
+    PaletteEntries used, unused;
+    bool finer = false; // (a mod's picture finer than the game's: w x h is the game's, its texels scale times that)
 };
 
 // The last finds in one of the unordered_maps below, by a few of the key's bits. A find there divides by the count
@@ -1163,7 +1186,7 @@ struct FlipPace {
         if (!held) {
             last = 0; // (pictures between are one apart: not to be reckoned with the frames after them)
         }
-        if (pairs && apart >= 1 && apart <= 3 && last >= 1 && last <= 3) {
+        if (pairs && (apart == 1 || apart == 3) && last >= 1 && last <= 3) { // (one that is two apart stays so)
             apart = (apart + last) / 2;
         }
         last = held ? counted : 0;
@@ -1904,6 +1927,8 @@ struct GpuMesh {
     bool ok = false;
     uint8_t *vertices = nullptr;
     uint16_t *indices = nullptr;
+    uint32_t vertex_bytes = 0, index_bytes = 0;
+    uint32_t used = 0; // the scene it was last asked for in, or a kept list with it (Renderer::models_let_go)
     std::vector<Run> runs;
     // For a mesh wholly out of view (draw_native, draw_skinned): the boxes around all its runs', and what its runs'
     // register writes leave behind, as register and value pairs: every write to TEX0, TEX2 and TEXCLUT in order (a
@@ -2035,6 +2060,7 @@ struct Merged {
     bool ok = false; // false: merging saves no draw
     const uint8_t *vertices = nullptr; // in the chip's memory
     const uint16_t *indices = nullptr;
+    uint32_t vertex_bytes = 0, index_bytes = 0, used = 0; // (as GpuMesh's)
     std::vector<Stretch> stretches;
     std::vector<Piece> pieces;
 };
@@ -2071,6 +2097,7 @@ struct SkinList {
     std::vector<std::shared_ptr<const RdMeshData>> meshes;
     uint8_t *vertices = nullptr;
     uint16_t *indices = nullptr;
+    uint32_t vertex_bytes = 0, index_bytes = 0;
     std::vector<SkinGroup> groups;
     // The groups as they are drawn: those nothing is seen through, their shines, then the others in the model's own
     // order, each with its shine (a beard's edge, drawn before the face behind it, had the wall behind the head in it)
@@ -2114,7 +2141,8 @@ struct Counts {
     uint64_t effects_together = 0, effect_groups = 0, effects_lost = 0;
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
-    uint64_t ended_early = 0; // (frame_whole)
+    uint64_t let_go[4] = {0, 0, 0, 0}, let_go_longest = 0; // meshes, merged lists, creatures' parts, textures; us
+    uint64_t ended_early = 0, kept_open = 0; // (frame_whole; those left to their vblank, their buffer on the screen)
     uint64_t worlds_begun = 0, worlds_again = 0; // the frames' worlds drawn apart, and those taken up again after a scene in their middle
     uint64_t us_ahead[4] = {}, us_ahead_most[4] = {}, ahead_blocks[4] = {}, ahead_bytes[4] = {}; // (KF4_AHEAD_LOG: meshes, their textures, lists, skinned)
     uint64_t lists_ahead = 0, lists_ready = 0; // (merged before they were drawn; made with their merged one there)
@@ -2336,17 +2364,14 @@ public:
             fprintf(stderr, "[vita gs] sceGxmShaderPatcherCreate: 0x%08x\n", unsigned(err));
             return false;
         }
-        meshes_arena_.base = static_cast<uint8_t *>(
-            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, MESH_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
-        meshes_arena_.size = MESH_BYTES;
+        meshes_arena_.open(static_cast<uint8_t *>(
+            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, MESH_BYTES, SCE_GXM_MEMORY_ATTRIB_READ)), MESH_BYTES);
         // (what does not fit there; in main memory, the video memory being given out: the frame whose meshes filled it
         // had everything let go and made again, 300 ms)
-        meshes_more_.base = static_cast<uint8_t *>(
-            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, MESH_MORE_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
-        meshes_more_.size = meshes_more_.base ? MESH_MORE_BYTES : 0;
-        textures_arena_.base = static_cast<uint8_t *>(
-            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, TEXTURE_BYTES, SCE_GXM_MEMORY_ATTRIB_READ));
-        textures_arena_.size = TEXTURE_BYTES;
+        meshes_more_.open(static_cast<uint8_t *>(
+            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, MESH_MORE_BYTES, SCE_GXM_MEMORY_ATTRIB_READ)), MESH_MORE_BYTES);
+        textures_arena_.open(static_cast<uint8_t *>(
+            gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, TEXTURE_BYTES, SCE_GXM_MEMORY_ATTRIB_READ)), TEXTURE_BYTES);
         if (!meshes_arena_.base || !textures_arena_.base) {
             return false;
         }
@@ -2779,12 +2804,20 @@ public:
             bound_recent_.forget();
             bound_serial_++;
             by_content_.clear();
-            meshes_arena_.used = 0;
-            meshes_more_.used = 0;
-            textures_arena_.used = 0;
+            fprintf(stderr, "[vita gs] vblank %llu: the models' memory (%u KB used) or the textures' (%u KB) or the heap full: all let go\n",
+                    (unsigned long long)vblanks_, unsigned((meshes_arena_.used + meshes_more_.used) >> 10),
+                    unsigned(textures_arena_.used >> 10));
+            meshes_arena_.empty();
+            meshes_more_.empty();
+            textures_arena_.empty();
+            later_.clear();
+            going_step_ = 0;
             prim_state_ = false;
             reset_wanted_ = false;
             counts_.resets++;
+        }
+        if (open_ < 0 && held_.empty() && !reset_wanted_) {
+            let_go_some();
         }
         loading_vblank();
         last_vsync_us_ = now_us();
@@ -2843,7 +2876,7 @@ public:
         }
         fprintf(out, "[ahead] %llu worlds drawn apart, %llu times one taken up again\n", (unsigned long long)counts_.worlds_begun,
                 (unsigned long long)counts_.worlds_again);
-        fprintf(out, "[ahead] %llu scenes ended before their vblank; %u lots still to make\n", (unsigned long long)counts_.ended_early,
+        fprintf(out, "[ahead] %llu scenes ended before their vblank, %llu left to it; %u lots still to make\n", (unsigned long long)counts_.ended_early, (unsigned long long)counts_.kept_open,
                 unsigned(ahead_.size()));
     }
 
@@ -3277,6 +3310,7 @@ public:
         }
         auto [found, fresh] = merged_.try_emplace(key);
         Merged &m = found->second;
+        m.used = uint32_t(counts_.scenes);
         if (!fresh) {
             l.merged = m.ok && m.ids == ids ? &m : nullptr;
             return;
@@ -3345,6 +3379,8 @@ public:
         }
         m.vertices = v;
         m.indices = x;
+        m.vertex_bytes = vertices * MESH_VERTEX;
+        m.index_bytes = indices * 2;
         uint32_t base = 0;
         for (size_t i = 0; i < l.gpu.size(); i++) {
             if (!l.gpu[i].g || !l.gpu[i].ok) {
@@ -5796,7 +5832,8 @@ private:
         const Screen &to = screens_[open_];
         // (a frame whose buffer still counts as the one shown, as one ended before its vblank does, or one at Frame Rate
         // 30: from the frame drawn before it, else the lines are black)
-        const int before = shown_ != open_ ? shown_ : frame_before_;
+        // (the last one drawn into is this one when this is not its frame's first scene)
+        const int before = shown_ != open_ ? shown_ : frame_last_ != open_ ? frame_last_ : frame_before_;
         const Screen *from = before >= 0 && before < SCREENS && before != open_ && screens_[before].pixels &&
                              screens_[before].stride == to.stride ? &screens_[before] : nullptr;
         // (in the view's clip space, as the bars: a pixel is 2 / view_w_ across and 2 / SCREEN_H down)
@@ -5957,6 +5994,7 @@ private:
             bound_recent_.put(key, found);
         }
         Bound &b = *found;
+        b.used = uint32_t(counts_.scenes);
         if (b.epoch == owners_.epoch()) {
             return b.ok ? &b : nullptr;
         }
@@ -5982,6 +6020,7 @@ private:
             if (found != by_content_.end()) {
                 b = found->second;
                 b.epoch = owners_.epoch();
+                b.used = uint32_t(counts_.scenes);
                 counts_.bind_fast++;
                 return b.ok ? &b : nullptr;
             }
@@ -6095,6 +6134,8 @@ private:
             }
             Texels kept;
             kept.texture = made;
+            kept.data = data;
+            kept.bytes = stride * h * unit;
             kept.w = w;
             kept.h = h;
             kept.indexed = indexed;
@@ -6117,23 +6158,16 @@ private:
         return bound(b, it->second, tex0, tex1, clamp, colours, thin, content);
     }
 
-    struct Texels {
-        SceGxmTexture texture{};
-        uint32_t w = 0, h = 0;
-        bool indexed = false;
-        bool soft = false;  // (not indexed) some texel's alpha is under 0x80
-        // (indexed) the palette's entries known to be used by a texel, and those known to be used by none
-        PaletteEntries used, unused;
-        bool finer = false; // (a mod's picture finer than the game's: w x h is the game's, its texels scale times that)
-    };
 
     // A mod's finer picture of a texture of w by h texels as the chip's texture
     bool finer_texels(const uint32_t *finer, uint32_t scale, uint32_t w, uint32_t h, Texels &kept) {
         const uint32_t bytes = w * scale * h * scale * 4;
         const void *data = finer_mapped(finer, bytes);
+        kept.data = nullptr;
         if (uint8_t *copy = data ? nullptr : static_cast<uint8_t *>(textures_arena_.take(bytes, 16))) {
             copy_to_chip(copy, reinterpret_cast<const uint8_t *>(finer), bytes);
-            data = copy;
+            data = kept.data = copy;
+            kept.bytes = bytes;
         }
         SceGxmTexture made;
         if (!data || sceGxmTextureInitLinear(&made, data, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w * scale, h * scale, 1) < 0) {
@@ -6210,6 +6244,8 @@ private:
                 return nullptr;
             }
             kept.texture = made;
+            kept.data = data;
+            kept.bytes = stride * h;
             kept.w = w;
             kept.h = h;
             kept.indexed = indexed;
@@ -6279,6 +6315,9 @@ private:
         const uint32_t wms = bits(clamp, 0, 2), wmt = bits(clamp, 2, 2);
         b.texture = t.texture;
         b.soft = t.soft;
+        b.from = &t;
+        b.palette = nullptr;
+        b.used = t.drawn = uint32_t(counts_.scenes);
         if (t.indexed) {
             b.soft = thin.meets(t.used);
             uint64_t ph = hash_words(colours.rgba.data(), 256);
@@ -6291,10 +6330,12 @@ private:
                     return nullptr;
                 }
                 memcpy(p, colours.rgba.data(), 1024);
-                pal = palettes_.emplace(ph, p).first;
+                pal = palettes_.emplace(ph, KeptPalette{p, 0}).first;
                 counts_.palettes++;
             }
-            sceGxmTextureSetPalette(&b.texture, pal->second);
+            sceGxmTextureSetPalette(&b.texture, pal->second.at);
+            pal->second.drawn = uint32_t(counts_.scenes);
+            b.palette = &pal->second;
         }
         bool mag = bits(tex1, 5, 1) != 0;
         uint32_t mmin = bits(tex1, 6, 3);
@@ -6625,6 +6666,9 @@ private:
                            (texture->epoch == owners_.epoch() ? texture->ok : bind(r, c, 0, 0) == texture);
                 }
                 if (same) {
+                    if (k->s.texture) {
+                        k->s.texture->used = uint32_t(counts_.scenes);
+                    }
                     if (snapshot_valid_ && snapshot_of_ == screen) {
                         snapshot_valid_ = false; // (as make_setup: the frame is no longer what its copy holds)
                     }
@@ -7444,7 +7488,7 @@ private:
     }
 
     // Whether pictures between are being made: not at Frame Rate 30, while they rest, or while no camera moves
-    bool between_making() const { return port_frame_interp() && between_active() && between_still_ < 8; }
+    bool between_making() const { return port_frame_interp() && between_active() && !(held_still() || between_still_ >= 8); }
 
     bool between_active() const {
         static const bool always = getenv("KF4_VITA_BETWEEN_ALWAYS") != nullptr;
@@ -8271,6 +8315,224 @@ private:
         void *v = meshes_arena_.take(bytes, align);
         return v || !meshes_more_.base ? v : meshes_more_.take(bytes, align);
     }
+    void give_mesh(const void *p, uint32_t bytes) {
+        if (p) {
+            (meshes_arena_.holds(p) ? meshes_arena_ : meshes_more_).give(p, bytes);
+        }
+    }
+
+    // ---- What is not drawn any more let go (2026-12-24) ----
+    // The models' and the textures' memory was only ever added to, and all of it let go when it was full: after some
+    // eight maps, a frame of 150 to 240 ms in the middle of a walk, everything in view made again. Now each knows the
+    // scene it was last drawn in, and when a store has little left what was not drawn for the longest goes until it has
+    // room. Nothing drawn within LET_GO_AGE scenes does (ten seconds or so), so the chip and the frame kept for the
+    // pictures between are long done with it. KF4_VITA_LET_GO=0: never, as before; =MB: with so much in use.
+    static constexpr uint32_t LET_GO_AGE = 600;
+    static uint32_t let_go_at() {
+        static const uint32_t bytes = getenv("KF4_VITA_LET_GO") ? uint32_t(atof(getenv("KF4_VITA_LET_GO")) * 1048576.0) : 20u << 20;
+        return bytes;
+    }
+    // How old what goes must be, for used - keep bytes of it to go: the bytes of each age, 128 scenes to a step
+    struct Ages {
+        uint32_t bytes[256] = {0};
+        void add(uint32_t now, uint32_t used, uint32_t n) { bytes[used >= now ? 0 : std::min((now - used) / 128u, 255u)] += n; }
+        uint32_t oldest(uint32_t wanted) const {
+            uint32_t sum = 0, i = 256;
+            while (i > 0 && sum < wanted) {
+                sum += bytes[--i];
+            }
+            return std::max(i * 128u, LET_GO_AGE);
+        }
+    };
+
+    // Between two scenes, at a vblank
+    void let_go_some() {
+        const uint32_t now = uint32_t(counts_.scenes);
+        while (!later_.empty() && now - later_.front().scene > 120) { // (taken from a place that was wanted: make_skin_list)
+            give_mesh(later_.front().at, later_.front().bytes);
+            later_.pop_front();
+        }
+        const uint32_t full = let_go_at();
+        if (going_step_ != 0) {
+            const uint64_t from = now_us();
+            models_going(full / 10 * 7);
+            counts_.let_go_longest = std::max(counts_.let_go_longest, now_us() - from);
+        } else if (full && meshes_arena_.used + meshes_more_.used > full && now - models_looked_ > LET_GO_AGE / 2) {
+            models_looked_ = now;
+            going_was_ = meshes_arena_.used + meshes_more_.used;
+            going_step_ = 1;
+            going_ages_ = Ages();
+        } else if (full && textures_arena_.used > full && now - textures_looked_ > LET_GO_AGE / 2) {
+            textures_looked_ = now;
+            textures_let_go(now, full / 10 * 7);
+        }
+    }
+
+    // The models' part of it, a little at each vblank (at once it was 10 to 12 ms): first the kept lists, 128 at a time;
+    // the ages of all; how old what goes is; then the creatures' parts, the merged lists and the meshes. By the scenes' count
+    // as the first step found it: a list kept then, whose meshes were made as young as itself, keeps them, and what is
+    // asked for meanwhile is young
+    enum : uint32_t { GOING_LISTS = 1, GOING_AGES = GOING_LISTS + 8, GOING_OLD = GOING_AGES + 16, GOING_MERGED, GOING_MESHES = GOING_MERGED + 8,
+                      GOING_END = GOING_MESHES + 32 };
+    // The part of a table's buckets that is one step's
+    template <class Table> static std::pair<size_t, size_t> buckets_of(const Table &t, uint32_t step, uint32_t steps) {
+        const size_t each = t.bucket_count() / steps + 1;
+        return {std::min(step * each, t.bucket_count()), std::min((step + 1) * each, t.bucket_count())};
+    }
+    void models_going(uint32_t keep) {
+        const uint32_t step = going_step_++, now = models_looked_;
+        if (step < GOING_AGES) {
+            for (uint32_t i = (step - GOING_LISTS) * (LISTS / 8); i < (step - GOING_LISTS + 1) * (LISTS / 8); i++) {
+                DrawList &l = lists_[i];
+                if (!l.valid) {
+                    continue;
+                }
+                if (l.used < now && now - l.used > LET_GO_AGE) { // (it names its meshes, and holds them)
+                    l = DrawList();
+                    continue;
+                }
+                for (const ListMesh &m : l.gpu) {
+                    if (m.g) {
+                        m.g->used = std::max(m.g->used, l.used);
+                    }
+                }
+                if (l.merged) {
+                    const_cast<Merged *>(l.merged)->used = std::max(l.merged->used, l.used);
+                }
+            }
+        } else if (step < GOING_OLD) {
+            const auto part = buckets_of(meshes_, step - GOING_AGES, GOING_OLD - GOING_AGES);
+            for (size_t b = part.first; b < part.second; b++) {
+                for (auto m = meshes_.begin(b); m != meshes_.end(b); ++m) {
+                    going_ages_.add(now, m->second.used, m->second.vertex_bytes + m->second.index_bytes);
+                }
+            }
+        } else if (step == GOING_OLD) {
+            for (const auto &m : merged_) {
+                going_ages_.add(now, m.second.used, m.second.vertex_bytes + m.second.index_bytes);
+            }
+            for (const SkinList &l : skin_lists_) {
+                if (l.valid) {
+                    going_ages_.add(now, l.used, l.vertex_bytes + l.index_bytes);
+                }
+            }
+            const uint32_t used = meshes_arena_.used + meshes_more_.used;
+            going_age_ = going_ages_.oldest(used > keep ? used - keep : 0);
+            if (now <= going_age_) {
+                going_step_ = 0;
+                return;
+            }
+            for (SkinList &l : skin_lists_) {
+                if (l.valid && l.used < now - going_age_) {
+                    give_mesh(l.vertices, l.vertex_bytes);
+                    give_mesh(l.indices, l.index_bytes);
+                    l = SkinList();
+                    counts_.let_go[2]++;
+                }
+            }
+        } else if (step < GOING_MESHES) {
+            counts_.let_go[1] += old_ones_go(merged_, step - GOING_MERGED, GOING_MESHES - GOING_MERGED, now - going_age_);
+        } else if (step < GOING_END) {
+            if (const size_t gone = old_ones_go(meshes_, step - GOING_MESHES, GOING_END - GOING_MESHES, now - going_age_)) {
+                counts_.let_go[0] += gone;
+                meshes_recent_.forget();
+            }
+        } else {
+            going_step_ = 0;
+            let_go_line("models", going_was_, meshes_arena_.used + meshes_more_.used, going_age_);
+        }
+    }
+    template <class Table> size_t old_ones_go(Table &table, uint32_t step, uint32_t steps, uint32_t before) {
+        const auto part = buckets_of(table, step, steps);
+        going_.clear();
+        for (size_t b = part.first; b < part.second; b++) {
+            for (auto m = table.begin(b); m != table.end(b); ++m) {
+                if (m->second.used < before) {
+                    going_.push_back(m->first);
+                }
+            }
+        }
+        for (const uint64_t key : going_) {
+            const auto m = table.find(typename Table::key_type(key));
+            give_mesh(m->second.vertices, m->second.vertex_bytes);
+            give_mesh(m->second.indices, m->second.index_bytes);
+            table.erase(m);
+        }
+        return going_.size();
+    }
+
+    void textures_let_go(uint32_t now, uint32_t keep) {
+        const uint64_t from = now_us();
+        const auto young = [&](const Bound &b) {
+            if (b.from) {
+                b.from->drawn = std::max(b.from->drawn, b.used);
+            }
+            if (b.palette) {
+                b.palette->drawn = std::max(b.palette->drawn, b.used);
+            }
+        };
+        for (const auto &b : bound_) {
+            young(b.second);
+        }
+        Ages ages;
+        for (const auto &t : texels_) {
+            ages.add(now, t.second.drawn, t.second.bytes);
+        }
+        for (const auto &p : palettes_) {
+            ages.add(now, p.second.drawn, 1024);
+        }
+        const uint32_t used = textures_arena_.used, age = ages.oldest(used > keep ? used - keep : 0);
+        if (now <= age) {
+            return;
+        }
+        const uint32_t before = now - age;
+        const auto gone = [&](const Bound &b) {
+            return (b.from && b.from->drawn < before) || (b.palette && b.palette->drawn < before);
+        };
+        for (auto b = bound_.begin(); b != bound_.end();) {
+            b = gone(b->second) ? bound_.erase(b) : std::next(b);
+        }
+        for (auto b = by_content_.begin(); b != by_content_.end();) {
+            b = gone(b->second) ? by_content_.erase(b) : std::next(b);
+        }
+        bound_recent_.forget();
+        for (Kept &k : kept_) { // (one drawn since then has a texture drawn since then)
+            if (k.valid && k.s.texture && k.used < before) {
+                k.valid = false;
+            }
+        }
+        state_changed();
+        for (auto t = texels_.begin(); t != texels_.end();) {
+            if (t->second.drawn < before) {
+                if (t->second.data) {
+                    textures_arena_.give(t->second.data, t->second.bytes);
+                }
+                t = texels_.erase(t);
+                counts_.let_go[3]++;
+            } else {
+                ++t;
+            }
+        }
+        for (auto p = palettes_.begin(); p != palettes_.end();) {
+            if (p->second.drawn < before) {
+                textures_arena_.give(p->second.at, 1024);
+                p = palettes_.erase(p);
+            } else {
+                ++p;
+            }
+        }
+        counts_.let_go_longest = std::max(counts_.let_go_longest, now_us() - from);
+        let_go_line("textures", used, textures_arena_.used, age);
+    }
+
+    void let_go_line(const char *what, uint32_t was, uint32_t is, uint32_t age) {
+        static const bool log = getenv("KF4_VITA_LET_GO_LOG") != nullptr;
+        if (log) {
+            fprintf(stderr, "[let go] vblank %llu: %s: %u KB used, now %u, those not drawn for %u scenes; gaps %u, %u, %u; the longest step so far %.2f ms\n",
+                    (unsigned long long)vblanks_, what, was >> 10, is >> 10, age, unsigned(meshes_arena_.gaps()), unsigned(meshes_more_.gaps()),
+                    unsigned(textures_arena_.gaps()), double(counts_.let_go_longest) / 1000.0);
+        }
+    }
 
     void *take_prims(uint32_t bytes, uint32_t align) {
         Arena &a = prims_[prim_arena_];
@@ -8309,14 +8571,17 @@ private:
     // triangles as 16-bit numbers, and its runs: the batches in a row that write the same registers, one draw each
     GpuMesh &mesh_of(const RdMeshData &m) {
         if (GpuMesh *recent = meshes_recent_.find(m.id)) {
+            recent->used = uint32_t(counts_.scenes);
             return *recent;
         }
         auto it = meshes_.find(m.id);
         if (it != meshes_.end()) {
+            it->second.used = uint32_t(counts_.scenes);
             meshes_recent_.put(m.id, &it->second);
             return it->second;
         }
         GpuMesh &g = meshes_[m.id];
+        g.used = uint32_t(counts_.scenes);
         uint32_t n = uint32_t(m.vertices.size() / 16), triangles = 0;
         for (const RdBatch &b : m.batches) {
             triangles += uint32_t(b.triangles.size() / 3);
@@ -8345,6 +8610,8 @@ private:
         }
         g.vertices = out;
         g.indices = index;
+        g.vertex_bytes = n * MESH_VERTEX;
+        g.index_bytes = triangles * 6;
         for (uint32_t i = 0; i < n; i++) {
             const int32_t *v = words + size_t(i) * 16;
             int16_t pos[4] = {int16_t(v[0]), int16_t(v[1]), int16_t(v[2]), int16_t(v[3])};
@@ -9588,14 +9855,17 @@ private:
     // in a row with the same registers and PRIM for both passes.
     GpuMesh &skin_mesh_of(const RdMeshData &m) {
         if (GpuMesh *recent = meshes_recent_.find(m.id)) {
+            recent->used = uint32_t(counts_.scenes);
             return *recent;
         }
         auto it = meshes_.find(m.id);
         if (it != meshes_.end()) {
+            it->second.used = uint32_t(counts_.scenes);
             meshes_recent_.put(m.id, &it->second);
             return it->second;
         }
         GpuMesh &g = meshes_[m.id];
+        g.used = uint32_t(counts_.scenes);
         uint32_t n = uint32_t(m.vertices.size() / 20), triangles = 0;
         for (const RdBatch &b : m.batches) {
             triangles += uint32_t(b.triangles.size() / 3);
@@ -9613,6 +9883,8 @@ private:
             return no_mesh_; // (in no kept list: it was made in this call)
         }
         g.vertices = reinterpret_cast<uint8_t *>(out);
+        g.vertex_bytes = n * SKIN_VERTEX;
+        g.index_bytes = triangles * 6;
         g.indices = index;
         uint32_t at = 0;
         for (size_t bi = 0; bi < m.batches.size(); bi++) {
@@ -9711,6 +9983,10 @@ private:
     }
 
     void make_skin_list(SkinList &l, const RdHeld &held) {
+        if (l.vertices) { // (another's place, which the chip may still be drawing)
+            later_.push_back({l.vertices, l.vertex_bytes, uint32_t(counts_.scenes)});
+            later_.push_back({l.indices, l.index_bytes, uint32_t(counts_.scenes)});
+        }
         l = SkinList();
         l.valid = true;
         counts_.skin_lists_made++;
@@ -9835,7 +10111,6 @@ private:
             }
             sets |= uint8_t(1 << set);
         };
-        const auto arena_before = meshes_arena_.used, more_before = meshes_more_.used;
         float *out = static_cast<float *>(take_mesh(vertices * SKIN_VERTEX, 16));
         uint16_t *index = static_cast<uint16_t *>(take_mesh(indices * 2, 4));
         if (!out || !index) {
@@ -9888,13 +10163,15 @@ private:
             base += n;
         }
         if (!plain || found.empty() || found.size() > 255) {
-            meshes_arena_.used = arena_before;
-            meshes_more_.used = more_before;
+            give_mesh(out, vertices * SKIN_VERTEX); // (never drawn from)
+            give_mesh(index, indices * 2);
             counts_.skin_lists_left++;
             return;
         }
         l.vertices = reinterpret_cast<uint8_t *>(out);
         l.indices = index;
+        l.vertex_bytes = vertices * SKIN_VERTEX;
+        l.index_bytes = indices * 2;
         uint32_t at = 0;
         for (Found &f : found) {
             memcpy(index + at, f.index.data(), f.index.size() * 2);
@@ -10218,6 +10495,12 @@ private:
         flush_prims();
         if (split_open_ && split_slot_ == open_) {
             finish_split();
+        }
+        // (not into a buffer that is on the screen or queued for it, as one is that found no spare: the chip would begin on it
+        // at once. The vblank ends that one, with the frame's own buffer queued by then and waited for: end_scene)
+        if (open_ >= 0 && on_screen[screens_[open_].phys].load() > 0) {
+            counts_.kept_open++;
+            return;
         }
         if (open_ >= 0) {
             end_scene();
@@ -10815,7 +11098,8 @@ private:
     uint32_t cams_serial_ = 0xFFFFFFFFu, cams_moving_ = 0;
     bool prev_cams_ok_ = false, cams_cut_ = false;
     uint64_t clock_ = 0, scene_serial_ = 0;
-    Arena meshes_arena_, textures_arena_, pictures_, prims_[PRIM_ARENAS], meshes_more_;
+    ChipStore meshes_arena_, meshes_more_, textures_arena_;
+    Arena pictures_, prims_[PRIM_ARENAS];
     uint8_t *prims_base_[PRIM_ARENAS] = {}; // (take_prims: the first block of each, the blocks added, and those in use)
     std::vector<uint8_t *> prims_more_[PRIM_ARENAS];
     size_t prims_at_[PRIM_ARENAS] = {};
@@ -10838,6 +11122,14 @@ private:
     std::unordered_map<uint32_t, FragmentShader> fragment_shaders_;
     std::unordered_map<uint64_t, FragmentProgram> fragment_programs_;
     std::unordered_map<RdMesh, GpuMesh> meshes_;
+    struct Later {
+        const void *at;
+        uint32_t bytes, scene;
+    };
+    std::deque<Later> later_; // (memory to be given back when the chip is sure to be done with it)
+    uint32_t going_step_ = 0, going_age_ = 0, going_was_ = 0, models_looked_ = 0, textures_looked_ = 0; // (models_going)
+    Ages going_ages_;
+    std::vector<uint64_t> going_;
     Recent<FragmentProgram, 64> programs_recent_;
     Recent<GpuMesh, 4096> meshes_recent_;
     Recent<Bound, 512> bound_recent_;
@@ -10869,7 +11161,7 @@ private:
     // with KF4_VITA_GS_FORCE, which changes a set-up after its texture is found)
     const bool keep_ = !(getenv("KF4_VITA_GS_KEEP") && atoi(getenv("KF4_VITA_GS_KEEP")) == 0) && !getenv("KF4_VITA_GS_FORCE");
     std::unordered_map<uint64_t, Texels> texels_;
-    std::unordered_map<uint64_t, void *> palettes_;
+    std::unordered_map<uint64_t, KeptPalette> palettes_;
     std::unordered_map<uint64_t, Bound> bound_;
     bool clut_pending_ = false; // a CLUT load owed (texture_written)
     uint64_t clut_tex0_ = 0, clut_texclut_ = 0, clut_sig_ = 0, clut_id_ = 0, clut_serial_ = 0;

@@ -9,7 +9,7 @@
 # time a frame: KF4_VITA_HUD=1), which VITA_HUD=0 leaves out. After the run the app is started again to wait on a black screen (see the end); "--quit" alone
 # closes it.
 # A run with no end by its limit is taken for a freeze: the Vita is restarted (vitacompanion's reboot; back in about 20 s),
-# its start screen peeled off, which "--peel" does alone or before a run), which VITA_REBOOT=0 leaves out. One that no longer answers at all (a crash of its graphics driver takes the network
+# its start screen peeled off, which "--peel" does alone or before a run, which VITA_REBOOT=0 leaves out. One that no longer answers at all (a crash of its graphics driver takes the network
 # with it) ends the run with exit code 3: it has to be restarted by hand.
 # "--install" alone installs the whole package over the app there and runs nothing: the Vita takes a new icon, name or
 # LiveArea (tools/make_vita_livearea.py) only then, where a run replaces just the program. The saves stay.

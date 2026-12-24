@@ -780,8 +780,15 @@ void NativeDraw_FrameBegins(void) {
 
 /* (game_loop.c) Play's frame has all its draws: the renderer is told, and what is not in sight yet is made ready */
 void NativeDraw_FrameWhole(void) {
-    const u32 camera = NativeDraw_CurrentCamera();
-    const int budget = ahead_budget();
+    u32 camera;
+    int budget;
+
+    if (!port_native_draw(PORT_ND_ALL)) { /* (no frame of the renderer's is begun then: nothing would ever clear it) */
+        next.asked = 0;
+        return;
+    }
+    camera = NativeDraw_CurrentCamera();
+    budget = ahead_budget();
 
 #ifdef __vita__
     vita_gs_flow_note("    the game's frame has its draws; time for more, us", budget);

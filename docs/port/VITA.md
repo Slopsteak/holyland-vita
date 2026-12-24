@@ -1213,7 +1213,8 @@ chip. Four changes:
 - **In the DMA thread's idle time.** The meshes named wait in a list (`Renderer::ahead_`), and the DMA thread makes one when
   it has nothing to do and there is time for it before the next vblank (`ahead_some`). `KF4_VITA_AHEAD_IDLE=0`: at once.
 - **A frame's scene ended as its last draw is in** (`frame_whole`), not at the vblank after: the chip starts on it sooner.
-  `KF4_VITA_END_EARLY=0`: as before.
+  `KF4_VITA_END_EARLY=0`: as before. Not when the frame's buffer is still on the screen or queued for it (no spare was free):
+  the chip would begin on it at once, so that one is left to its vblank.
 - **Meshes in one piece, their vertices in 16 bits where they fit**: map 0's take 3.2 MB for 8.7. They had not stayed until
   they were seen: with 12 MB held, 1200 of map 0's were let go and made again as it came into view.
 
@@ -1278,6 +1279,24 @@ models had been let go after 80 s unseen, with 3 to 5 MB held where 11 may be. N
 
 The sweep itself went through every mesh in one frame of 64: 3.4 to 5 ms more on the game's thread every two seconds, found
 by folding a session's frame times over each possible period. A 64th of the table is looked at each frame now (0.7 ms left).
+
+### The chip's memory let go a piece at a time (2026-12-24)
+
+The models' memory (36 MB) and the textures' (32 MB) were only added to, and when one was full everything in both was let go
+between two scenes. The survey of every map met it in five of its eight runs, after some eight maps each: a frame of 150 to
+240 ms in the middle of a turn, with up to 3900 draws, everything in view made again. The recorded sessions, nine minutes at
+most, never reached it.
+
+Both are given out and back in any order now (`chip_store.h`; its test: `chip_store`), and each mesh, merged list, creature's
+part, texture and palette knows the scene it was last asked for in. With more than 20 MB of either used, what was not drawn for
+the longest goes until 14 MB are left, nothing that was drawn in the last 600 scenes: the chip is long done with it, and the
+frame kept for the pictures between does not name it. The textures are looked through at one vblank (2 ms); the models in 75
+steps, one a vblank (at once it was 10 to 12 ms, now 4 at most). Over the same sixteen maps: no such frame, and of the first
+eight none of 166 views under 97% of full speed. All is still let go at once if there is no gap for what is asked for, or the
+C heap is nearly full; the log then says so.
+
+`KF4_VITA_LET_GO=MB`: with so much used, for 20; 0: never, as before. `KF4_VITA_LET_GO_LOG=1`: a line each time. Checked with
+1 MB, which has something let go every three seconds: the walk's 22 pictures the same to the last bit as with 0.
 
 ### Frames held from the first still one (2026-12-24)
 

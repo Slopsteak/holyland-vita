@@ -45,6 +45,7 @@ float asinf(float);
 float atan2f(float, float);
 float Angle_Wrap(float);
 
+int NativeDraw_Vu1Unread(void);
 extern f32 identity_matrix[16];
 extern f32 world_screen_matrix[16]; /* VU1 0x00: what GsDraw_QueueVu1Matrix sent last */
 extern f32 world_view_matrix[16];
@@ -106,7 +107,8 @@ static inline f32 wrap_angle(f32 angle) {
 /* Model_DrawSkinned (model/model.c) to the letter but for the data blocks: the turn and the matrices
    into the scratchpad, and its packets for VU1 without the parts' data references
    (VU1 0x0C-0x13, 0x3C-0x3E, 0x40-0x48 and 0x64-0x65; then each drawn part's matrices at 0x04, 0x24 and its
-   parent's at 0x08, 0x28). Nothing is run on VU1: no MSCAL is sent. */
+   parent's at 0x08, 0x28). Nothing is run on VU1: no MSCAL is sent. The packets only where VU1's memory is read after
+   them (NativeDraw_Vu1Unread). */
 static void skinned_without_data(ModelInstance *model) {
     void *matrix_a = MODEL_TURN_MATRIX_A;
     void *matrix_b = MODEL_TURN_MATRIX_B;
@@ -136,6 +138,9 @@ static void skinned_without_data(ModelInstance *model) {
     for (; i < part_count; i++, part++) {
         Matrix_Multiply(part_matrices[i], model->model_matrix, part);
         Matrix_Multiply(part_turns[i], MODEL_TURN_SCRATCH, part);
+    }
+    if (NativeDraw_Vu1Unread()) {
+        return;
     }
     packet_start = packet = Packet_Alloc(0x20);
     *packet = 0x10000009;

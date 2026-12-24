@@ -120,6 +120,20 @@ static int part_meshes(ModelPart *part, RdMesh *meshes) {
     return part->data_count == 0 || program == 0;
 }
 
+/* Whether what a model drawn natively leaves in VU1's memory is read by nothing: where the renderer cuts at the near
+   plane itself (the Vita's), the game's near cut never runs after a native draw, and whatever else starts a VU1 program
+   (a model given back to the PS2 way) sends its own set-up first. Then it is not sent: at a full map it was 300 packets of
+   some 450 bytes each game frame, written by the game's thread and unpacked by the DMA thread for nothing.
+   KF4_ND_VU1_STATE=1 sends it all the same (a test). */
+int NativeDraw_Vu1Unread(void) {
+    static int send = -1;
+
+    if (send < 0) {
+        send = getenv("KF4_ND_VU1_STATE") != NULL;
+    }
+    return !send && port_native_clips();
+}
+
 /* VU1's fixed block as Model_DrawPosed and Model_DrawPosedDepthByPart queue it ahead of the parts (their
    first packet: the light matrices at 0x0C-0x13, the fog at 0x3C, the FOGCOL packet at 0x3D, the point
    lights at 0x40-0x48, and with model flag 0x800 the colours at 0x64-0x66), without the parts: VU1 runs
@@ -135,6 +149,9 @@ static void queue_fixed_block(ModelInstance *model, const void *matrix_a, const 
     u32 *light_out_b;
     int i;
 
+    if (NativeDraw_Vu1Unread()) {
+        return;
+    }
     packet_start = packet = Packet_Alloc((model->model_flags & 0x800) ? 0x21 : 0x1C);
     *packet = 0x10000009;
     packet += 7;

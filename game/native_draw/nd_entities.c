@@ -82,6 +82,7 @@ static int skinned_part_meshes(ModelPart *part, RdMesh *meshes) {
 }
 
 u32 NativeDraw_CurrentCamera(void);
+int NativeDraw_Vu1Unread(void);
 
 /* the camera the world is drawn by now, with its mirror's mode and projection (native_draw.c's current_camera):
    the renderer cuts the mirror image at its water (port_reflection_clip()), the reflection of an enemy in a pond
@@ -105,6 +106,9 @@ static void queue_vu1_state(ModelInstance *model, int last) {
     u32 *light_out_b;
     int i;
 
+    if (NativeDraw_Vu1Unread()) {
+        return;
+    }
     packet_start = packet = Packet_Alloc(0x20);
     *packet = 0x10000009;
     packet += 7;

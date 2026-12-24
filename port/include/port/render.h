@@ -258,7 +258,7 @@ typedef struct {
     uint64_t draws, meshes_parsed, mesh_hits, mesh_unsupported, hash_bytes;
     uint64_t lost;   /* draws met after their slot was reused */
     uint64_t meshes_held; /* meshes in the cache now */
-    uint64_t mesh_bytes;  /* their batches', vertices' and blocks' bytes, as of the cache's last sweep (every 64 frames) */
+    uint64_t mesh_bytes;  /* their batches', vertices' and blocks' bytes */
     uint64_t waits, waits_given_up; /* rd_begin_frame waiting for the consumer (200 us each) */
     uint64_t declined; /* models the adapter gave back to the PS2 path (game/native_draw/: a NativeDraw_* call
                           that returned 0, its caller drawing them the PS2 way) */

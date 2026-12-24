@@ -839,6 +839,7 @@ struct Retired {
 };
 std::vector<Retired> retired;
 uint32_t frame_count_now();
+uint64_t held_bytes(const RdMeshData &mesh) { return mesh.store_bytes + mesh.block.capacity() + sizeof(RdMeshData); }
 void mesh_gone(const std::shared_ptr<const RdMeshData> &mesh) {
     RecentId &r = recent_ids[mesh->id % RECENT_IDS];
     if (r.id == mesh->id) {
@@ -846,6 +847,7 @@ void mesh_gone(const std::shared_ptr<const RdMeshData> &mesh) {
     }
     retired.push_back({frame_count_now(), mesh});
     by_id.erase(mesh->id);
+    rd_stats.mesh_bytes -= held_bytes(*mesh);
 }
 
 // ---- KF4_ND_DUMP=FILE (debug only; NATIVE_DRAW.md's open questions, P0-3) ------------------------
@@ -1082,8 +1084,14 @@ static RdMesh mesh_from_block(const uint8_t *bytes, uint32_t qwords, uint32_t ke
         next_id = 1;
     }
     e.mesh = mesh;
+#ifdef __vita__
+    // (room for more than a game has met, so that no frame moves all of them into a larger table)
+    static const bool roomy = (by_id.reserve(16384), cache.reserve(16384), true);
+    (void)roomy;
+#endif
     by_id[mesh->id] = mesh;
     rd_stats.meshes_held = by_id.size();
+    rd_stats.mesh_bytes += held_bytes(*mesh);
     return mesh->id;
 }
 
@@ -1412,14 +1420,19 @@ extern "C" uint64_t rd_begin_frame(void) {
         }
         retired.resize(kept);
     }
-    // meshes not asked for in a while leave the cache (a slot that still names one keeps it alive)
-    if (frame_count % 64 == 0) {
+    // Meshes not asked for in a while leave the cache (a slot that still names one keeps it alive): a 64th of it looked at
+    // each frame. (All of it every 64 frames took the frame that did 3.4 to 5 ms longer on a Vita, every two seconds.)
 #ifdef __vita__
-        // (a Vita's heap is 100 MB for everything: past 11 MB of meshes, some five maps', only the last 96
-        // frames' stay. A part's list then asks the cache again within 40 frames, so a mesh in use is never that old. On
-        // 2026-12-13 twelve maps loaded one after another held 25 MB of them, and the heap ran out.)
+    // (While there is room nothing is let go for its age, and who comes back after minutes finds a map's models: up to
+    // 8 MB held; until 2026-12-24 80 seconds unseen was enough with 3 MB held, and an area come back to took 60 ms in two
+    // frames. Then what has not been seen for 80 s goes. A Vita's heap is 100 MB for everything: past 11 MB of meshes
+    // only the last 96 frames' stay. A part's list then asks the cache again within 40 frames, so a mesh in use is never
+    // that old. On 2026-12-13 twelve maps loaded one after another held 25 MB of them, and the heap ran out.)
+    static uint64_t keep_frames = 2400;
+    if (frame_count % 64 == 0) {
         const bool tight = rd_stats.mesh_bytes > (11u << 20) || __atomic_load_n(&rd_heap_tight, __ATOMIC_RELAXED);
-        const uint64_t keep_frames = tight ? 96 : 2400; // (80 s: who walks back finds them)
+        static const bool by_age = getenv("KF4_MESHES_BY_AGE") && atoi(getenv("KF4_MESHES_BY_AGE")) != 0; // (as before)
+        keep_frames = tight ? 96 : by_age || rd_stats.mesh_bytes > (8u << 20) ? 2400 : ~0u;
         if (tight && list_asks != 32) {
             // (until now a part's list asked the cache for its meshes every 200 frames, with 8 for its turn: one
             // asked for that lately may be in use, and counts as asked for now)
@@ -1430,32 +1443,36 @@ extern "C" uint64_t rd_begin_frame(void) {
             }
         }
         list_asks = tight ? 32 : 200;
+    }
 #else
-        const uint64_t keep_frames = 600;
+    const uint64_t keep_frames = 600;
 #endif
-        for (auto it = cache.begin(); it != cache.end();) {
-            if (frame_count - it->second.frame > keep_frames && frame_count >= it->second.keep) {
-                if (it->second.mesh) {
-                    mesh_ended(it->second.mesh->id);
-                    mesh_gone(it->second.mesh);
+    if (keep_frames != ~0u && !cache.empty()) {
+        static std::vector<uint32_t> old; // (their keys)
+        const size_t buckets = cache.bucket_count(), turn = size_t(frame_count % 64);
+        old.clear();
+        for (size_t b = buckets * turn / 64, end = buckets * (turn + 1) / 64; b < end; b++) {
+            for (auto it = cache.begin(b); it != cache.end(b); ++it) {
+                if (frame_count - it->second.frame > keep_frames && frame_count >= it->second.keep) {
+                    old.push_back(it->first);
                 }
-                it = cache.erase(it);
-            } else {
-                ++it;
             }
         }
-        rd_stats.meshes_held = by_id.size();
-        uint64_t bytes = 0;
-        for (const auto &m : by_id) {
-            bytes += m.second->store_bytes + m.second->block.capacity() + sizeof(RdMeshData);
+        for (const uint32_t key : old) {
+            auto it = cache.find(key);
+            if (it->second.mesh) {
+                mesh_ended(it->second.mesh->id);
+                mesh_gone(it->second.mesh);
+            }
+            cache.erase(it);
         }
-        rd_stats.mesh_bytes = bytes;
     }
+    rd_stats.meshes_held = by_id.size();
     return (uint64_t(RD_ND_FRAME) << 56) | serial;
 }
 
 extern "C" int rd_meshes_keep(const RdMesh *meshes, uint32_t count, uint32_t frames) {
-    // (counted every 64 frames: rd_begin_frame. A map's own made ready ahead are kept up to 12 MB, and not while the heap
+    // (a map's own made ready ahead are kept up to 12 MB, and not while the heap
     // is nearly full: with 20, the copies of the upload blocks and the texture store, 16 maps loaded one after another
     // ran a Vita's heap out, 2026-12-21)
     if (rd_stats.mesh_bytes > (12u << 20) || __atomic_load_n(&rd_heap_tight, __ATOMIC_RELAXED)) {

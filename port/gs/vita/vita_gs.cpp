@@ -1137,8 +1137,10 @@ struct DisplayData {
 // next are counted from it: the screen is then a vblank further behind the game, which is what takes up the next late
 // one. When all of 128 frames had a vblank to spare, one of them is given back. Not while pictures between are made:
 // each then has one vblank, and a buffer held here would count as the screen being behind (between_vsync).
-// None are made either while no camera moves (someone spoken to, a lift waited for), nor at Frame Rate 30: after 8 frames
-// without one the frames are held again, until a camera moves (KF4_VITA_EVEN_STILL=0: only while the pictures rest).
+// None are made either while no camera moves (someone spoken to, a lift waited for), nor at Frame Rate 30: from the first
+// frame without one the frames are held, until a camera moves. It is then on the screen as long after its vblank as the ones
+// with pictures were. (KF4_VITA_EVEN_STILL=N: from the Nth; 8 until 2026-12-24, and each short stop began with frames of one
+// vblank and of three. 0: only while the pictures rest.)
 // (KF4_VITA_EVEN=0: as they come.)
 std::atomic<bool> flips_held{true};
 
@@ -1147,11 +1149,26 @@ struct FlipPace {
     uint32_t vblank = 0; // the game's vblank of the frame on the screen
     int count = 0;       // the screen's vblank it came on at
     int spare = 100, frames = 0;
+    uint32_t last = 0; // the vblanks counted between the two frames before
 
     void wait(uint32_t next) {
-        const uint32_t apart = next - vblank;
+        uint32_t apart = next - vblank;
         vblank = next;
-        if (!any || apart == 0 || apart > 4 || !flips_held.load(std::memory_order_relaxed)) {
+        // (frames that take 28 ms and 38 in turns, a reflection drawn in every other one, are counted one vblank and three
+        // apart, though each is two of the game's: half of this one's and the last one's together, so both get two. Some
+        // seconds beside a still camera had each second frame stay for three. KF4_VITA_EVEN_PAIRS=0: as counted)
+        static const bool pairs = !getenv("KF4_VITA_EVEN_PAIRS") || atoi(getenv("KF4_VITA_EVEN_PAIRS")) != 0;
+        const uint32_t counted = apart;
+        const bool held = flips_held.load(std::memory_order_relaxed);
+        if (!held) {
+            last = 0; // (pictures between are one apart: not to be reckoned with the frames after them)
+        }
+        if (pairs && apart >= 1 && apart <= 3 && last >= 1 && last <= 3) {
+            apart = (apart + last) / 2;
+        }
+        last = held ? counted : 0;
+        flow.note("the pace: vblanks counted, held for", int(counted), int(apart));
+        if (!any || apart == 0 || apart > 4 || !held) {
             any = true;
             spare = 100;
             frames = 0;
@@ -2098,6 +2115,7 @@ struct Counts {
     uint64_t effects = 0, shadows = 0, stencil_clears = 0, passes = 0;
     uint64_t skinned = 0, skinned_tinted = 0, skinned_sphere = 0, skinned_odd = 0, runs_culled = 0, skinned_culled = 0, meshes_culled = 0;
     uint64_t ended_early = 0; // (frame_whole)
+    uint64_t worlds_begun = 0, worlds_again = 0; // the frames' worlds drawn apart, and those taken up again after a scene in their middle
     uint64_t us_ahead[4] = {}, us_ahead_most[4] = {}, ahead_blocks[4] = {}, ahead_bytes[4] = {}; // (KF4_AHEAD_LOG: meshes, their textures, lists, skinned)
     uint64_t lists_ahead = 0, lists_ready = 0; // (merged before they were drawn; made with their merged one there)
     uint64_t lists_merged = 0, merged_bytes = 0, merged_runs = 0, merged_blocks = 0;
@@ -2273,7 +2291,11 @@ public:
                 "sceGxmDepthStencilSurfaceInit");
         sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
         sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
-        sceGxmDepthStencilSurfaceSetBackgroundDepth(&depth_, 0.0f);
+        // (KF4_VITA_DEPTH_NEAR=1, a test: the nearest and not the farthest where a frame's first scene has not cleared it,
+        // so that what leans on it is not drawn)
+        const bool nearest = getenv("KF4_VITA_DEPTH_NEAR") && atoi(getenv("KF4_VITA_DEPTH_NEAR")) != 0;
+        sceGxmDepthStencilSurfaceSetBackgroundDepth(&depth_, nearest ? 1.0f : 0.0f);
+        sceGxmDepthStencilSurfaceSetBackgroundStencil(&depth_, nearest ? 0xFF : 0);
         if (between_ready()) {
             // (the pictures between have a depth buffer of their own, which starts each one at the farthest and is
             // not kept after it: the frames' is as the game's frames left it, and the chip neither reads the one
@@ -2696,9 +2718,7 @@ public:
         if (between_on_) {
             // (let go a little before the pictures are tried again: what is queued has then been shown)
             // (nor is there any while no camera moves, or at Frame Rate 30: between_still_)
-            static const bool still = !getenv("KF4_VITA_EVEN_STILL") || atoi(getenv("KF4_VITA_EVEN_STILL")) != 0;
-            flips_held.store(vblanks_ + 8 < std::max(slow_until_, between_off_until_) || (still && between_still_ >= 8),
-                             std::memory_order_relaxed);
+            flips_held.store(vblanks_ + 8 < std::max(slow_until_, between_off_until_) || held_still(), std::memory_order_relaxed);
             between_vsync(slot, flipped);
         }
         record_vblank(flipped || rec_early_); // (shown before its vblank, show_swapped: a frame shown as well)
@@ -2821,6 +2841,8 @@ public:
                     double(counts_.us_ahead[i]) / 1000.0, (unsigned long long)counts_.ahead_blocks[i],
                     double(counts_.us_ahead_most[i]) / 1000.0, double(counts_.ahead_bytes[i]) / 1024.0);
         }
+        fprintf(out, "[ahead] %llu worlds drawn apart, %llu times one taken up again\n", (unsigned long long)counts_.worlds_begun,
+                (unsigned long long)counts_.worlds_again);
         fprintf(out, "[ahead] %llu scenes ended before their vblank; %u lots still to make\n", (unsigned long long)counts_.ended_early,
                 unsigned(ahead_.size()));
     }
@@ -4883,7 +4905,12 @@ private:
         } else if (between_on_ && slot < SCREENS && on_display_phys_ != sc.phys && on_screen[sc.phys].load() > 0) {
             counts_.between_spare_busy++;
         }
-        if (slot < SCREENS && !sc.drawn && !split_open_) { // (a frame's first scene in it: the size its world is drawn at)
+        // (a frame's first scene in its buffer. The depth from the frame before is not read for it: the game clears it
+        // before anything else, and reading it took the chip 1.3 ms of a frame, 4 samples a pixel. One taken up again
+        // reads what its first scene kept. KF4_VITA_DEPTH_READ=1: read always, as before)
+        static const bool depth_read = getenv("KF4_VITA_DEPTH_READ") && atoi(getenv("KF4_VITA_DEPTH_READ")) != 0;
+        const bool afresh = slot < SCREENS && !sc.drawn && !split_open_ && !depth_read;
+        if (slot < SCREENS && !sc.drawn && !split_open_) { // (the size its world is drawn at)
             world_marked_ = mark_seen_;
             mark_seen_ = false;
             const bool mirrored = mirror_seen_ && world_marked_ && world_[0].pixels;
@@ -4911,18 +4938,21 @@ private:
             sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
         }
         const uint64_t begin_from = now_us();
-        static const int depth_test = getenv("KF4_VITA_DEPTH_TEST") ? atoi(getenv("KF4_VITA_DEPTH_TEST")) : 0;
-        const bool world_scene = split_open_ && slot == split_slot_;
-        if (depth_test && world_scene) {
-            sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, depth_test & 2 ? SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED : SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
-            sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, depth_test & 1 ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+        if (split_open_ && slot == split_slot_) {
+            (half ? counts_.worlds_again : counts_.worlds_begun)++;
+            if (half) {
+                flow.note("the world taken up again", slot, int(vblanks_));
+            }
+        }
+        if (afresh && !sc.depth) {
+            sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
         }
         checked(sceGxmBeginScene(context_, test_scene_fail() ? ~0u : sc.target ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0, target,
                                  nullptr, nullptr, between_on_ && slot < SCREENS ? nullptr : sc.sync,
                                  surface, sc.depth ? sc.depth : &depth_),
                 "sceGxmBeginScene");
         sceGxmSetFrontVisibilityTestEnable(context_, SCE_GXM_VISIBILITY_TEST_DISABLED); // (occl_test: never left on)
-        if (rest) {
+        if (rest || afresh) {
             sceGxmDepthStencilSurfaceSetForceLoadMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
             sceGxmDepthStencilSurfaceSetForceStoreMode(&depth_, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
         }
@@ -7421,6 +7451,17 @@ private:
         return always || (vblanks_ >= slow_until_ && vblanks_ >= between_off_until_);
     }
 
+    bool held_still() const {
+        static const uint32_t from = getenv("KF4_VITA_EVEN_STILL") ? uint32_t(atoi(getenv("KF4_VITA_EVEN_STILL"))) : 1;
+        return from != 0 && between_still_ >= from;
+    }
+    // (a frame that wants no picture between: it is held for its turn itself, and not only the one after it)
+    void still_frame() {
+        if (held_still()) {
+            flips_held.store(true, std::memory_order_relaxed);
+        }
+    }
+
     // A vblank with pictures between. One drawn at the vblank before is put on the screen, unless the game has shown
     // its next frame since. Then, at the first vblank after a frame's chain (the frame is whole, in the buffer the
     // game does not show yet), the picture between the frame on the screen and that one is drawn.
@@ -7443,6 +7484,7 @@ private:
         if (tape_.empty()) {
             tape_done_ = true;
             between_still_ += between_active();
+            still_frame();
             return;
         }
         if (open_ >= 0) { // (the frame's scene is still open: nothing more comes for it before the game's next frame)
@@ -7462,6 +7504,7 @@ private:
         if (tape_moves_ == 0 || cams_cut_) {
             counts_.between_cuts += cams_cut_;
             between_still_ += tape_moves_ == 0;
+            still_frame();
             return; // (no camera moved, or it jumped: the frames as they are)
         }
         if (between_still_ != 0) { // (one is wanted again: no frame is held from here on)

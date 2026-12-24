@@ -1193,11 +1193,100 @@ where it is seen, and draws it in that frame. `NativeDraw_NextMap` (nd_ahead.c),
   records have none of their own and take what is there (maps 6, 17 and 23; found by reading every map's data).
 - What was made ready is forgotten when the file area is cleared for another file (`NativeDraw_NextMapForget`).
 
+`NativeDraw_NextMap` only notes the map since 2026-12-24; the work is done at the frame's end (the next section).
+
 The walk replayed: entering map 14 took 131 ms for a frame before, and no frame of the walk took over 63 after. Map 6 is made
 ready in about 92 frames (46 textures, 2.6 MB), map 14 in 50 (13 textures, 1.8 MB). The 3-minute session above: 52.2 pictures a
 second before, 56.9 after. 22 pictures of the walk,
 on against off, differ no more than two runs alike do (7 and 9 of them by specks, the rest the same). `KF4_VITA_NEXT=0`: off; `KF4_VITA_NEXT_TEXELS=KB`: the textures a frame; `KF4_AHEAD_LOG=1`: when a map
 is ready.
+
+### When the work ahead is done, and how much of it is kept (2026-12-24)
+
+What the two sections above make ready was made at a frame's beginning, before the frame's own draws. That held the frame's
+picture up by as much as 12 ms, and the picture size control, which goes by how late the pictures are, took it for a slow
+chip. Four changes:
+
+- **At the frame's end.** The game's loop says when a frame begins and when all of it is written (`NativeDraw_FrameBegins`,
+  `NativeDraw_FrameWhole`, game_loop.c). At the end the game's thread names what comes next, for as long as is left of the
+  frame's 33.4 ms less 2.5 (`ahead_budget`; at most 10 ms), and stops while 14 ms of it wait to be made.
+- **In the DMA thread's idle time.** The meshes named wait in a list (`Renderer::ahead_`), and the DMA thread makes one when
+  it has nothing to do and there is time for it before the next vblank (`ahead_some`). `KF4_VITA_AHEAD_IDLE=0`: at once.
+- **A frame's scene ended as its last draw is in** (`frame_whole`), not at the vblank after: the chip starts on it sooner.
+  `KF4_VITA_END_EARLY=0`: as before.
+- **Meshes in one piece, their vertices in 16 bits where they fit**: map 0's take 3.2 MB for 8.7. They had not stayed until
+  they were seen: with 12 MB held, 1200 of map 0's were let go and made again as it came into view.
+
+The creatures' skinned parts and their shadows are made ahead too (`KF4_VITA_AHEAD_SKINNED=0`, `KF4_VITA_AHEAD_LISTS=0`:
+not). On the way a fault turned up in the table the game's thread asks for a creature's box: one place for each hash, and of
+some 150 parts two always fell on one, so that the one put first was never known again and its creature was sent every
+frame, seen or not. It has eight places now.
+
+The first and last lines of the picture (`edges`) are taken from the frame before. A frame ended early still had its own
+buffer counted as the one shown, found no other, and drew them black; so did every frame at Frame Rate 30. They are taken
+from the last other buffer drawn into.
+
+| recorded sessions, 60 frames a second | before | after |
+| --- | --- | --- |
+| 186 s: the DMA thread, ms a game frame | 11.3 | 9.4 |
+| 186 s: frames over 45 ms, of 5400 | 23 | 11, 13 |
+| 186 s: pictures between left out while moving | 32, 34 | 18, 26 |
+| map 0's entry: draws in the frame it comes into view | 4386 | 778 |
+
+What is still made in the frame that first shows it: a few creatures' parts and silhouettes the lists do not name, 50 to 340
+meshes at three places of the 186 s.
+
+### The chip taken by the start screen (2026-12-24)
+
+From one run to the next the same session had its smallest picture size in 60 to 90% of its pictures instead of 5 to 10. The
+Vita had been restarted in between (`tools/vita_run.sh`, after a run with no end). A restarted Vita, or one back from
+standby, is on the system's start screen until somebody peels it off, and the system goes on drawing it behind an app
+started from the network: 4.7 ms of the chip at every vblank, 27% of it. Nobody who plays has it, as they have peeled it
+off to get to the game; half a night's timings did.
+
+- `KF4_VITA_CHIP_CHECK=MS`: before anything is drawn, empty scenes of 32x32 one after another for so long, and how much of the
+  chip something else had (`chip_check`). `tools/vita_session.py` asks for 150 ms and prints "TIMINGS WILL BE WRONG" when
+  it is over 5%. A Vita on its own has 0 to 2%.
+- `tools/vita_run.sh` peels the start screen off after a restart, with a touch sent through vitacompanion; `--peel` does
+  only that. One with a passcode stays locked.
+
+### The frame's depth not read back (2026-12-24)
+
+The frames' depth buffer keeps 4 samples a pixel, and each scene read all of it from the video memory and wrote it back. The
+first scene of a frame has no use for what it reads: the game clears its depth before anything else. It is not read then
+(`afresh` in `begin_scene`; `KF4_VITA_DEPTH_READ=1`: as before). A frame's scene taken up again after something was drawn
+elsewhere in its middle still reads it, so it is still written: that happened once in 5264 frames, and writing it costs 0.2 ms.
+
+| | before | after |
+| --- | --- | --- |
+| the world's scene at the smallest size, ms of the chip | 10.8 | 9.5 |
+| the 186 s session: pictures with the world at its full size | 39, 53, 59% | 79% |
+
+Checked with the depth not read taken as the nearest there is (`KF4_VITA_DEPTH_NEAR=1`), so that whatever leaned on it would be
+missing: 27 pictures of the 186 s session the same to the last bit, and the walk's 22 at two sizes.
+
+### Models let go with room to spare, and a sweep every two seconds (2026-12-24)
+
+The 530 s session had five frames over 52 ms, in three places, all of them areas come back to after some minutes. Their
+models had been let go after 80 s unseen, with 3 to 5 MB held where 11 may be. Now nothing goes for its age below 8 MB
+(`rd_begin_frame`, render.cpp; `KF4_MESHES_BY_AGE=1`: as before). Coming back to map 100 after 194 s:
+
+| | before | after |
+| --- | --- | --- |
+| the game's thread, ms in the frame of the change | 45.4 | 23.5 |
+| the DMA thread, ms in the frame after | 58.0 | 19.5 |
+
+The sweep itself went through every mesh in one frame of 64: 3.4 to 5 ms more on the game's thread every two seconds, found
+by folding a session's frame times over each possible period. A 64th of the table is looked at each frame now (0.7 ms left).
+
+### Frames held from the first still one (2026-12-24)
+
+While no camera moves there are no pictures between, and a frame is held on the screen for its two vblanks (`FlipPace`). That
+began at the eighth such frame, so each short stop had a quarter of a second of frames that stayed one vblank or three. It
+begins at the first now: the frame is then on the screen as long after its vblank as those before it
+(`KF4_VITA_EVEN_STILL=8`: as before). And where frames take 28 ms and 38 in turns, a reflection being drawn in every other one,
+they are counted one vblank and three apart: two counts are taken together (`KF4_VITA_EVEN_PAIRS=0`: not). In the first
+236 s of the 530 s session 14 frames stayed for three vblanks before, none now. Two stay for four, as a shop's menu closes.
 
 ### Large textures read a block at a time (2026-12-23)
 
@@ -2209,7 +2298,10 @@ as `NAME=value` options of `vita_run.sh`:
 - `KF4_VITA_GS_LOG_SCENES=N`: from scene N, each scene's buffer and draws.
 - `KF4_VITA_GS_SLOW=us`: the native draws slower than that, by program and mesh.
 - `KF4_VITA_EFFECTS_TOGETHER=0`: each small effect in its own draw. `KF4_VITA_AHEAD=us`: the time a frame for making models
-  ready ahead (1500; 0: none); `KF4_AHEAD_LOG=1` says when a map is done.
+  ready ahead (by what is left of the frame when not given; 0: none); `KF4_AHEAD_LOG=1` says when a map is done.
+- `KF4_VITA_FLOW=FROM,TO`: between two vblanks, a line for each step of a frame on each thread, and for the moment the chip is
+  done with each scene (`chip:`). `KF4_ENTER_LOG=1`: what a map's entry had to make. `KF4_VITA_SIZE_LOG=1`: the picture size
+  control's changes and why.
 - `KF4_VITA_GS_LEAVE=bits`: 1 the effects, 2 the shadows left out. `KF4_VITA_GS_REFLECTION=1`: the mirrored world
   drawn whether its water is seen or not.
 - `KF4_VITA_GS_DUMP_BUFFERS=1`: with a picture, the small buffers the game draws into, as raw files.

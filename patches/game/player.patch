@@ -1734,7 +1734,7 @@ index bf8c6b33fb9766311b354add70cb34a9460d0813..16ac0a64fcb848a88bfcf5ab05ff6d32
      }
  }
 diff --git a/src/game/player/player_update.c b/src/game/player/player_update.c
-index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796c7766d5b 100644
+index 0bb4b0efa70e9591ff4b71939f79236f831481a0..1d88b33166c71d4989739bb5b30e4b65aa4474b9 100644
 --- a/src/game/player/player_update.c
 +++ b/src/game/player/player_update.c
 @@ -8,9 +8,22 @@
@@ -1950,7 +1950,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
  float Angle_Wrap(float);
  int Angle_Approach(float *, float, float);
  int Sound_PlayMap(int);
-@@ -1074,13 +1138,14 @@ void Player_FindFloorMaterial(void);
+@@ -1074,13 +1138,16 @@ void Player_FindFloorMaterial(void);
  void Player_CollideWithEntities(int);
  void Player_CollideWithMapObjects(int);
  
@@ -1961,13 +1961,15 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
  
  #define STEP_LENGTH 25.0f
  
++int printf(const char *, ...); /* PC: (Player_Move's last look at where he is) */
++
  /* Moves the player for one frame: the pad bits in `buttons` turn, look and walk; then gravity,
     collision in steps of 25 units, landing, and the push of the floor. */
 +int Hands_GyroAim(f32 *yaw, f32 *pitch); /* PC: (game/hands.c) */
  void Player_Move(u16 buttons, u16 unused_pressed) {
      Vector4 delta;
      Vector4 turn;
-@@ -1348,6 +1413,30 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+@@ -1348,6 +1415,30 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
          }
      }
  
@@ -1998,7 +2000,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
      /* falling */
      if (game_status.player_control != 0 && !(game_status.update_hold_flags & 1) && !((s32)(player_state.status_bits >> 36) & 1)) {
          if ((s32)(player_state.status_bits >> 33) & 1) {
-@@ -1361,10 +1450,32 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+@@ -1361,10 +1452,32 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
  
      delta.y = player_state.turn_speed;
      delta.x = player_state.look_speed;
@@ -2031,7 +2033,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
      player_state.rotation.y = Angle_Wrap(player_state.rotation.y + delta.y);
      player_state.rotation.x += delta.x;
      if (player_state.rotation.x > 1.012291f) {
-@@ -1447,7 +1558,7 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+@@ -1447,7 +1560,7 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
      }
  
      if ((s32)(player_state.status_bits >> 37) & 1) {
@@ -2040,11 +2042,20 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
          if (player_state.landing_dip_frame++ >= player_state.landing_dip_frames) {
              player_state.status_bits &= ~PLAYER_FLAG_37;
              player_state.landing_dip_offset = 0.0f;
-@@ -1500,7 +1611,10 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+@@ -1500,7 +1613,19 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
          }
      }
  
 -    if (player_state.death_timer == 0 && player_state.fall_speed > 1000.0f) {
++    /* PC: a place no map has (or no number at all): the next frame would walk there in steps of 25 and never come to an end.
++       Back to where he was */
++    if (!(ABS(player_state.position.x) < 1000000.0f && ABS(player_state.position.z) < 1000000.0f)) {
++        printf("[player] at %g %g %g after %g %g %g: put back\n", player_state.position.x, player_state.position.y, player_state.position.z,
++               player_previous.position.x, player_previous.position.y, player_previous.position.z);
++        Vector_Copy(&player_state, &player_previous);
++        player_state.fall_speed = 0.0f;
++    }
++
 +    if (Extras_CatchFall()) { /* PC: the System menu's Invincibility: back on firm ground (game/extras.h) */
 +        return;
 +    }
@@ -2052,7 +2063,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
          player_state.hp_now = 0;
          player_state.hp_bar_level = 0;
          Player_UpdateDying();
-@@ -1509,7 +1623,7 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+@@ -1509,7 +1634,7 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
  
  /* What the ground under the player does to him: death, poison (by chance or at once), damage, or experience. */
  void Player_ApplyGroundEffects(void) {
@@ -2061,7 +2072,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
          player_state.hp_now = 0;
          player_state.hp_bar_level = 0;
          if (player_state.death_timer == 0) {
-@@ -1575,7 +1689,7 @@ void Player_TakeFallDamage(float speed) {
+@@ -1575,7 +1700,7 @@ void Player_TakeFallDamage(float speed) {
      if (player_state.stepped_on_entity != 0) {
          amount = amount * 60 / 100;
      } else if ((player_state.status_bits >> 38 & 1) == 1) {
@@ -2070,7 +2081,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
              amount = amount * 80 / 100;
          }
      }
-@@ -1608,7 +1722,7 @@ void Player_StopWalking(void) {
+@@ -1608,7 +1733,7 @@ void Player_StopWalking(void) {
      player_state.look_speed = 0.0f;
      player_state.turn_speed = 0.0f;
      player_state.stride_phase = 0;
@@ -2079,7 +2090,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
  }
  
  /* The breath bar under water (status bit 39, which Player_CollideWithMap sets while the water surface, strip
-@@ -1623,7 +1737,7 @@ void Player_UpdateBreath(void) {
+@@ -1623,7 +1748,7 @@ void Player_UpdateBreath(void) {
      int filled;
  
      player = &player_state;
@@ -2088,7 +2099,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
      is_set = (player->status_bits >> 39) & 1;
      if (is_set != was_set) {
          if (is_set != 0) {
-@@ -1686,6 +1800,7 @@ void Player_UpdateDying(void)
+@@ -1686,6 +1811,7 @@ void Player_UpdateDying(void)
  {
      PlayerState *player = &player_state;
  
@@ -2096,7 +2107,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f7cff5e0d4bcc9ea08913d05d6942796
      if (player->death_timer == 0) {
          if (player->hp_bar_level > 0) {
              return;
-@@ -1962,7 +2077,7 @@ void Player_RecomputeStats(void) {
+@@ -1962,7 +2088,7 @@ void Player_RecomputeStats(void) {
      player_state.magic = player_state.magic_base;
      Player_SumWornBonuses();
      player_state.max_weight = player_state.power * 3 + 80;

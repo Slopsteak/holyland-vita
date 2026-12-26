@@ -2320,6 +2320,23 @@ given.
 - **Tests**: `KF4_VITA_TEST_REOPEN=N` leaves and takes up again each frame after the Nth (before the fix: the player's
   errors, in their order, and the freeze), `KF4_VITA_TEST_SCENE_FAIL=N` has one scene in N refused.
 
+### A third freeze: the player put at no place at all (2026-12-26)
+
+Met while playing map 105 (Sorrow Mode), six minutes in. The watch faulted for its dump, but the system never finished the
+file (a `.tmp` of 4 KB, whose start could still be unpacked): the main thread was at work in `Player_Move`, with the player
+at x = 2.6e21 and two thousand million steps of 25 units left to walk him back.
+
+- **What put him there**: a gate of map 105 that has swung up on its side. `Collision_CylinderEdge` pushes the player out of
+  each side of a gate as seen from above, and two of this one's sides then have no length: 0 / 0. On the PS2 that is its
+  largest number, "past the side's end", a miss. Here it is no number at all, and every comparison let it through as a hit.
+- **The fix** (`patches/game/collision.patch`): a side with no length is a miss, as on the PS2; a player exactly on a side
+  is pushed out by its front (0 / 0 again). `Player_Move` also puts the player back where he was, with a `[player]` line in
+  the log, should anything else ever put him past a million units or at no number.
+- **How it was found and checked**: on a computer, the game played at random from quick saves, the player put beside doors,
+  gates and creatures every second or two. Map 105 threw him within 6500 frames, and the next frame hung just as the
+  dump shows (the same height, 81.66666); with the fix the same play goes on past it, and 2600 frames on each of the other
+  63 maps saved put him nowhere. `collision_near_test` has the gate's own side.
+
 ### Standing still less often while walking (2026-12-19)
 
 - **Textures made.** Half of a map's textures are one upload's picture as it was sent: taken as they are

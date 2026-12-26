@@ -1,5 +1,5 @@
 diff --git a/src/game/collision/collision.c b/src/game/collision/collision.c
-index 3ff37e8f458c785217c37780db3d99d329cda113..0c7d79a7b9b030f798de02305121fbfd375a5a75 100644
+index 3ff37e8f458c785217c37780db3d99d329cda113..943a4e7d33d377b2b6a9a346d33d232825c17346 100644
 --- a/src/game/collision/collision.c
 +++ b/src/game/collision/collision.c
 @@ -72,7 +72,7 @@ static void Collision_PointCapsule(f32 *point, f32 *base, f32 *axis, f32 reach_s
@@ -242,15 +242,59 @@ index 3ff37e8f458c785217c37780db3d99d329cda113..0c7d79a7b9b030f798de02305121fbfd
  
      if (point[1] > origin[1]) {
          return;
-@@ -1169,7 +1048,7 @@ void Collision_CylinderEdgeExtended(Vector4 *start, Vector4 *end, f32 height, Ve
+@@ -1110,6 +989,12 @@ void Collision_CylinderEdge(void *edge_start, void *edge_end, f32 height, void *
+         return;
+     }
      along = to_x * edge_x + to_z * edge_z;
++    /* PC: an edge with no length seen from above (a gate that has swung up on its side, map 105's): the PS2's 0 / 0 is its
++       largest number, past the edge's end below. Here it is no number, which is past nothing: the player was put at one,
++       and the game stood still walking him back in steps of 25 */
++    if (edge_x * edge_x + edge_z * edge_z == 0.0f) {
++        return;
++    }
      along /= edge_x * edge_x + edge_z * edge_z;
+     if (along < 0.0f) {
+         return;
+@@ -1131,6 +1016,11 @@ void Collision_CylinderEdge(void *edge_start, void *edge_end, f32 height, void *
+     COLLISION_RESULT->normal[0] = away_x / distance;
+     COLLISION_RESULT->normal[1] = 0.0f;
+     COLLISION_RESULT->normal[2] = away_z / distance;
++    if (distance == 0.0f) { /* PC: on the edge itself (0 / 0 again): out by its front */
++        distance = sqrtf(edge_x * edge_x + edge_z * edge_z);
++        COLLISION_RESULT->normal[0] = distance == 0.0f ? 1.0f : -edge_z / distance;
++        COLLISION_RESULT->normal[2] = distance == 0.0f ? 0.0f : edge_x / distance;
++    }
+     COLLISION_RESULT->hit = 1;
+ }
+ 
+@@ -1167,9 +1057,13 @@ void Collision_CylinderEdgeExtended(Vector4 *start, Vector4 *end, f32 height, Ve
+         return;
+     }
+     along = to_x * edge_x + to_z * edge_z;
+-    along /= edge_x * edge_x + edge_z * edge_z;
++    if (edge_x * edge_x + edge_z * edge_z == 0.0f) {
++        along = 0.0f; /* PC: no length: the PS2's largest numbers let it by, as its one point */
++    } else {
++        along /= edge_x * edge_x + edge_z * edge_z;
++    }
      margin = -reach / sqrtf(edge_x * edge_x + edge_z * edge_z);
 -    upper = 1.0 - margin;
 +    upper = ps2_dtof(1.0 - margin);
      if (along < margin) {
          return;
      }
+@@ -1190,6 +1084,11 @@ void Collision_CylinderEdgeExtended(Vector4 *start, Vector4 *end, f32 height, Ve
+     COLLISION_RESULT->normal[0] = away_x / distance;
+     COLLISION_RESULT->normal[1] = 0.0f;
+     COLLISION_RESULT->normal[2] = away_z / distance;
++    if (distance == 0.0f) { /* PC: on the edge itself (0 / 0 again): out by its front */
++        distance = sqrtf(edge_x * edge_x + edge_z * edge_z);
++        COLLISION_RESULT->normal[0] = distance == 0.0f ? 1.0f : -edge_z / distance;
++        COLLISION_RESULT->normal[2] = distance == 0.0f ? 0.0f : edge_x / distance;
++    }
+     COLLISION_RESULT->hit = 1;
+ }
+ 
 diff --git a/src/game/collision/collision.h b/src/game/collision/collision.h
 index 44c06a84fefb615410f42dccd55917452a577331..e0182277b1882e2deeeb9fa3b1f1ffe73414d49d 100644
 --- a/src/game/collision/collision.h

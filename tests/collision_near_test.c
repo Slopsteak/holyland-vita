@@ -19,6 +19,7 @@ u32 frame_counter;
 const f32 D_00446980[1] = {-0.0f}, D_00446984[1] = {-0.0f}, D_00446FB8[1] = {-0.0f}, D_00446FBC[1] = {-0.0f},
           D_00446FC0[1] = {-0.0f}, D_00446FC4[1] = {-0.0f}, D_00446FC8[1] = {-0.0f}, D_00446FCC[1] = {-0.0f};
 
+void Collision_CylinderEdge(void *, void *, f32, void *, f32, f32);
 char *Collision_RelocateMesh(char *data, ModelInstance *model, int use_scratchpad);
 
 void port_fatal(const char *file, int line, const char *fmt, ...) {
@@ -317,6 +318,23 @@ static void make_question(Question *q) {
     }
 }
 
+/* An upright cylinder against a wall's edge that has no length seen from above, as a gate's that has swung up on its side
+   (map 105): the PS2's 0 / 0 is past the edge's end, a miss. And a cylinder on the edge itself: out by its front. */
+static void test_edges(void) {
+    f32 a[4] = {5514.48535f, -152.5f, -11007.4805f, 1.0f}, b[4] = {5514.48535f, -170.0f, -11007.4805f, 1.0f};
+    f32 c[4] = {5683.12256f, -152.5f, -11007.4805f, 1.0f}, at[4] = {5805.03223f, 75.0f, -11250.0f, 1.0f};
+    f32 on[4] = {5600.0f, 0.0f, -11007.4805f, 1.0f};
+
+    Collision_CylinderEdge(a, b, 100.0f, at, 230.0f, 100.0f);
+    if (COLLISION_RESULT->hit != 0) {
+        PORT_FATAL("an edge without length is hit");
+    }
+    Collision_CylinderEdge(a, c, 100.0f, on, 230.0f, 100.0f);
+    if (COLLISION_RESULT->hit == 0 || COLLISION_RESULT->normal[0] != 0.0f || COLLISION_RESULT->normal[2] != 1.0f) {
+        PORT_FATAL("on an edge: hit %d, out by %f %f", (int)COLLISION_RESULT->hit, COLLISION_RESULT->normal[0], COLLISION_RESULT->normal[2]);
+    }
+}
+
 int main(int argc, char **argv) {
     static Answer all, near;
     static const char *const names[NEAR_KINDS] = {"capsules", "drops", "rays", "points"};
@@ -326,6 +344,7 @@ int main(int argc, char **argv) {
 
     port_host_float_end(PORT_MXCSR_EE); /* (the game's) */
     near_mode = 1;
+    test_edges();
     for (i = 0; i < meshes; i++) {
         make_mesh(i);
         place_mesh(i);

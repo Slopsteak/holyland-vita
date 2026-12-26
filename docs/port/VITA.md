@@ -489,7 +489,8 @@ every other game frame.
 pictures side by side (`VITA_IP=<address> tools/vita_tour.py --out <folder outside the repository> --disc <image>`; on
 macOS `--exe out/macos-clang/kf4`). All 64 maps load one after another, the heap staying near 63 MB, and the
 pictures are this computer's: a mean difference of 0.6 to 2.7 of 255 a channel against paraLLEl-GS (the first 22 maps)
-and the PC renderer (the others); map 35's lava floor moves between the two (4.6). What the tour found:
+and the PC renderer (the others); map 35's lava floor was the next map's
+(4.6: "The flowing lava, drawn over in its own frame"). What the tour found:
 
 - The heap running out, above.
 - **Map 29, under water, was black.** The game copies its frame to 0x2BC0 and draws it back through a wobbling grid
@@ -1224,6 +1225,33 @@ Switches, all tests': `KF4_VITA_BETWEEN=0` (no pictures with the option on), `KF
 cameras and the pace), `KF4_VITA_BETWEEN_PROFILE=N` and `KF4_VITA_GPU_TIME=1` (the chip's time), `KF4_VITA_BETWEEN_DUMP=1`,
 `KF4_VITA_BETWEEN_PIECES=1` (the one-frame pieces kept), `KF4_VITA_BETWEEN_EMPTY=1` (a picture of no draws),
 `KF4_VITA_SCENES=N` (the chip's scenes a frame: 8 with the option, 2 without).
+
+### The flowing lava, drawn over in its own frame (2026-12-26)
+
+In the Fire Lord's Domain (map 25) the river flickered at Frame Rate 60: flat orange in every picture between, right in the
+game's own frames. The lava pools beside it were right in both.
+
+- A moving texture is drawn by the game into 128 by 128 pixels of the GS's memory (`MapScroll_UpdateDraw`). Map 25 does
+  it twice a frame for the river's (block 0x3B40): the lava before the world is drawn, and one flat colour over all of it
+  before the map's late records. No other map draws one place in both halves of its frame.
+- The second draw is kept until the frame's scene ends, so as not to cut the scene in two: the game's frame had read the
+  lava by then. The picture between is drawn after that, from the same memory, and read the flat colour.
+- Now contents drawn over the whole of what the frame has already read go into a buffer of their own (`redrawn`), and
+  each draw, the picture between's too, reads what was there when the game drew it. They are counted from each frame's
+  start (the game marks its end), so it is the same buffer every frame. A draw that blends with what is there, or covers a
+  part of it, stays where it was. At most 4 more buffers, made when first needed; map 25 has two (its other is the pools'
+  texture, which the map loaded beside it draws as well).
+
+Checked on the recording it was seen in, the size held, with and without: the game's 10 frames are the same byte for byte,
+and the river is as bright in the pictures between as in the frames beside them (173.6 and 173.6; before, 173.6 and 139).
+The recording runs at the same speed either way: 58.6 and 58.7 pictures a second, the slowest twentieth 34.8 and 34.7 ms.
+Of the 28 maps with moving textures, each pictured at its start with and without, 27 are the same (three of them differ as
+much between two runs alike), and map 35's floor is another texture: it was the lava of the map loaded beside it, whose
+draw into the same place came last, and is its own now, as in paraLLEl-GS's picture. (The tour above had taken it for the
+lava's movement.)
+
+`KF4_VITA_REDRAWN=0`: as it was. (`--dump-frames` pictures the game's frames only; `KF4_VITA_BETWEEN_DUMP=1` for what is on
+the screen, without which this cannot be seen.)
 
 ### The disc's reads (2026-12-14)
 
@@ -2531,6 +2559,7 @@ as `NAME=value` options of `vita_run.sh`:
 - `KF4_VITA_GS_LOG_SCENES=N`: from scene N, each scene's buffer and draws.
 - `KF4_VITA_GS_SLOW=us`: the native draws slower than that, by program and mesh.
 - `KF4_VITA_FOG=0`: the fog made at each pixel, not at the corners.
+- `KF4_VITA_REDRAWN=0`: a moving texture drawn twice in a frame has one buffer (the river of lava flickers).
 - `KF4_VITA_EFFECTS_TOGETHER=0`: each small effect in its own draw. `KF4_VITA_AHEAD=us`: the time a frame for making models
   ready ahead (by what is left of the frame when not given; 0: none); `KF4_AHEAD_LOG=1` says when a map is done.
 - `KF4_VITA_FLOW=FROM,TO`: between two vblanks, a line for each step of a frame on each thread, and for the moment the chip is

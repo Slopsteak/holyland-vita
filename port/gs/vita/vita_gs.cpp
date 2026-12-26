@@ -117,7 +117,9 @@ constexpr ScreenSize SIZES[] = {{960, 544}, {720, 408}, {640, 368}};
 constexpr int NSIZES = 3;
 // (the buffers drawn into: the screens, then those the game draws into to read as textures, the last a copy of a
 // frame for a draw that reads the frame it is drawn into)
-constexpr int SURFACES = SCREENS + 9, SNAPSHOT = SURFACES - 1;
+// (and room for a small buffer's second contents in a frame: Renderer::redrawn)
+constexpr int VERSIONS_MOST = 4;
+constexpr int SURFACES = SCREENS + 9 + VERSIONS_MOST, SNAPSHOT = SURFACES - 1;
 constexpr uint32_t GS_BLOCKS = 16384; // the GS's memory, in 256-byte blocks
 constexpr uint32_t FRAME_BLOCKS = 640 * 448 * 4 / 256; // a frame's 256-byte blocks of the GS's memory
 constexpr uint32_t MESH_BYTES = 24u << 20, MESH_MORE_BYTES = 12u << 20, TEXTURE_BYTES = 32u << 20, PRIM_BYTES = 1u << 20, PICTURE_BYTES = 4u << 20;
@@ -1086,6 +1088,12 @@ struct Screen {
     bool live = false;       // its pixels are what the GS's memory holds there: no upload over them since a draw
     bool depth_kept = false; // a scene drew into it since the last vblank: its depth is that scene's
     uint64_t scenes = 0, reads = 0;
+    // (a small buffer: Renderer::redrawn) which of a frame's contents of that memory it has, whether it is the one drawn
+    // into now, the game's frame it was last drawn in, whether a draw of that frame has read it since, and whether what it
+    // holds is not the frame before's
+    int version = 0;
+    bool current = true, frame_read = false, stale = false;
+    uint32_t frame = 0;
     // (with pictures between) which of the buffers that go on the screen its pixels are (on_screen's index), and the
     // last scene drawn into it: the chip writes done_serial, or a later scene's, at notify_[done_slot] when it is drawn
     int phys = -1;
@@ -3080,8 +3088,9 @@ public:
         for (int i = 0; i < SURFACES; i++) {
             const Screen &sc = screens_[i];
             if (sc.pixels && sc.scenes) {
-                fprintf(out, "[stats] vita gs buffer %d%s: FBP %u (blocks 0x%x), %.0fx%.0f in %ux%u: %llu scenes, read by %llu draws\n", i,
+                fprintf(out, "[stats] vita gs buffer %d%s%s: FBP %u (blocks 0x%x), %.0fx%.0f in %ux%u: %llu scenes, read by %llu draws\n", i,
                         i < SCREENS ? " (a screen)" : i == SNAPSHOT ? " (a frame's copy for a draw into that frame)" : "",
+                        sc.version ? " (a frame's later contents)" : "",
                         sc.fbp == 0xFFFFFFFFu ? 0 : sc.fbp, sc.fbp == 0xFFFFFFFFu ? 0 : sc.fbp * 32, sc.gw, sc.gh, sc.w, sc.h,
                         (unsigned long long)sc.scenes, (unsigned long long)sc.reads);
             }
@@ -4388,7 +4397,7 @@ private:
         // over, and the menus' backdrop was read from the uploads' memory, black.
         const uint32_t blocks = std::min((fbw * 64 * std::min(gh, 448u) * bytes + 255) / 256, 0x4000u - std::min(fbp * 32, 0x4000u));
         for (int i = SCREENS; i < SNAPSHOT; i++) {
-            if (screens_[i].pixels && screens_[i].fbp == fbp && screens_[i].fbw == fbw) {
+            if (screens_[i].pixels && screens_[i].fbp == fbp && screens_[i].fbw == fbw && screens_[i].current) {
                 screens_[i].blocks = std::max(screens_[i].blocks, blocks);
                 return i;
             }
@@ -4408,45 +4417,10 @@ private:
             s.gw = GS_W;
             s.gh = GS_H;
         } else {
-            const uint32_t rw = SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE;
-            uint32_t w = (gw + 31u) & ~31u, h = (gh + 31u) & ~31u;
-            s.pixels = static_cast<uint8_t *>(gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 4 * w * h, rw));
-            void *depth = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * w * h, rw);
-            void *stencil = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, w * h, rw);
-            SceGxmRenderTargetParams tp;
-            memset(&tp, 0, sizeof(tp));
-            tp.width = uint16_t(w);
-            tp.height = uint16_t(h);
-            tp.scenesPerFrame = 1;
-            tp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
-            tp.driverMemBlock = -1;
-            int err = -1;
-            if (!s.pixels || !depth || !stencil || (err = sceGxmCreateRenderTarget(&tp, &s.target)) < 0) {
-                fprintf(stderr, "[vita gs] no buffer of %ux%u for the game to draw into (0x%08x)\n", w, h, unsigned(err));
-                s.pixels = nullptr;
-                s.target = nullptr;
+            if (!make_small(s, (gw + 31u) & ~31u, (gh + 31u) & ~31u, nullptr)) {
                 surfaces_failed_ = true;
                 return -1;
             }
-            memset(s.pixels, 0, 4 * w * h);
-            memset(stencil, 0, w * h);
-            s.depth = new SceGxmDepthStencilSurface;
-            checked(sceGxmColorSurfaceInit(&s.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
-                                           SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, w, h, w, s.pixels),
-                    "sceGxmColorSurfaceInit (a buffer)");
-            checked(sceGxmDepthStencilSurfaceInit(s.depth, SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8,
-                                                  SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, w, depth, stencil),
-                    "sceGxmDepthStencilSurfaceInit (a buffer)");
-            sceGxmDepthStencilSurfaceSetForceStoreMode(s.depth, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
-            sceGxmDepthStencilSurfaceSetBackgroundDepth(s.depth, 0.0f);
-            checked(sceGxmTextureInitLinear(&s.texture, s.pixels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 1),
-                    "sceGxmTextureInitLinear (a buffer)");
-            s.w = s.stride = w;
-            s.h = h;
-            s.gw = float(w);
-            s.gh = float(h);
-            s.vx = 0.0f;
-            s.vw = float(w);
         }
         s.fbp = fbp;
         s.fbw = fbw;
@@ -4454,6 +4428,138 @@ private:
         fprintf(stderr, "[vita gs] a buffer the game draws into: FBP %u (blocks 0x%x to 0x%x), %u wide, %.0fx%.0f, %u bytes a pixel\n",
                 fbp, fbp * 32, fbp * 32 + blocks, fbw * 64, s.gw, s.gh, bytes);
         return free_slot;
+    }
+
+    // A small buffer's memory: its pixels, its depth and (unless given: one of the same size) its render target
+    bool make_small(Screen &s, uint32_t w, uint32_t h, SceGxmRenderTarget *shared) {
+        const uint32_t rw = SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE;
+        s.pixels = static_cast<uint8_t *>(gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 4 * w * h, rw));
+        void *depth = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 4 * w * h, rw);
+        void *stencil = gpu_block(SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, w * h, rw);
+        SceGxmRenderTargetParams tp;
+        memset(&tp, 0, sizeof(tp));
+        tp.width = uint16_t(w);
+        tp.height = uint16_t(h);
+        tp.scenesPerFrame = 1;
+        tp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+        tp.driverMemBlock = -1;
+        int err = -1;
+        s.target = shared;
+        if (!s.pixels || !depth || !stencil || (!shared && (err = sceGxmCreateRenderTarget(&tp, &s.target)) < 0)) {
+            fprintf(stderr, "[vita gs] no buffer of %ux%u for the game to draw into (0x%08x)\n", w, h, unsigned(err));
+            s.pixels = nullptr;
+            s.target = nullptr;
+            return false;
+        }
+        memset(s.pixels, 0, 4 * w * h);
+        memset(stencil, 0, w * h);
+        s.depth = new SceGxmDepthStencilSurface;
+        checked(sceGxmColorSurfaceInit(&s.surface, SCE_GXM_COLOR_FORMAT_A8B8G8R8, SCE_GXM_COLOR_SURFACE_LINEAR,
+                                       SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, w, h, w, s.pixels),
+                "sceGxmColorSurfaceInit (a buffer)");
+        checked(sceGxmDepthStencilSurfaceInit(s.depth, SCE_GXM_DEPTH_STENCIL_FORMAT_DF32_S8,
+                                              SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, w, depth, stencil),
+                "sceGxmDepthStencilSurfaceInit (a buffer)");
+        sceGxmDepthStencilSurfaceSetForceStoreMode(s.depth, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
+        sceGxmDepthStencilSurfaceSetBackgroundDepth(s.depth, 0.0f);
+        checked(sceGxmTextureInitLinear(&s.texture, s.pixels, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, w, h, 1),
+                "sceGxmTextureInitLinear (a buffer)");
+        s.w = s.stride = w;
+        s.h = h;
+        s.gw = float(w);
+        s.gh = float(h);
+        s.vx = 0.0f;
+        s.vw = float(w);
+        return true;
+    }
+
+    // A small buffer the game draws twice in a frame, with draws of the frame that read it between. Map 25 makes its flowing
+    // lava's texture before the world is drawn, and before its late records draws one flat colour over the same memory
+    // (two maps loaded at once, each with a moving texture of the late records', share one too). The second draw is kept
+    // for the end of the frame's scene, so the frame was right; but the picture between is drawn after it, and had the river
+    // flat orange in every other picture. So contents drawn over all of what this frame has read go into a buffer of
+    // their own, and each draw reads the one that was there when the game drew it. They are counted from each
+    // frame's start: a map's second is the same buffer every frame, and what is drawn late reads what it held the frame
+    // before, as with one. KF4_VITA_REDRAWN=0: one buffer, as it was.
+    void redrawn(const GsRegisterFile &r, uint32_t c, const GifPrimitive &p) {
+        static const bool on = !getenv("KF4_VITA_REDRAWN") || atoi(getenv("KF4_VITA_REDRAWN")) != 0;
+        const uint64_t frame = r.reg[gs_reg::frame_1 + c];
+        const uint32_t fbp = bits(frame, 0, 9), fbw = bits(frame, 16, 6);
+        // (only the moving textures, 128 wide, not the reflection; and where the frames' ends are marked: play)
+        if (!on || fbw > 2 || vblanks_ - whole_at_ > 8) {
+            return;
+        }
+        int at = -1;
+        for (int i = SCREENS; i < SNAPSHOT && at < 0; i++) {
+            at = small_target(i) && screens_[i].current && screens_[i].fbp == fbp && screens_[i].fbw == fbw ? i : -1;
+        }
+        if (at < 0) {
+            return;
+        }
+        Screen &was = screens_[at];
+        const bool first = was.frame != game_frame_; // (the frame's first draw into it)
+        if (!first && !was.frame_read) {
+            return;
+        }
+        const int version = first ? 0 : was.version + 1;
+        int to = version == was.version ? at : drawn_over(r, c, p, was) ? version_of(at, version) : -1;
+        if (to < 0) { // (drawn on what is there: that buffer still)
+            to = at;
+            was.stale = false;
+        } else {
+            screens_[to].stale = version > 0 && screens_[to].frame + 1 != game_frame_;
+            screens_[to].frame_read = false;
+        }
+        was.current = false;
+        screens_[to].current = true;
+        screens_[to].frame = game_frame_;
+    }
+
+    // A primitive that leaves nothing of what buffer sc held: a sprite over all of it, of its own colour alone
+    static bool drawn_over(const GsRegisterFile &r, uint32_t c, const GifPrimitive &p, const Screen &sc) {
+        const uint64_t alpha = r.reg[gs_reg::alpha_1 + c], test = r.reg[gs_reg::test_1 + c], off = r.reg[gs_reg::xyoffset_1 + c];
+        const bool blended = bits(p.prim, 6, 1) && !(bits(alpha, 0, 2) == bits(alpha, 2, 2) && bits(alpha, 6, 2) == 0);
+        const uint32_t atst = bits(test, 1, 3);
+        const bool all = !bits(test, 0, 1) || atst == 1 || (atst == 0 && bits(test, 12, 2) == 1); // (never, but the frame written)
+        if (p.shape != PrimitiveShape::sprite || blended || !all || bits(r.reg[gs_reg::frame_1 + c], 32, 32) != 0) {
+            return false;
+        }
+        const float ox = float(bits(off, 0, 16)), oy = float(bits(off, 32, 16));
+        const float x0 = (float(p.vertices[0].x) - ox) / 16.0f, y0 = (float(p.vertices[0].y) - oy) / 16.0f;
+        const float x1 = (float(p.vertices[1].x) - ox) / 16.0f, y1 = (float(p.vertices[1].y) - oy) / 16.0f;
+        return std::min(x0, x1) <= 0.0f && std::min(y0, y1) <= 0.0f && std::max(x0, x1) >= sc.gw - 1.0f && std::max(y0, y1) >= sc.gh - 1.0f;
+    }
+
+    // The buffer for the contents numbered `version` of small buffer `slot`'s memory, made when first asked for. -1: none
+    int version_of(int slot, int version) {
+        const Screen &of = screens_[slot];
+        int room = -1;
+        for (int i = SCREENS; i < SNAPSHOT; i++) {
+            const Screen &s = screens_[i];
+            if (small_target(i) && s.fbp == of.fbp && s.fbw == of.fbw && s.version == version) {
+                return i;
+            }
+            if (!s.pixels && room < 0) {
+                room = i;
+            }
+        }
+        if (room < 0 || versions_ >= VERSIONS_MOST || version > 2) {
+            return -1;
+        }
+        Screen &s = screens_[room];
+        if (!make_small(s, of.w, of.h, of.target)) {
+            versions_ = VERSIONS_MOST;
+            return -1;
+        }
+        versions_++;
+        s.fbp = of.fbp;
+        s.fbw = of.fbw;
+        s.blocks = of.blocks;
+        s.version = version;
+        s.current = false;
+        fprintf(stderr, "[vita gs] vblank %llu: FBP %u is drawn again in a frame that has read it: a buffer of its own for that\n",
+                (unsigned long long)vblanks_, s.fbp);
+        return room;
     }
 
     // The buffer a texture at tbp, tbw wide, is read from, when the game drew what the GS's memory holds there;
@@ -6616,6 +6722,7 @@ private:
                 s.texture = surface_bind(from, r, c, down);
                 s.variant |= F_SURF;
                 counts_.surface_reads++;
+                screens_[from].frame_read |= s.screen < SCREENS;
             } else {
                 s.texture = bind(r, c, cols, rows);
             }
@@ -7843,6 +7950,7 @@ private:
             // (a part read: rounded up, so that the next primitives of a sheet of pictures fit the same texture)
             prim_cols_ = fst ? std::min((cols + 63u) & ~63u, 1u << std::min(bits(tex0, 26, 4), 10u)) : 0;
             prim_rows_ = fst ? std::min((rows + 63u) & ~63u, 1u << std::min(bits(tex0, 30, 4), 10u)) : 0;
+            redrawn(r, c, p);
             make_setup(r, prim, false, 0, 0, prim_setup_);
             if (!prim_setup_.draw && textured && fst && prim_setup_.screen >= 0 && !prim_setup_.texture) {
                 make_setup(r, prim, false, prim_cols_, prim_rows_, prim_setup_);
@@ -7882,7 +7990,7 @@ private:
                 if (small_target(s.screen) ? open_ >= 0 && !small_target(open_) : open_ < 0 && s.screen != frame_slot_) {
                     prim_held_ = hold_.base != nullptr;
                 }
-                if (prim_held_) {
+                if (prim_held_ && !screens_[s.screen].stale) { // (stale: this frame's draws go on reading the one before it)
                     drawn_into(s.screen);
                 }
                 if (!prim_held_) {
@@ -10539,6 +10647,8 @@ private:
     void prepare_met(const RdHeld &held, const RdDraw &d) {
         static const bool by_idle = !getenv("KF4_VITA_AHEAD_IDLE") || atoi(getenv("KF4_VITA_AHEAD_IDLE")) != 0;
         if (d.id[2] == RD_PREPARE_WHOLE) {
+            game_frame_++;
+            whole_at_ = vblanks_;
             frame_whole();
             return;
         }
@@ -11056,6 +11166,9 @@ private:
     SceGxmDepthStencilSurface depth_, between_depth_;
     Screen screens_[SURFACES];
     std::unordered_map<uint64_t, Bound> surface_bound_;
+    int versions_ = 0; // (redrawn) buffers made for a frame's later contents
+    uint32_t game_frame_ = 1; // (redrawn) the game's frames whose end was marked, and the vblank of the last
+    uint64_t whole_at_ = 0;
     bool surfaces_failed_ = false, snapshot_valid_ = false;
     Counts scene_from_;
     std::unordered_map<const uint32_t *, bool> finer_blocks_; // the finer pictures met: mapped for the chip (finer_mapped)
